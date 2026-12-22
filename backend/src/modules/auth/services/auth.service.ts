@@ -1,12 +1,31 @@
 import { Injectable, UnauthorizedException, BadRequestException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
 import { SupabaseAuthService } from './supabase-auth.service';
 import { ErpUserService } from '../../user/services/erp-user.service';
+import { ErpUser, ErpUserStatus, UserRoleStatus } from '../../user/entities';
+import { RoleStatus } from '../../role/entities/role.entity';
 import { PermissionMatrixService } from '../../permission/services/permission-matrix.service';
 import { DivisionAccessService } from '../../permission/services/division-access.service';
 import { LoginDto, ForgotPasswordDto, ResetPasswordDto, ChangePasswordDto, UpdateOwnProfileDto, AvatarUploadDto } from '../dto/auth.dto';
 import * as fs from 'fs';
 import * as path from 'path';
+
+/** Everything the public login page may learn about an account. */
+export interface LoginPreview {
+  found: boolean;
+  displayName?: string;
+  avatarUrl?: string;
+  roleLabel?: string;
+}
+
+const PREVIEW_AVATAR_MAX_BYTES = 256 * 1024;
+const PREVIEW_AVATAR_MIME: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+};
 
 @Injectable()
 export class AuthService {
@@ -19,6 +38,8 @@ export class AuthService {
     private readonly userService: ErpUserService,
     private readonly permissionMatrixService: PermissionMatrixService,
     private readonly divisionAccessService: DivisionAccessService,
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
   ) {
     const configured = this.configService.get<string>('STORAGE_PATH', './storage');
     this.storagePath = path.resolve(configured);
@@ -61,6 +82,59 @@ export class AuthService {
       loginDto.password,
     );
     return this.buildLoginResponse(result);
+  }
+
+  /** Public lookup by exact email or username; never returns IDs or contact details. */
+  async loginPreview(rawIdentifier: unknown): Promise<LoginPreview> {
+    const identifier = typeof rawIdentifier === 'string' ? rawIdentifier.trim().toLowerCase() : '';
+    if (identifier.length < 3 || identifier.length > 255) return { found: false };
+
+    const users = await this.dataSource
+      .getRepository(ErpUser)
+      .createQueryBuilder('u')
+      .leftJoin('u.userRoles', 'ur', 'ur.status = :roleLinkStatus', { roleLinkStatus: UserRoleStatus.ACTIVE })
+      .leftJoin('ur.role', 'r', 'r.status = :roleStatus', { roleStatus: RoleStatus.ACTIVE })
+      .select(['u.id', 'u.email', 'u.displayName', 'u.avatarUrl', 'ur.id', 'r.id', 'r.name'])
+      .where('u.status = :status', { status: ErpUserStatus.ACTIVE })
+      .andWhere('(LOWER(u.email) = :identifier OR LOWER(u.username) = :identifier)', { identifier })
+      .orderBy('ur.createdAt', 'ASC')
+      .getMany();
+
+    // Usernames are not unique in the database: an email match wins, and an
+    // ambiguous username shows nobody rather than the wrong person.
+    const byEmail = users.filter((u) => u.email.toLowerCase() === identifier);
+    const matches = byEmail.length > 0 ? byEmail : users;
+    if (matches.length !== 1) return { found: false };
+
+    const [user] = matches;
+    return {
+      found: true,
+      displayName: user.displayName,
+      avatarUrl: await this.previewAvatar(user.avatarUrl),
+      roleLabel: user.userRoles?.find((ur) => ur.role)?.role.name,
+    };
+  }
+
+  /**
+   * Stored avatar paths contain the auth user ID, so uploads are inlined
+   * instead of linked. Large or missing files fall back to initials.
+   */
+  private async previewAvatar(avatarUrl: string | null): Promise<string | undefined> {
+    if (!avatarUrl) return undefined;
+    if (avatarUrl.startsWith('https://')) return avatarUrl;
+    if (!avatarUrl.startsWith('/uploads/avatars/')) return undefined;
+
+    const avatarRoot = path.join(this.storagePath, 'avatars') + path.sep;
+    const filePath = path.resolve(this.storagePath, avatarUrl.slice('/uploads/'.length));
+    const mime = PREVIEW_AVATAR_MIME[path.extname(filePath).toLowerCase()];
+    if (!mime || !filePath.startsWith(avatarRoot)) return undefined;
+    try {
+      const { size } = await fs.promises.stat(filePath);
+      if (size > PREVIEW_AVATAR_MAX_BYTES) return undefined;
+      return `data:${mime};base64,${(await fs.promises.readFile(filePath)).toString('base64')}`;
+    } catch {
+      return undefined; // the file is gone; initials are shown instead
+    }
   }
 
   /** The sign-in response shared by password and fingerprint login. */

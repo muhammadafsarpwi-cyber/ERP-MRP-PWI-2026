@@ -1,7 +1,7 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, ParseUUIDPipe, UseGuards, Request, HttpCode, HttpStatus, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Header, ParseUUIDPipe, UseGuards, Request, HttpCode, HttpStatus, BadRequestException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/server';
-import { AuthService } from '../services/auth.service';
+import { AuthService, LoginPreview } from '../services/auth.service';
 import { WebAuthnService } from '../services/webauthn.service';
 import { LoginAttemptService } from '../services/login-attempt.service';
 import { SupabaseJwtGuard } from '../guards/supabase-jwt.guard';
@@ -28,6 +28,18 @@ export class AuthController {
   @ApiResponse({ status: 429, description: 'Too many failed attempts; 5-minute cooldown' })
   async login(@Request() req: any, @Body() loginDto: LoginDto) {
     return this.loginAttempts.run(req, 'password', loginDto.email, () => this.authService.login(loginDto));
+  }
+
+  @Get('login-preview')
+  @Public()
+  @AuthRateLimitProfileName('preview')
+  @UseGuards(AuthRateLimitGuard)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Name, avatar and role shown on the login page for an exact email or username' })
+  @ApiResponse({ status: 200, description: 'Preview, or { found: false } when nothing matches' })
+  @ApiResponse({ status: 429, description: 'Too many lookups from this address' })
+  async loginPreview(@Query('identifier') identifier?: unknown): Promise<LoginPreview> {
+    return this.authService.loginPreview(identifier);
   }
 
   @Post('refresh')

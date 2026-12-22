@@ -14,8 +14,11 @@ type RateLimitBucket = { count: number; resetAt: number };
  *  - `refresh`: token refresh.
  *      Keyed by the (hashed) refresh token, i.e. per session — never shared
  *      between users. A generous per-IP ceiling only stops floods.
+ *  - `preview`: the login-page name/avatar lookup.
+ *      Per IP only: varying the identifier is exactly what an account
+ *      enumeration attempt does, so it must not earn a fresh bucket.
  */
-export type AuthRateLimitProfile = 'credentials' | 'refresh';
+export type AuthRateLimitProfile = 'credentials' | 'refresh' | 'preview';
 
 export const AUTH_RATE_LIMIT_PROFILE_KEY = 'auth_rate_limit_profile';
 export const AuthRateLimitProfileName = (profile: AuthRateLimitProfile) =>
@@ -36,6 +39,7 @@ export const AUTH_RATE_LIMITS = {
   credentialsPerIp: 100,
   refreshPerSession: 30,
   refreshPerIp: 600,
+  previewPerIp: 120,
 } as const;
 
 /**
@@ -101,6 +105,10 @@ export class AuthRateLimitGuard implements CanActivate {
         { key: token ? `refresh:token:${sha256(token)}` : null, max: AUTH_RATE_LIMITS.refreshPerSession },
         { key: `refresh:ip:${ip}`, max: AUTH_RATE_LIMITS.refreshPerIp },
       ];
+    }
+
+    if (profile === 'preview') {
+      return [{ key: `preview:ip:${ip}`, max: AUTH_RATE_LIMITS.previewPerIp }];
     }
 
     const email = typeof request.body?.email === 'string' ? request.body.email.trim().toLowerCase() : '';

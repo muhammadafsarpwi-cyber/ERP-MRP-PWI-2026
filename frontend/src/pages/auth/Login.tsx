@@ -1,14 +1,7 @@
-import React, { useEffect, useState } from 'react';
-import { Alert, Button, Form, Input, Checkbox } from 'antd';
-import {
-  LockOutlined,
-  UserOutlined,
-  ArrowRightOutlined,
-  SafetyCertificateOutlined,
-  CheckCircleOutlined,
-  GlobalOutlined,
-  WarningOutlined,
-} from '@ant-design/icons';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Button, Form, Input, Checkbox, theme } from 'antd';
+import type { InputRef } from 'antd';
+import { UserOutlined, WarningOutlined } from '@ant-design/icons';
 import { BARCODE_SCAN_PATH } from '../../utils/barcodeUrl';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import axios from 'axios';
@@ -17,8 +10,11 @@ import apiService, { API_BASE_URL } from '../../services/api';
 import { partySessionKey } from '../portal/PartyLedgerPortal';
 import { prefetchAllLookups } from '../../services/lookupsCache';
 import AuthError from '../../components/auth/AuthError';
-import AuthShell from '../../components/auth/AuthShell';
 import PasswordField from '../../components/auth/PasswordField';
+import ThemeToggle from '../../components/auth/ThemeToggle';
+import UserAvatar from '../../components/layout/UserAvatar';
+import InstallAppHeaderButton from '../../components/pwa/InstallAppHeaderButton';
+import ClassicalMusicControl from '../../components/shared/ClassicalMusicControl';
 import { useCompanyWelcomeConfig } from '../../store/companyWelcomeStore';
 import { useUserStore } from '../../store/userStore';
 import { getFirstPermittedRoute } from '../../components/layout/navigationConfig';
@@ -43,11 +39,93 @@ interface LoginFormValues {
   newPassword?: string;
 }
 
+/** Who the login card greets: a live lookup result or the last user of this workstation. */
+interface UserPreview {
+  identifier: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  roleLabel: string | null;
+}
+
+const LAST_USER_KEY = 'pwi_last_user';
+/** Older builds stored only the typed email here. */
 const REMEMBERED_EMAIL_KEY = 'pwi_remembered_email';
+const PREVIEW_DELAY_MS = 500;
+const PORTAL_LOGIN_PATTERN = /^party-[a-f0-9]{20}@portal\.pwi\.invalid$/i;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USERNAME_PATTERN = /^[a-zA-Z0-9._-]{3,64}$/;
 /** `passkeyBusy` value for the universal button (cards use their credential id). */
 const ANY_PASSKEY = 'any';
+
+const optionalText = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
+
+function readLastUser(): UserPreview | null {
+  try {
+    const stored = JSON.parse(localStorage.getItem(LAST_USER_KEY) || 'null');
+    const identifier = optionalText(stored?.identifier) ?? localStorage.getItem(REMEMBERED_EMAIL_KEY);
+    if (!identifier) return null;
+    return {
+      identifier,
+      displayName: optionalText(stored?.displayName),
+      avatarUrl: optionalText(stored?.avatarUrl),
+      roleLabel: optionalText(stored?.roleLabel),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeLastUser(user: UserPreview | null): void {
+  try {
+    localStorage.removeItem(REMEMBERED_EMAIL_KEY);
+    if (user) localStorage.setItem(LAST_USER_KEY, JSON.stringify(user));
+    else localStorage.removeItem(LAST_USER_KEY);
+  } catch {
+    /* storage is full or blocked; sign-in still works */
+  }
+}
+
+const sameIdentifier = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+const canPreview = (identifier: string) =>
+  !PORTAL_LOGIN_PATTERN.test(identifier) && (EMAIL_PATTERN.test(identifier) || USERNAME_PATTERN.test(identifier));
+
+const PRODUCT_LINES = [
+  { name: 'Spoke', route: ['Straightener', 'Swagging', 'Spoke', 'Spoke Plating', 'Spoke Packing'] },
+  { name: 'Control Cable', route: ['Flattening', 'Spiral', 'PVC', 'Packing', 'Cutting & Packing'] },
+  { name: 'Wire Rod', route: ['Receiving', 'Stock', 'Issue to production'] },
+];
+
+/** A 36-spoke wheel laced three-cross, drawn the way the finished spokes are used. */
+const WHEEL_SPOKES = Array.from({ length: 36 }, (_, i) => {
+  const rim = (i * 10 * Math.PI) / 180;
+  const hub = rim + ((Math.floor(i / 2) % 2 ? 1 : -1) * Math.PI) / 3;
+  const at = (radius: number, angle: number) => ({
+    x: 400 + radius * Math.cos(angle),
+    y: 400 + radius * Math.sin(angle),
+  });
+  const start = at(50, hub);
+  const end = at(362, rim);
+  const nipple = { x: end.x + (start.x - end.x) * 0.05, y: end.y + (start.y - end.y) * 0.05 };
+  return { start, end, nipple };
+});
+
+const SpokeWheel = React.memo(() => (
+  <svg className="pwi-login-wheel" viewBox="0 0 800 800" fill="none" stroke="currentColor" aria-hidden="true">
+    <circle cx="400" cy="400" r="392" strokeWidth="5" />
+    <circle cx="400" cy="400" r="364" strokeWidth="2" />
+    {WHEEL_SPOKES.map(({ start, end, nipple }, i) => (
+      <g key={i}>
+        <line x1={start.x} y1={start.y} x2={end.x} y2={end.y} strokeWidth="1.6" />
+        <line x1={nipple.x} y1={nipple.y} x2={end.x} y2={end.y} strokeWidth="5" />
+      </g>
+    ))}
+    <circle cx="400" cy="400" r="58" strokeWidth="3" />
+    <circle cx="400" cy="400" r="30" strokeWidth="2" />
+    <circle cx="400" cy="400" r="12" strokeWidth="6" />
+  </svg>
+));
+SpokeWheel.displayName = 'SpokeWheel';
 
 const Login: React.FC = () => {
   const [loading, setLoading] = useState(false);
@@ -62,13 +140,55 @@ const Login: React.FC = () => {
   const [serverOnline, setServerOnline] = useState<boolean | null>(null);
   const { config } = useCompanyWelcomeConfig();
 
-  const [initialEmail] = useState(() => {
-    try {
-      return localStorage.getItem(REMEMBERED_EMAIL_KEY) || '';
-    } catch {
-      return '';
+  const { token } = theme.useToken();
+  const [form] = Form.useForm<LoginFormValues>();
+  const emailRef = useRef<InputRef>(null);
+
+  const [lastUser] = useState(readLastUser);
+  const [preview, setPreview] = useState<UserPreview | null>(lastUser?.displayName ? lastUser : null);
+  const previewCache = useRef(new Map<string, Promise<UserPreview | null>>());
+  const previewTimer = useRef<number>();
+  /** The identifier on screen; answers for any other one are dropped. */
+  const previewTarget = useRef('');
+
+  const loadPreview = useCallback(async (value: string) => {
+    window.clearTimeout(previewTimer.current);
+    const identifier = value.trim().toLowerCase();
+    previewTarget.current = identifier;
+    if (!canPreview(identifier)) {
+      setPreview(null);
+      return;
     }
-  });
+    let lookup = previewCache.current.get(identifier);
+    if (!lookup) {
+      // Plain axios: the shared client would refresh a leftover token first and reload this page.
+      lookup = axios
+        .get<{ found: boolean; displayName?: string; avatarUrl?: string; roleLabel?: string }>(
+          `${API_BASE_URL}/auth/login-preview`,
+          { params: { identifier } },
+        )
+        .then(({ data }) => {
+          if (!data.found || !data.displayName) return null;
+          const known = lastUser && sameIdentifier(lastUser.identifier, identifier) ? lastUser : null;
+          return {
+            identifier,
+            displayName: data.displayName,
+            avatarUrl: data.avatarUrl ?? known?.avatarUrl ?? null,
+            roleLabel: data.roleLabel ?? null,
+          };
+        });
+      previewCache.current.set(identifier, lookup);
+    }
+    try {
+      const found = await lookup;
+      if (previewTarget.current === identifier) setPreview(found);
+    } catch {
+      // The greeting is optional: stay quiet and allow a later retry.
+      previewCache.current.delete(identifier);
+    }
+  }, [lastUser]);
+
+  useEffect(() => () => window.clearTimeout(previewTimer.current), []);
 
   const navigate = useNavigate();
   const location = useLocation();
@@ -110,6 +230,7 @@ const Login: React.FC = () => {
           hour: '2-digit',
           minute: '2-digit',
           second: '2-digit',
+          timeZone: 'Asia/Karachi',
         }) + ' PKT',
       );
     };
@@ -146,6 +267,40 @@ const Login: React.FC = () => {
     }
   }, [redirecting, navigate, scanReturn, redirect]);
 
+  // A returning user only needs the password; refresh their name and photo quietly.
+  useEffect(() => {
+    if (redirecting || !lastUser) return;
+    void loadPreview(lastUser.identifier);
+    if (!passkeySupport.supported || getDeviceEnrollments().length === 0) {
+      form.getFieldInstance('password')?.focus?.();
+    }
+  }, [redirecting, lastUser, loadPreview, form, passkeySupport.supported]);
+
+  const onValuesChange = (changed: Partial<LoginFormValues>) => {
+    if (!('email' in changed)) return;
+    const email = changed.email || '';
+    setActivate(false);
+    previewTarget.current = '';
+    setPreview((current) => (current && sameIdentifier(current.identifier, email) ? current : null));
+    window.clearTimeout(previewTimer.current);
+    previewTimer.current = window.setTimeout(() => void loadPreview(email), PREVIEW_DELAY_MS);
+  };
+
+  const switchAccount = () => {
+    window.clearTimeout(previewTimer.current);
+    previewTarget.current = '';
+    writeLastUser(null);
+    setPreview(null);
+    setActivate(false);
+    setError(null);
+    form.setFields([
+      { name: 'email', value: '', errors: [] },
+      { name: 'password', value: '', errors: [] },
+      { name: 'newPassword', value: '', errors: [] },
+    ]);
+    emailRef.current?.focus();
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.getModifierState && e.getModifierState('CapsLock')) {
       setCapsLockActive(true);
@@ -163,7 +318,7 @@ const Login: React.FC = () => {
   };
 
   /** Shared by password and fingerprint login, so both open the same session. */
-  const completeSignIn = (session: PasskeySession) => {
+  const completeSignIn = (session: PasskeySession, typedIdentifier?: string, roleName?: string | null) => {
     // Never let a previous user's tokens outlive a switch on a shared phone.
     sessionStorage.removeItem(partySessionKey);
     localStorage.removeItem('access_token');
@@ -180,6 +335,19 @@ const Login: React.FC = () => {
       localStorage.setItem('erp_permissions_ts', Date.now().toString());
       useUserStore.getState().setUser(activeUser);
     }
+
+    const identifier = typedIdentifier || activeUser?.email;
+    const greeted = preview && identifier && sameIdentifier(preview.identifier, identifier) ? preview : null;
+    writeLastUser(
+      identifier && form.getFieldValue('remember')
+        ? {
+            identifier,
+            displayName: optionalText(activeUser?.displayName),
+            avatarUrl: optionalText(activeUser?.avatarUrl),
+            roleLabel: roleName ?? greeted?.roleLabel ?? null,
+          }
+        : null,
+    );
 
     void prefetchAllLookups(true);
 
@@ -200,7 +368,7 @@ const Login: React.FC = () => {
     setError(null);
     setQuickError(null);
     try {
-      completeSignIn(await signInWithPasskey(enrollment));
+      completeSignIn(await signInWithPasskey(enrollment), undefined, enrollment?.roleName);
     } catch (err: any) {
       if (showCooldown(err)) return;
       let showInForm = !enrollment;
@@ -224,7 +392,7 @@ const Login: React.FC = () => {
     const emailInput = (values.email || '').trim();
 
     try {
-      if (/^party-[a-f0-9]{20}@portal\.pwi\.invalid$/i.test(emailInput)) {
+      if (PORTAL_LOGIN_PATTERN.test(emailInput)) {
         const { data } = await axios.post<{ session?: string; changeRequired?: boolean }>(API_BASE_URL + '/portal/login', {
           email: emailInput, password: values.password, newPassword: activate ? values.newPassword : undefined,
         });
@@ -247,17 +415,7 @@ const Login: React.FC = () => {
         password: values.password,
       });
 
-      try {
-        if (values.remember) {
-          localStorage.setItem(REMEMBERED_EMAIL_KEY, emailInput);
-        } else {
-          localStorage.removeItem(REMEMBERED_EMAIL_KEY);
-        }
-      } catch {
-        /* ignore */
-      }
-
-      completeSignIn(response);
+      completeSignIn(response, emailInput);
     } catch (err: any) {
       if (showCooldown(err)) return;
       const status = err.response?.status;
@@ -265,6 +423,8 @@ const Login: React.FC = () => {
         setError('Sign-in failed. Check your credentials or request a new temporary password.');
       } else if (status === 403) {
         setError('Security restriction: Account deactivated. Contact System Administrator.');
+      } else if (status === 400 && !emailInput.includes('@')) {
+        setError('The server accepts only email addresses for sign-in. Enter your email address instead of your username.');
       } else if (status === 0 || !err.response || err.message?.includes('Network Error')) {
         setError('Unable to reach the ERP server. Please check your connection and try again.');
       } else {
@@ -283,202 +443,218 @@ const Login: React.FC = () => {
   // The one-second clock above re-renders this screen, which drives the countdown.
   const cooldownSeconds = Math.ceil((cooldownUntil - Date.now()) / 1000);
   const showQuickShift = passkeySupport.supported && enrollments.length > 0;
-  const logoSrc = `${process.env.PUBLIC_URL || ''}/logo.png?v=9`;
+  const busy = loading || passkeyBusy !== null;
+  const logoSrc = config.logoUrl || `${process.env.PUBLIC_URL || ''}/logo.png?v=9`;
+  const serverStatus =
+    serverOnline === null ? 'Checking server' : serverOnline ? 'Server online' : 'Server not responding';
+
+  // The stylesheet reads only these, so every palette (Light, Dark, Crystal, Studio) applies.
+  const tokenVars = {
+    '--pl-surface': token.colorBgContainer,
+    '--pl-ink': token.colorText,
+    '--pl-heading': token.colorTextHeading,
+    '--pl-ink-soft': token.colorTextSecondary,
+    '--pl-line': token.colorBorder,
+    '--pl-line-soft': token.colorBorderSecondary,
+    '--pl-fill-hover': token.colorFillSecondary,
+    '--pl-accent': token.colorPrimary,
+    '--pl-accent-bg': token.colorPrimaryBg,
+    '--pl-link': token.colorLink,
+    '--pl-plate': token.colorWhite,
+    '--pl-shadow': token.boxShadowTertiary,
+    '--pl-status':
+      serverOnline === null ? token.colorTextQuaternary : serverOnline ? token.colorSuccess : token.colorWarning,
+    fontFamily: token.fontFamily,
+  } as React.CSSProperties;
 
   return (
-    <AuthShell
-      centered
-      backgroundVariant="antigravity"
-      footer="Manufacturing & Operations Platform • Pakistan Wire Industries (Pvt.) LTD."
-    >
-      <section
-        className="erp-auth-panel erp-ag-login-card"
-        aria-labelledby="login-heading"
-        data-testid="pwi-antigravity-login-card"
-      >
-        {/* Subtle Enterprise Telemetry Strip */}
-        <div className="erp-ag-telemetry-row" aria-hidden="true">
-          <span className="erp-ag-status-pill">
-            <SafetyCertificateOutlined className="erp-ag-icon-online" />
-            TLS Encrypted
+    <div className="pwi-login" style={tokenVars}>
+      <aside className="pwi-login-brand-panel" aria-label="Pakistan Wire Industries (Pvt.) Ltd">
+        <SpokeWheel />
+
+        <div className="erp-auth-panel-brand pwi-login-brand" data-testid="login-organization">
+          <span className="pwi-login-plate">
+            <img className="erp-brand-mark" src={logoSrc} alt="" />
           </span>
-          <span className="erp-ag-status-pill">
-            <CheckCircleOutlined
-              className={
-                serverOnline === false ? 'erp-ag-icon-standby' : 'erp-ag-icon-online'
-              }
-            />
-            {serverOnline === true
-              ? 'Server Online'
-              : serverOnline === false
-              ? 'Standby'
-              : 'Platform Ready'}
-          </span>
-          <span className="erp-ag-status-pill is-clock">
-            <GlobalOutlined />
-            {systemTime || 'PKT'}
-          </span>
+          <div>
+            <p className="pwi-login-company">Pakistan Wire Industries (Pvt.) Ltd</p>
+            <p className="pwi-login-scope" data-testid="login-core-tagline">
+              Spoke, Control Cable &amp; Wire Rod Enterprise Resource Planning
+            </p>
+          </div>
         </div>
 
-        {cooldownSeconds > 0 && (
-          <Alert
-            role="alert"
-            type="error"
-            showIcon
-            message="Too many failed login attempts"
-            description={`Please wait ${Math.floor(cooldownSeconds / 60)}:${String(cooldownSeconds % 60).padStart(2, '0')} before trying again.`}
-            style={{ marginBottom: 20 }}
-            data-testid="login-cooldown"
-          />
-        )}
+        <dl className="pwi-login-lines">
+          {PRODUCT_LINES.map((line) => (
+            <div key={line.name} className="pwi-login-line">
+              <dt>{line.name}</dt>
+              <dd>
+                <ol>
+                  {line.route.map((stage) => (
+                    <li key={stage}>{stage}</li>
+                  ))}
+                </ol>
+              </dd>
+            </div>
+          ))}
+        </dl>
 
-        {showQuickShift && (
-          <QuickShiftLogin
-            enrollments={enrollments}
-            busyId={passkeyBusy}
-            disabled={loading || passkeyBusy !== null}
-            error={quickError}
-            onSelect={onPasskeySignIn}
-          />
-        )}
+        <p className="pwi-login-status">
+          <span className="pwi-login-status-dot" aria-hidden="true" />
+          <span role="status">{serverStatus}</span>
+          <span className="pwi-login-clock">{systemTime}</span>
+        </p>
+      </aside>
 
-        {/* Official PWI Emblem + Organization Pill */}
-        <div className="erp-auth-panel-brand erp-ag-brand-header">
-          <div
-            className="erp-ag-logo-medallion"
-            title="Pakistan Wire Industries (Pvt.) LTD."
+      <main className="pwi-login-main">
+        <div className="pwi-login-tools">
+          <InstallAppHeaderButton variant="ribbon" />
+          <ThemeToggle />
+          <ClassicalMusicControl hideSettingsLink />
+        </div>
+
+        <section className="pwi-login-card" aria-labelledby="login-heading" data-testid="pwi-login-card">
+          <header className="pwi-login-head" aria-live="polite">
+            {preview ? (
+              <div key={preview.identifier} className="pwi-login-user" data-testid="login-user-preview">
+                <UserAvatar avatarUrl={preview.avatarUrl} displayName={preview.displayName} size={64} />
+                <div className="pwi-login-user-text">
+                  <h1 id="login-heading">Welcome back, {preview.displayName}</h1>
+                  <div className="pwi-login-user-meta">
+                    {preview.roleLabel && <span className="pwi-login-role">{preview.roleLabel}</span>}
+                    <Button type="link" size="small" onClick={switchAccount} disabled={busy}>
+                      Switch account
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="pwi-login-intro">
+                <h1 id="login-heading">Sign in</h1>
+                <p>Use the account issued by your system administrator</p>
+              </div>
+            )}
+          </header>
+
+          {cooldownSeconds > 0 && (
+            <Alert
+              role="alert"
+              type="error"
+              showIcon
+              message="Too many failed login attempts"
+              description={`Please wait ${Math.floor(cooldownSeconds / 60)}:${String(cooldownSeconds % 60).padStart(2, '0')} before trying again.`}
+              style={{ marginBottom: 20 }}
+              data-testid="login-cooldown"
+            />
+          )}
+
+          {showQuickShift && (
+            <QuickShiftLogin
+              enrollments={enrollments}
+              busyId={passkeyBusy}
+              disabled={busy}
+              error={quickError}
+              onSelect={onPasskeySignIn}
+            />
+          )}
+
+          <AuthError message={error} onClose={() => setError(null)} />
+
+          <Form
+            form={form}
+            name="login"
+            onValuesChange={onValuesChange}
+            onFinish={onFinish}
+            layout="vertical"
+            initialValues={{ email: lastUser?.identifier ?? '', remember: true }}
+            requiredMark={false}
+            disabled={busy}
+            onKeyDown={handleKeyDown}
           >
-            <img
-              className="erp-brand-mark"
-              src={logoSrc}
-              alt="Pakistan Wire Industries (Pvt.) LTD."
-            />
-          </div>
-
-          <div className="erp-ag-org-pill" data-testid="login-organization">
-            <span className="erp-ag-agent-dots" aria-hidden="true">
-              <span className="dot-blue" />
-              <span className="dot-red" />
-            </span>
-            <span>Pakistan Wire Industries (Pvt.) LTD.</span>
-          </div>
-        </div>
-
-        {/* Primary Heading & Core Tagline */}
-        <div className="erp-ag-branding-copy">
-          <h1 id="login-heading" className="erp-ag-heading">
-            Manufacturing &amp; Operations Platform
-          </h1>
-          <p className="erp-ag-tagline" data-testid="login-core-tagline">
-            Centralized production planning, material requirements, batch quality
-            traceability, inventory control, and dispatch operations.
-          </p>
-        </div>
-
-        <AuthError message={error} onClose={() => setError(null)} />
-
-        {capsLockActive && (
-          <div className="erp-caps-alert" role="alert">
-            <WarningOutlined /> CAPS LOCK IS CURRENTLY ACTIVE
-          </div>
-        )}
-
-        <Form
-          name="login"
-          onValuesChange={changed => { if ('email' in changed) setActivate(false); }}
-          onFinish={onFinish}
-          layout="vertical"
-          initialValues={{ email: initialEmail, remember: Boolean(initialEmail) }}
-          requiredMark={false}
-          disabled={loading || passkeyBusy !== null}
-          onKeyDown={handleKeyDown}
-        >
-          <Form.Item
-            name="email"
-            label={<span className="erp-ag-field-label">Username or Email</span>}
-            rules={[
-              { required: true, message: 'Operator credentials required' },
-              {
-                validator: (_, value) => {
-                  const trimmed = (value || '').trim();
-                  if (!trimmed) return Promise.resolve();
-                  if (EMAIL_PATTERN.test(trimmed) || USERNAME_PATTERN.test(trimmed)) {
-                    return Promise.resolve();
-                  }
-                  return Promise.reject(
-                    new Error('Enter a valid operator username or enterprise email'),
-                  );
+            <Form.Item
+              name="email"
+              label="Email or username"
+              rules={[
+                { required: true, message: 'Operator credentials required' },
+                {
+                  validator: (_, value) => {
+                    const trimmed = (value || '').trim();
+                    if (!trimmed) return Promise.resolve();
+                    if (EMAIL_PATTERN.test(trimmed) || USERNAME_PATTERN.test(trimmed)) {
+                      return Promise.resolve();
+                    }
+                    return Promise.reject(new Error('Enter a valid email address or username'));
+                  },
                 },
-              },
-            ]}
-          >
-            <Input
-              prefix={<UserOutlined className="erp-field-icon" />}
-              placeholder="operator@pwi.com.pk or username"
-              size="large"
-              autoComplete="username"
-              autoFocus={!showQuickShift} // keep the phone keyboard off the quick cards
-              className="erp-ag-input"
-            />
-          </Form.Item>
-
-          <PasswordField
-            name="password"
-            label={<span className="erp-ag-field-label">Password</span>}
-            placeholder="Enter your password"
-            autoComplete="current-password"
-            className="erp-ag-input"
-            rules={[{ required: true, message: 'Security key required' }]}
-          />
-
-          {activate && <PasswordField name="newPassword" label="Choose your portal password"
-            autoComplete="new-password" className="erp-ag-input" placeholder="At least 12 characters"
-            extra="Your temporary password must be replaced before you can view the statement."
-            rules={[{ required: true, min: 12, message: 'Enter at least 12 characters.' }]} />}
-
-          <div className="erp-ag-options-row">
-            <Form.Item name="remember" valuePropName="checked" noStyle>
-              <Checkbox className="erp-ag-checkbox">
-                Remember operator on this workstation
-              </Checkbox>
+              ]}
+            >
+              <Input
+                ref={emailRef}
+                prefix={<UserOutlined className="erp-field-icon" />}
+                placeholder="name@pwi.com.pk"
+                size="large"
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
+                autoFocus={!showQuickShift && !lastUser} // keep the phone keyboard off the quick cards
+                onBlur={(e) => void loadPreview(e.target.value)}
+                className="pwi-login-input"
+              />
             </Form.Item>
-            <Link className="erp-ag-forgot-link" to="/forgot-password">
-              Forgot password?
-            </Link>
-          </div>
 
-          <Button
-            className="erp-auth-button erp-ag-submit-btn"
-            type="primary"
-            htmlType="submit"
-            block
-            loading={loading}
-            icon={<SafetyCertificateOutlined />}
-          >
-            <span>{loading ? 'Authenticating...' : activate ? 'Save Password and Sign In' : 'Secure Login'}</span>
-            {!loading && <ArrowRightOutlined className="erp-ag-submit-arrow" />}
-          </Button>
+            <PasswordField
+              name="password"
+              label="Password"
+              placeholder="Enter your password"
+              autoComplete="current-password"
+              className="pwi-login-input"
+              extra={
+                capsLockActive ? (
+                  <span className="pwi-login-caps" role="alert">
+                    <WarningOutlined /> Caps Lock is on
+                  </span>
+                ) : undefined
+              }
+              rules={[{ required: true, message: 'Security key required' }]}
+            />
 
-          <PasskeyLoginButton
-            support={passkeySupport}
-            loading={passkeyBusy === ANY_PASSKEY}
-            disabled={loading || passkeyBusy !== null}
-            onClick={() => onPasskeySignIn()}
-          />
+            {activate && (
+              <PasswordField
+                name="newPassword"
+                label="Choose your portal password"
+                autoComplete="new-password"
+                className="pwi-login-input"
+                placeholder="At least 12 characters"
+                extra="Your temporary password must be replaced before you can view the statement."
+                rules={[{ required: true, min: 12, message: 'Enter at least 12 characters.' }]}
+              />
+            )}
 
-          <div className="erp-ag-secondary-nav">
-            <Link className="erp-ag-welcome-link" to="/">
-              ← Return to Welcome Showcase
-            </Link>
-          </div>
-        </Form>
+            <div className="pwi-login-options">
+              <Form.Item name="remember" valuePropName="checked" noStyle>
+                <Checkbox>Remember me on this workstation</Checkbox>
+              </Form.Item>
+              <Link to="/forgot-password">Forgot password?</Link>
+            </div>
 
-        <div className="erp-ag-security-strip">
-          <LockOutlined className="erp-ag-icon-online" />
-          <span>Role-Based Access Control • Protected Enterprise Session</span>
-        </div>
-      </section>
-    </AuthShell>
+            <Button className="pwi-login-submit" type="primary" htmlType="submit" block loading={loading}>
+              {loading ? 'Signing in' : activate ? 'Save password and sign in' : 'Sign in'}
+            </Button>
+
+            <PasskeyLoginButton
+              support={passkeySupport}
+              loading={passkeyBusy === ANY_PASSKEY}
+              disabled={busy}
+              onClick={() => onPasskeySignIn()}
+            />
+          </Form>
+        </section>
+
+        <Link className="pwi-login-back" to="/">
+          Back to the welcome screen
+        </Link>
+      </main>
+    </div>
   );
 };
 

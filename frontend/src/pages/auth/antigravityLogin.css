@@ -16,40 +16,7 @@
     color-mix(in srgb, var(--theme-background) 48%, transparent) 52%,
     transparent 80%
   );
-  --ag-card-bg: color-mix(in srgb, var(--theme-surface) 82%, transparent);
-  --ag-card-border: color-mix(in srgb, var(--theme-border-strong) 85%, rgba(66, 133, 244, 0.22));
-  --ag-card-shadow:
-    0 28px 68px -16px rgba(2, 6, 23, 0.58),
-    0 8px 24px -6px rgba(2, 6, 23, 0.34),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  --ag-pill-bg: color-mix(in srgb, var(--theme-surface-elevated) 76%, transparent);
-  --ag-pill-border: var(--theme-border-strong);
-  --ag-org-badge-bg: color-mix(in srgb, var(--theme-accent) 12%, transparent);
-  --ag-org-badge-border: color-mix(in srgb, var(--theme-accent) 32%, transparent);
-  --ag-medallion-bg: radial-gradient(
-    circle at 35% 30%,
-    color-mix(in srgb, var(--theme-accent) 26%, rgba(226, 232, 240, 0.78)) 0%,
-    color-mix(in srgb, var(--theme-accent) 44%, rgba(148, 163, 184, 0.56)) 65%,
-    color-mix(in srgb, var(--theme-accent) 55%, rgba(15, 23, 42, 0.42)) 100%
-  );
-  --ag-medallion-border: color-mix(in srgb, var(--theme-accent) 45%, transparent);
   --ag-input-bg: color-mix(in srgb, var(--theme-surface-elevated) 72%, var(--theme-background));
-  --ag-input-bg-hover: color-mix(in srgb, var(--theme-surface-elevated) 90%, var(--theme-background));
-  --ag-input-border: var(--theme-border-strong);
-  --ag-focus-ring: color-mix(in srgb, var(--theme-accent) 22%, transparent);
-  --ag-btn-gradient: linear-gradient(
-    135deg,
-    var(--theme-accent) 0%,
-    var(--theme-accent-active, var(--theme-primary)) 100%
-  );
-  --ag-btn-shadow:
-    0 12px 28px -6px color-mix(in srgb, var(--theme-accent) 46%, transparent),
-    0 4px 12px -2px color-mix(in srgb, var(--theme-accent) 26%, transparent);
-  --ag-btn-shadow-hover:
-    0 16px 34px -6px color-mix(in srgb, var(--theme-accent) 58%, transparent),
-    0 6px 16px -2px color-mix(in srgb, var(--theme-accent) 34%, transparent);
-  --ag-dot-blue: #4285f4;
-  --ag-dot-red: #ea4335;
 
   /* Align autofill background token cleanly with our themed input surface */
   --theme-input-bg: var(--ag-input-bg);
@@ -59,27 +26,7 @@
 html[data-theme='light'] .erp-auth-root.is-antigravity {
   --ag-ambient-blue: rgba(66, 133, 244, 0.075);
   --ag-ambient-red: rgba(234, 67, 53, 0.055);
-  --ag-card-bg: color-mix(in srgb, var(--theme-surface) 88%, transparent);
-  --ag-card-border: color-mix(in srgb, var(--theme-border-strong) 78%, rgba(37, 99, 235, 0.16));
-  --ag-card-shadow:
-    0 24px 60px -14px rgba(15, 23, 42, 0.13),
-    0 6px 20px -4px rgba(15, 23, 42, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  --ag-pill-bg: color-mix(in srgb, var(--theme-surface) 86%, transparent);
-  --ag-medallion-bg: radial-gradient(
-    circle at 35% 30%,
-    color-mix(in srgb, var(--theme-accent) 8%, var(--theme-surface)) 0%,
-    color-mix(in srgb, var(--theme-accent) 20%, var(--theme-surface-alt)) 100%
-  );
-  --ag-medallion-border: color-mix(in srgb, var(--theme-accent) 28%, transparent);
   --ag-input-bg: var(--theme-surface);
-  --ag-input-bg-hover: var(--theme-surface-alt);
-  --ag-btn-shadow:
-    0 12px 26px -6px color-mix(in srgb, var(--theme-accent) 36%, transparent),
-    0 4px 10px -2px color-mix(in srgb, var(--theme-accent) 20%, transparent);
-  --ag-btn-shadow-hover:
-    0 16px 32px -6px color-mix(in srgb, var(--theme-accent) 48%, transparent),
-    0 6px 14px -2px color-mix(in srgb, var(--theme-accent) 28%, transparent);
 }
 
 /* ---------------------------------------------------------------------
@@ -157,382 +104,13 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   padding: 0 24px 20px;
 }
 
-/* ---------------------------------------------------------------------
-   4. MODERN FROSTED-GLASS CONTAINER & COMPLETE ERP BRANDING
-   --------------------------------------------------------------------- */
-.erp-auth-panel.erp-ag-login-card {
-  position: relative;
-  width: 100%;
-  max-width: 510px;
-  padding: 32px 36px 28px;
-  border-radius: 24px;
-  background: var(--ag-card-bg);
-  border: 1px solid var(--ag-card-border);
-  box-shadow: var(--ag-card-shadow);
-  backdrop-filter: blur(22px) saturate(1.35);
-  -webkit-backdrop-filter: blur(22px) saturate(1.35);
-  animation: erp-ag-card-rise 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  transition:
-    background-color 0.4s ease,
-    border-color 0.4s ease,
-    box-shadow 0.4s ease;
-}
-
-@keyframes erp-ag-card-rise {
-  from {
-    opacity: 0;
-    transform: translateY(14px) scale(0.988);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-/* Subtle top telemetry status bar inside card */
-.erp-ag-telemetry-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-bottom: 14px;
-  margin-bottom: 18px;
-  border-bottom: 1px solid var(--theme-border);
-}
-
-.erp-ag-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--theme-text-muted);
-  background: var(--ag-pill-bg);
-  border: 1px solid var(--ag-pill-border);
-}
-
-.erp-ag-status-pill.is-clock {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  color: var(--theme-accent);
-}
-
-.erp-ag-icon-online {
-  color: var(--theme-success);
-}
-
-.erp-ag-icon-standby {
-  color: var(--theme-warning);
-}
-
-/* Brand Emblem + Organization Lockup */
-.erp-auth-panel.erp-ag-login-card .erp-auth-panel-brand.erp-ag-brand-header {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  margin-bottom: 12px;
-  padding-bottom: 0;
-  border-bottom: none;
-  text-align: center;
-}
-
-.erp-ag-logo-medallion {
-  width: 74px;
-  height: 74px;
-  margin: 0 auto;
-  border-radius: 50%;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  background: var(--ag-medallion-bg);
-  border: 1px solid var(--ag-medallion-border);
-  box-shadow:
-    0 0 22px -4px color-mix(in srgb, var(--theme-accent) 32%, transparent),
-    0 8px 20px -6px rgba(2, 6, 23, 0.36);
-  transition: transform 0.25s ease, box-shadow 0.25s ease;
-}
-
-.erp-ag-logo-medallion:hover {
-  transform: translateY(-1px) scale(1.02);
-  box-shadow:
-    0 0 28px -2px color-mix(in srgb, var(--theme-accent) 44%, transparent),
-    0 12px 26px -6px rgba(2, 6, 23, 0.42);
-}
-
-.erp-ag-logo-medallion .erp-brand-mark {
-  display: block;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  object-fit: contain;
-  object-position: center center;
-  border-radius: 50%;
-  transform: scale(1.18);
-}
-
-.erp-ag-org-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 14px;
-  border-radius: 999px;
-  background: var(--ag-org-badge-bg);
-  border: 1px solid var(--ag-org-badge-border);
-  color: var(--theme-accent);
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-}
-
-.erp-ag-agent-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.erp-ag-agent-dots .dot-blue,
-.erp-ag-agent-dots .dot-red {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
-.erp-ag-agent-dots .dot-blue {
-  background-color: var(--ag-dot-blue);
-}
-
-.erp-ag-agent-dots .dot-red {
-  background-color: var(--ag-dot-red);
-}
-
-/* Primary Heading & Core Tagline */
-.erp-ag-branding-copy {
-  text-align: center;
-  margin-bottom: 22px;
-}
-
-.erp-ag-heading {
-  margin: 0 0 8px;
-  font-size: clamp(21px, 2.3vw, 25px);
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  line-height: 1.22;
-  color: var(--theme-heading);
-}
-
-.erp-ag-tagline {
-  margin: 0 auto;
-  max-width: 430px;
-  font-size: 13px;
-  line-height: 1.58;
-  color: var(--theme-text-muted);
-}
-
-/* ---------------------------------------------------------------------
-   5. SECURE INPUT CONTROLS & SMOOTH TRANSITIONS
-   --------------------------------------------------------------------- */
-.erp-ag-field-label {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--theme-text);
-}
-
-.erp-auth-panel.erp-ag-login-card .ant-form-item {
-  margin-bottom: 16px;
-}
-
-.erp-auth-panel.erp-ag-login-card .erp-ag-input.ant-input,
-.erp-auth-panel.erp-ag-login-card .erp-ag-input.ant-input-affix-wrapper {
-  height: 48px;
-  padding: 0 14px;
-  border-radius: 12px;
-  background-color: var(--ag-input-bg);
-  border: 1.5px solid var(--ag-input-border);
-  color: var(--theme-heading);
-  display: inline-flex;
-  align-items: center;
-  box-shadow: none;
-  transition:
-    border-color 0.22s ease,
-    background-color 0.22s ease,
-    box-shadow 0.22s ease,
-    transform 0.18s ease;
-}
-
-.erp-auth-panel.erp-ag-login-card .erp-ag-input.ant-input-affix-wrapper > input.ant-input {
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  color: var(--theme-heading);
-  font-size: 14.5px;
-  height: 100%;
-}
-
-.erp-auth-panel.erp-ag-login-card .erp-ag-input .erp-field-icon {
-  color: var(--theme-text-muted);
-  font-size: 15px;
-  margin-right: 6px;
-  transition: color 0.22s ease;
-}
-
-.erp-auth-panel.erp-ag-login-card .erp-ag-input.ant-input:hover,
-.erp-auth-panel.erp-ag-login-card .erp-ag-input.ant-input-affix-wrapper:hover {
-  background-color: var(--ag-input-bg-hover);
-  border-color: var(--theme-accent);
-}
-
-.erp-auth-panel.erp-ag-login-card .erp-ag-input.ant-input:focus,
-.erp-auth-panel.erp-ag-login-card .erp-ag-input.ant-input-focused,
-.erp-auth-panel.erp-ag-login-card .erp-ag-input.ant-input-affix-wrapper:focus,
-.erp-auth-panel.erp-ag-login-card .erp-ag-input.ant-input-affix-wrapper-focused {
-  background-color: var(--ag-input-bg);
-  border-color: var(--theme-accent);
-  box-shadow: 0 0 0 4px var(--ag-focus-ring);
-}
-
-.erp-auth-panel.erp-ag-login-card
-  .erp-ag-input.ant-input-affix-wrapper:focus-within
-  .erp-field-icon {
-  color: var(--theme-accent);
-}
-
-/* Remember & Forgot Row */
-.erp-ag-options-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 2px 0 18px;
-}
-
-.erp-ag-checkbox.ant-checkbox-wrapper {
-  font-size: 13px;
-  color: var(--theme-text-muted);
-}
-
-.erp-ag-forgot-link {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--theme-accent);
-  transition: opacity 0.2s ease;
-}
-
-.erp-ag-forgot-link:hover {
-  opacity: 0.82;
-  text-decoration: underline;
-}
-
-/* Prominent "Secure Login" Submission Button */
-.erp-auth-panel.erp-ag-login-card .erp-ag-submit-btn.ant-btn {
-  height: 50px;
-  border-radius: 12px;
-  border: 1px solid var(--theme-border-strong);
-  background: var(--ag-btn-gradient);
-  color: var(--theme-on-accent);
-  font-size: 14.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  box-shadow: var(--ag-btn-shadow);
-  transition:
-    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 0.22s ease,
-    filter 0.22s ease;
-}
-
-.erp-auth-panel.erp-ag-login-card .erp-ag-submit-btn.ant-btn:hover,
-.erp-auth-panel.erp-ag-login-card .erp-ag-submit-btn.ant-btn:focus-visible {
-  transform: translateY(-1.5px);
-  box-shadow: var(--ag-btn-shadow-hover);
-  filter: brightness(1.05);
-  color: var(--theme-on-accent);
-}
-
-.erp-auth-panel.erp-ag-login-card .erp-ag-submit-btn.ant-btn:active {
-  transform: translateY(0.5px) scale(0.992);
-}
-
-.erp-ag-submit-arrow {
-  font-size: 13px;
-  transition: transform 0.2s ease;
-}
-
-.erp-auth-panel.erp-ag-login-card .erp-ag-submit-btn.ant-btn:hover .erp-ag-submit-arrow {
-  transform: translateX(3px);
-}
-
-/* Secondary Return Link & Protected Session Footer */
-.erp-ag-secondary-nav {
-  text-align: center;
-  margin-top: 14px;
-}
-
-.erp-ag-welcome-link {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--theme-text-muted);
-  transition: color 0.2s ease;
-}
-
-.erp-ag-welcome-link:hover {
-  color: var(--theme-accent);
-}
-
-.erp-ag-security-strip {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px solid var(--theme-border);
-  font-size: 11px;
-  color: var(--theme-text-muted);
-  letter-spacing: 0.02em;
-  text-align: center;
-}
-
-/* ---------------------------------------------------------------------
-   6. WORKSTATION, LAPTOP & MOBILE RESPONSIVE SCALING
-   --------------------------------------------------------------------- */
-@media (min-width: 1600px) {
-  .erp-auth-panel.erp-ag-login-card {
-    max-width: 536px;
-    padding: 36px 40px 32px;
-  }
-}
-
+/* Forgot / Reset Password shell on short and narrow screens */
 @media (max-height: 780px) and (min-width: 768px) {
   .erp-auth-root.is-antigravity .erp-auth-top {
     padding-top: 14px;
   }
   .erp-auth-body.is-centered {
     padding: 12px 20px 16px;
-  }
-  .erp-auth-panel.erp-ag-login-card {
-    padding: 24px 32px 22px;
-  }
-  .erp-ag-branding-copy {
-    margin-bottom: 16px;
-  }
-  .erp-ag-logo-medallion {
-    width: 66px;
-    height: 66px;
-    padding: 0;
   }
 }
 
@@ -543,34 +121,427 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   .erp-auth-body.is-centered {
     padding: 16px 14px 24px;
   }
-  .erp-auth-panel.erp-ag-login-card {
-    padding: 26px 20px 22px;
-    border-radius: 20px;
-  }
-  .erp-ag-telemetry-row {
-    justify-content: center;
-  }
-  .erp-ag-tagline {
-    font-size: 12.5px;
+}
+
+/* ---------------------------------------------------------------------
+   4. LOGIN PAGE: two-column industrial layout
+   All colors come from the --pl-* variables, which Login.tsx fills from
+   Ant Design theme tokens.
+   --------------------------------------------------------------------- */
+.pwi-login {
+  --pl-porcelain: color-mix(in srgb, var(--pl-ink) 3%, var(--pl-surface));
+  --pl-steel: color-mix(in srgb, var(--pl-ink) 10%, var(--pl-surface));
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--pl-porcelain);
+  color: var(--pl-ink);
+}
+
+.pwi-login p,
+.pwi-login dl,
+.pwi-login dd,
+.pwi-login ol,
+.pwi-login h1 {
+  margin: 0;
+  padding: 0;
+}
+
+/* Brand panel */
+.pwi-login-brand-panel {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 40px;
+  padding: 48px;
+  background: var(--pl-steel);
+  border-inline-end: 1px solid var(--pl-line);
+}
+
+/* The wheel runs off the right edge; its hub sits outside the text column. */
+.pwi-login-wheel {
+  position: absolute;
+  z-index: -1;
+  top: 50%;
+  right: -440px;
+  width: 760px;
+  height: 760px;
+  transform: translateY(-50%);
+  color: var(--pl-heading);
+  opacity: 0.26;
+}
+
+.pwi-login .pwi-login-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* The logo is black line art, so it always sits on a white plate. */
+.pwi-login-plate {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  background: var(--pl-plate);
+  border: 1px solid var(--pl-line);
+}
+
+.pwi-login-plate .erp-brand-mark {
+  width: 80px;
+  height: 80px;
+  margin: 0;
+  object-fit: contain;
+}
+
+.pwi-login .pwi-login-company {
+  max-width: 12em;
+  font-size: clamp(28px, 3vw, 44px);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  color: var(--pl-heading);
+}
+
+.pwi-login .pwi-login-scope {
+  max-width: 26em;
+  margin-top: 16px;
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--pl-ink);
+}
+
+/* Production routes: one wire per product line, one stop per stage */
+.pwi-login-lines {
+  display: grid;
+  gap: 20px;
+}
+
+.pwi-login-line dt {
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--pl-heading);
+}
+
+.pwi-login-line ol {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  list-style: none;
+}
+
+.pwi-login-line li {
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--pl-ink);
+}
+
+.pwi-login-line li + li::before {
+  content: '';
+  width: 20px;
+  height: 1px;
+  margin: 0 8px;
+  background: currentColor;
+  opacity: 0.5;
+}
+
+.pwi-login-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--pl-ink);
+}
+
+.pwi-login-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pl-status);
+}
+
+.pwi-login-clock {
+  margin-inline-start: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Form column */
+.pwi-login-main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  min-width: 0;
+  padding: 24px 32px;
+}
+
+.pwi-login-tools {
+  align-self: flex-end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pwi-login-tools .erp-auth-theme-btn,
+.pwi-login-tools .erp-top-install-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--pl-line);
+  background: var(--pl-surface);
+  color: var(--pl-ink);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  box-shadow: none;
+}
+
+.pwi-login-tools .erp-auth-theme-btn:hover,
+.pwi-login-tools .erp-top-install-pill:hover {
+  background: var(--pl-fill-hover);
+  border-color: var(--pl-accent);
+  color: var(--pl-ink);
+  transform: none;
+  box-shadow: none;
+  filter: none;
+}
+
+.pwi-login-tools button:focus-visible,
+.pwi-login a:focus-visible {
+  outline: 2px solid var(--pl-accent);
+  outline-offset: 2px;
+}
+
+.pwi-login-card {
+  width: 100%;
+  max-width: 448px;
+  margin-block: auto 0;
+  padding: 40px;
+  border-radius: 18px;
+  border: 1px solid var(--pl-line-soft);
+  background: var(--pl-surface);
+  box-shadow: var(--pl-shadow);
+}
+
+/* Both states share one height, so finding a user never moves the fields. */
+.pwi-login-head {
+  display: flex;
+  align-items: center;
+  min-height: 64px;
+  margin-bottom: 32px;
+}
+
+.pwi-login .pwi-login-head h1 {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 28px;
+  color: var(--pl-heading);
+  overflow-wrap: anywhere;
+}
+
+.pwi-login .pwi-login-intro p {
+  margin-top: 4px;
+  font-size: 14px;
+  color: var(--pl-ink-soft);
+}
+
+.pwi-login-user {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  animation: pwi-login-user-in 0.24s cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes pwi-login-user-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
   }
 }
 
-@media (max-width: 390px) {
-  .erp-auth-panel.erp-ag-login-card {
-    padding: 22px 16px 20px;
+.pwi-login-user-text {
+  min-width: 0;
+}
+
+.pwi-login-user-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 4px;
+}
+
+.pwi-login-user-meta .ant-btn-link {
+  padding: 0;
+  color: var(--pl-link);
+}
+
+.pwi-login-role {
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  background: var(--pl-accent-bg);
+  color: var(--pl-heading);
+}
+
+.pwi-login-card .ant-form-item {
+  margin-bottom: 20px;
+}
+
+.pwi-login-card .ant-form-item .ant-form-item-label > label {
+  height: auto;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pl-ink-soft);
+}
+
+.pwi-login-card .pwi-login-input.ant-input-affix-wrapper {
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 8px;
+}
+
+.pwi-login-card .pwi-login-input .erp-field-icon {
+  margin-inline-end: 4px;
+  color: var(--pl-ink-soft);
+}
+
+/* Keep browser autofill on the themed surface instead of its own yellow or blue. */
+.pwi-login-card input:-webkit-autofill,
+.pwi-login-card input:-webkit-autofill:hover,
+.pwi-login-card input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--pl-ink);
+  caret-color: var(--pl-ink);
+  box-shadow: 0 0 0 1000px var(--pl-surface) inset;
+}
+
+.pwi-login-caps {
+  display: inline-block;
+  padding-top: 4px;
+  color: var(--pl-ink);
+}
+
+.pwi-login-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.pwi-login-options a {
+  color: var(--pl-link);
+}
+
+.pwi-login-card .pwi-login-submit.ant-btn {
+  height: 44px;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* BiometricLogin sets its size inline; match it to the other controls here. */
+.pwi-login-card [data-testid='passkey-login-button'] {
+  height: 44px !important;
+  border-width: 1px !important;
+  border-radius: 8px !important;
+}
+
+.pwi-login-back {
+  margin-bottom: auto;
+  font-size: 13px;
+  color: var(--pl-ink-soft);
+}
+
+.pwi-login-back:hover {
+  color: var(--pl-link);
+}
+
+@media (max-width: 1199px) {
+  .pwi-login-brand-panel {
+    padding: 40px 32px;
   }
-  .erp-ag-org-pill {
-    font-size: 10.5px;
-    padding: 4px 10px;
+  .pwi-login-wheel {
+    right: -560px;
+  }
+}
+
+/* Tablet and phone: the panel becomes a compact header above the form. */
+@media (max-width: 899px) {
+  .pwi-login {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+  .pwi-login-brand-panel {
+    padding: 16px 20px;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--pl-line);
+  }
+  .pwi-login-wheel,
+  .pwi-login-lines,
+  .pwi-login-status {
+    display: none;
+  }
+  .pwi-login .pwi-login-brand {
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+  }
+  .pwi-login-plate {
+    width: 48px;
+    height: 48px;
+  }
+  .pwi-login-plate .erp-brand-mark {
+    width: 44px;
+    height: 44px;
+  }
+  .pwi-login .pwi-login-company {
+    max-width: none;
+    font-size: 16px;
+    line-height: 20px;
+    letter-spacing: 0;
+  }
+  .pwi-login .pwi-login-scope {
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .pwi-login-main {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 479px) {
+  .pwi-login-card {
+    padding: 24px 20px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .erp-auth-panel.erp-ag-login-card,
-  .erp-auth-panel.erp-ag-login-card .erp-ag-submit-btn.ant-btn,
-  .erp-auth-panel.erp-ag-login-card .erp-ag-input.ant-input,
-  .erp-auth-panel.erp-ag-login-card .erp-ag-input.ant-input-affix-wrapper {
+  .pwi-login-user {
     animation: none;
-    transition: none;
   }
 }
