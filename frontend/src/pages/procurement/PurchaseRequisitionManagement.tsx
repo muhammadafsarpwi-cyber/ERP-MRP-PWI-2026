@@ -34,7 +34,7 @@ import { escapeHtml } from '../../utils/customerStatementExport';
 import PurchaseRequisitionItems, { repriceForCurrency, type RequisitionLine } from './PurchaseRequisitionItems';
 import { plannerImportNote } from './plannerImportDraft';
 import type { PlannerImportDraft, PlannerProcurementRouteState } from './plannerImportDraft';
-import { fetchParties, partyLabel, type Parties, type Party } from '../store/components/reorder/reorderData';
+import { fetchParties, partyLabel, type Party } from '../store/components/reorder/reorderData';
 
 export type StoreRequisitionDraft = Pick<PlannerImportDraft, 'companyId' | 'title'>
   & { lines: Array<PlannerImportDraft['lines'][number] & { supplier?: Party; customer?: Party; notes?: string }> }
@@ -142,14 +142,13 @@ const statusColorMap: Record<string, string> = {
 };
 
 /**
- * User notes without the [Division] [Store] [Origin] [Customer] tags that saving puts in front of them.
+ * Strip header metadata and legacy customer tags from editable notes.
  * The [Planner] tag stays, because an edit could not rebuild it.
  */
 const withoutNoteTags = (notes?: string | null) =>
   (notes || '').replace(/\[(?:Division|Store|Origin|Customer):\s*[^\]]+\][^\S\n]*/gi, '').trim();
 
-/** The linked customer has no column of its own, so it is saved as a note tag like the division and store. */
-const customerTag = (c: Party) => `[Customer: ${c.code} - ${c.name.replace(/\[/g, '(').replace(/\]/g, ')')}]`;
+/** Historical requisitions may still carry a customer tag in read-only views. */
 const customerFromNotes = (notes?: string | null): Party | undefined => {
   const match = String(notes || '').match(/\[Customer:\s*([^\]]+?) - ([^\]]+)\]/i);
   return match ? { id: match[1], code: match[1], name: match[2].trim() } : undefined;
@@ -158,10 +157,6 @@ const customerFromNotes = (notes?: string | null): Party | undefined => {
 /** The one party that every line names, or undefined when the lines differ or some have none. */
 const sharedParty = (parties: Array<Party | undefined>): Party | undefined =>
   parties.every((p) => p && p.id === parties[0]?.id) ? parties[0] : undefined;
-
-/** A saved party stays selectable when it is no longer in the active list. */
-const withParty = (list: Party[], saved: Party | undefined, key: 'id' | 'code') =>
-  saved && !list.some((p) => p[key] === saved[key]) ? [saved, ...list] : list;
 
 const PurchaseRequisitionManagement: React.FC = () => {
   const { token } = theme.useToken();
@@ -194,7 +189,6 @@ const PurchaseRequisitionManagement: React.FC = () => {
     requestType: string;
     purchaseType: string;
     preferredSupplier?: string;
-    linkedCustomer?: string;
     currencyCode: string;
     lines: Array<{
       lineNumber: number;
@@ -251,11 +245,11 @@ const PurchaseRequisitionManagement: React.FC = () => {
   const [adjustSupplierId, setAdjustSupplierId] = useState<string | undefined>(undefined);
   const [adjustNotes, setAdjustNotes] = useState<string>('');
   const [suppliersList, setSuppliersList] = useState<any[]>([]);
-  const [parties, setParties] = useState<Parties>({ suppliers: [], customers: [] });
-  /** Supplier and customer that the open form was filled with. */
-  const [formParties, setFormParties] = useState<{ supplier?: Party; customer?: Party }>({});
-  const formSuppliers = React.useMemo(() => withParty(parties.suppliers, formParties.supplier, 'id'), [parties, formParties]);
-  const formCustomers = React.useMemo(() => withParty(parties.customers, formParties.customer, 'code'), [parties, formParties]);
+  const [activeSuppliers, setActiveSuppliers] = useState<Party[]>([]);
+  const [savedSupplier, setSavedSupplier] = useState<Party>();
+  const formSuppliers = React.useMemo(() =>
+    savedSupplier && !activeSuppliers.some(s => s.id === savedSupplier.id)
+      ? [savedSupplier, ...activeSuppliers] : activeSuppliers, [activeSuppliers, savedSupplier]);
 
   // Master lists
   const [divisions, setDivisions] = useState<DivisionOption[]>(DEFAULT_DIVISIONS);
@@ -401,8 +395,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
     }
   }, []);
 
-  // Names for the form's supplier and customer pickers. Both are optional, so a failure leaves them empty.
-  useEffect(() => { fetchParties().then(setParties).catch(() => undefined); }, []);
+  useEffect(() => { fetchParties().then(({ suppliers }) => setActiveSuppliers(suppliers)).catch(() => undefined); }, []);
 
   const fetchSystemPrs = useCallback(async () => {
     setSystemLoading(true);
@@ -520,8 +513,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
     form.resetFields();
     const autoCode = draft ? `PR-${dayjs().format('YYYY-MMDD-HHmmss-SSS')}` : generateRequisitionCode();
     const supplier = sharedParty(draft?.lines.map((l) => 'supplier' in l ? l.supplier : undefined) ?? []);
-    const customer = sharedParty(draft?.lines.map((l) => 'customer' in l ? l.customer : undefined) ?? []);
-    setFormParties({ supplier, customer });
+    setSavedSupplier(supplier);
     const userCompanyId = draft?.companyId || companyId || useUserStore.getState().user?.defaultCompanyId || '';
     form.setFieldsValue({
       companyId: userCompanyId,
@@ -538,7 +530,6 @@ const PurchaseRequisitionManagement: React.FC = () => {
         description: draft.description,
         department: draft.department,
         preferredSupplierId: supplier?.id,
-        customerCode: customer?.code,
         expectedEta: draft.planner && draft.requiredDate ? dayjs(draft.requiredDate) : undefined,
       }),
     });
@@ -577,7 +568,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
     setRequisitionDraft(undefined);
     setEditingItem(record);
     form.resetFields();
-    setFormParties({});
+    setSavedSupplier(undefined);
     try {
       const res = await apiService.get<any>(`/procurement/requisitions/${record.id}`);
       const pr = res?.data || record;
@@ -588,15 +579,13 @@ const PurchaseRequisitionManagement: React.FC = () => {
       const supplier = sharedParty((pr.lines || []).map((l: any) => l.supplierId ? {
         id: l.supplierId, code: l.supplier?.supplierCode || '—', name: l.supplier?.name || 'Saved supplier',
       } : undefined));
-      const customer = customerFromNotes(pr.notes);
-      setFormParties({ supplier, customer });
+      setSavedSupplier(supplier);
       form.setFieldsValue({
         ...pr,
         divisionId: pr.divisionId || formDivisions.find((d) => d.name.toLowerCase() === divisionName)?.id,
         warehouseId: pr.warehouseId || (lineStores.size === 1 && formWarehouses.some((w) => w.id === lineStore) ? lineStore : undefined),
         notes: withoutNoteTags(pr.notes),
         preferredSupplierId: supplier?.id,
-        customerCode: customer?.code,
         requestedDeliveryDate: pr.requestedDeliveryDate ? dayjs(pr.requestedDeliveryDate) : undefined,
         expectedEtd: pr.expectedEtd ? dayjs(pr.expectedEtd) : undefined,
         expectedEta: pr.expectedEta ? dayjs(pr.expectedEta) : undefined,
@@ -617,9 +606,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
         })));
       }
     } catch {
-      const customer = customerFromNotes(record.notes);
-      setFormParties({ customer });
-      form.setFieldsValue({ ...record, notes: withoutNoteTags(record.notes), customerCode: customer?.code });
+      form.setFieldsValue({ ...record, notes: withoutNoteTags(record.notes) });
     }
     setModalVisible(true);
   };
@@ -669,8 +656,6 @@ const PurchaseRequisitionManagement: React.FC = () => {
       if (selectedDiv) metaParts.push(`[Division: ${selectedDiv.name}]`);
       if (selectedWh) metaParts.push(`[Store: ${selectedWh.warehouseCode} - ${selectedWh.name}]`);
       if (values.purchaseType) metaParts.push(`[Origin: ${values.purchaseType}]`);
-      const linkedCustomer = formCustomers.find((c) => c.code === values.customerCode);
-      if (linkedCustomer) metaParts.push(customerTag(linkedCustomer));
       if (requisitionDraft?.planner) metaParts.push(plannerImportNote(requisitionDraft.planner));
 
       const prefix = metaParts.join(' ');
@@ -747,7 +732,6 @@ const PurchaseRequisitionManagement: React.FC = () => {
         requestType: values.requestType || 'STANDARD',
         purchaseType: values.purchaseType || 'LOCAL',
         preferredSupplier,
-        linkedCustomer: linkedCustomer && partyLabel(linkedCustomer),
         currencyCode,
         lines: summaryLines,
         totalEstimatedAmount,
@@ -1661,7 +1645,6 @@ const PurchaseRequisitionManagement: React.FC = () => {
           onDivisionChange={() => setLineItems([])}
           lineCount={lineItems.length}
           suppliers={formSuppliers.map((s) => ({ value: s.id, label: partyLabel(s) }))}
-          customers={formCustomers.map((c) => ({ value: c.code, label: partyLabel(c) }))}
           suppliedLineCount={lineItems.filter((l) => l.saved?.supplierId && l.saved.itemId === l.itemId).length}
           onSupplierClear={() => setLineItems((current) => current.map((l) =>
             l.saved ? { ...l, saved: { ...l.saved, supplierId: undefined } } : l))}
@@ -2433,12 +2416,6 @@ const PurchaseRequisitionManagement: React.FC = () => {
                 <div>
                   <span style={{ color: token.colorTextSecondary }}>Suggested Supplier: </span>
                   <strong>{pendingConfirmPr.preferredSupplier}</strong>
-                </div>
-              )}
-              {pendingConfirmPr.linkedCustomer && (
-                <div>
-                  <span style={{ color: token.colorTextSecondary }}>Linked Customer: </span>
-                  <strong>{pendingConfirmPr.linkedCustomer}</strong>
                 </div>
               )}
             </div>
