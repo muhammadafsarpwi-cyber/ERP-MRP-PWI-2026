@@ -19,7 +19,7 @@ import ItemDetailModal from '../../components/dashboard/ItemDetailModal';
 import DepartmentTrendChart from '../../components/dashboard/DepartmentTrendChart';
 import TodayScheduleCard from '../../components/dashboard/TodayScheduleCard';
 import MiniCalendarWidget from '../../components/dashboard/MiniCalendarWidget';
-import NippleImportAlertBanner from '../../components/analytics/NippleImportAlertBanner';
+import NippleAlertCard from '../../components/dashboard/NippleAlertCard';
 import { TabKeepAlive } from '../../components/shared';
 import {
   DATE_RANGE_PRESET_OPTIONS, dateRangePresetToFilters, DateRangePreset, DEFAULT_DATE_RANGE_PRESET,
@@ -626,9 +626,6 @@ const Dashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* ━━━ NIPPLE IMPORT ALERT BANNER ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <NippleImportAlertBanner marginBottom={0} />
-
       {/* ━━━ DEPARTMENT PERFORMANCE (FULL WIDTH SCORECARD) ━━━━━━━━━━━━━━━━━ */}
       <DepartmentPerformance
           data={prodSummary}
@@ -639,7 +636,17 @@ const Dashboard: React.FC = () => {
           divisionCode={activeDivision?.divisionCode}
       />
 
-      {/* ━━━ MACHINE PERFORMANCE, ITEM OVERVIEW & ORDERS (LEFT, WIDE) + ALERTS, ACTIVITY & INVENTORY (RIGHT, NARROW) ━ */}
+      {/* ━━━ IMPORT LEAD-TIME ALERT + PURCHASE ORDERS (HALF WIDTH EACH) ━━━ */}
+      <div className="dh-pair">
+        <NippleAlertCard nav={navigate} />
+        <PurchaseOrdersCard
+          data={poSummary}
+          loading={secondaryLoading}
+          onViewAll={() => navigate('/procurement/orders')}
+        />
+      </div>
+
+      {/* ━━━ MACHINE PERFORMANCE, ITEM OVERVIEW & SALES ORDERS (LEFT, WIDE) + ALERTS, ACTIVITY & INVENTORY (RIGHT, NARROW) ━ */}
       <div className="erp-row erp-row--a">
         <div className="erp-col erp-col--wide">
           <MachinePerformance items={machinePerf} unitByDepartment={unitByDepartment} loading={secondaryLoading} nav={navigate} />
@@ -659,11 +666,6 @@ const Dashboard: React.FC = () => {
             data={soSummary}
             loading={secondaryLoading}
             onViewAll={() => navigate('/sales/orders')}
-          />
-          <PurchaseOrdersCard
-            data={poSummary}
-            loading={secondaryLoading}
-            onViewAll={() => navigate('/procurement/orders')}
           />
         </div>
         <div className="erp-col erp-col--narrow">

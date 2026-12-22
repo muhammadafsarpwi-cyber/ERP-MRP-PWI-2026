@@ -157,8 +157,13 @@ const roundedTop = (x: number, y: number, w: number, bottom: number): string => 
 };
 
 const PAD = { left: 56, right: 80, bottom: 32 };
-/** Room above the tallest bar for its label, lying flat or upright. */
-const LABEL_ROOM = { flat: 40, upright: 92 };
+/** Space between a bar and its label, between quantity and share, and above the label. */
+const LABEL_GAP = { bar: 8, share: 5, edge: 6 };
+/** Two flat lines of 11px text. */
+const FLAT_LABEL_HEIGHT = 26;
+/** Widest likely size of a bold 11px label, so space is reserved before it is drawn. */
+const labelWidth = (text: string): number =>
+  Array.from(text).reduce((sum, ch) => sum + (/[.,]/.test(ch) ? 4 : /[%K]/.test(ch) ? 10 : 7.5), 0);
 /** Narrowest day column that keeps upright labels apart. Longer periods scroll. */
 const MIN_STEP = 14;
 
@@ -191,10 +196,18 @@ const TargetActualChart: React.FC<{
 
   const width = Math.max(boxWidth, PAD.left + PAD.right + points.length * MIN_STEP);
   const step = Math.max(1, (width - PAD.left - PAD.right) / Math.max(1, points.length));
-  // Full figures need about 60px, short ones 40px. Below that the label stands upright.
-  const flat = step >= 40;
-  const top = flat ? LABEL_ROOM.flat : LABEL_ROOM.upright;
-  const quantity = (v: number) => (step >= 60 || !flat ? fmtInt(v) : axisLabel(v, v < 100000 ? 1 : 0));
+  const shareOf = (p: TrendPoint) => (p.target > 0 ? `${Math.round(percentOf(p.actual, p.target))}%` : '');
+  const labelled = points.filter((p) => p.actual > 0);
+  const widest = (texts: string[]) => Math.max(0, ...texts.map(labelWidth));
+  const shareWidth = widest(labelled.map(shareOf));
+  // The fullest figure that fits its day column lies flat. When none fits, the full one stands upright.
+  const formats = [fmtInt, (v: number) => axisLabel(v), (v: number) => axisLabel(v, v < 100000 ? 1 : 0)];
+  const fitting = formats.find((f) => Math.max(shareWidth, widest(labelled.map((p) => f(p.actual)))) + 4 <= step);
+  const flat = fitting !== undefined;
+  const quantity = fitting ?? fmtInt;
+  const labelHeight = flat ? FLAT_LABEL_HEIGHT : widest(labelled.map((p) => quantity(p.actual))) + LABEL_GAP.share + shareWidth;
+  // Headroom comes from the longest label, so even a bar at the axis maximum keeps its label inside the chart.
+  const top = Math.ceil(LABEL_GAP.bar + labelHeight + LABEL_GAP.edge);
 
   const max = niceMax(Math.max(0, ...points.map((p) => Math.max(p.target, p.actual))));
   const bottom = height - PAD.bottom;
@@ -268,8 +281,8 @@ const TargetActualChart: React.FC<{
             )}
             {points.map((p, i) => {
               if (p.actual <= 0) return null;
-              const share = p.target > 0 ? `${Math.round(percentOf(p.actual, p.target))}%` : '';
-              const labelY = y(p.actual) - 8;
+              const share = shareOf(p);
+              const labelY = y(p.actual) - LABEL_GAP.bar;
               return flat ? (
                 <text key={p.date} x={cx(i)} y={labelY} textAnchor="middle" className="dh-chart__value">
                   {share && <tspan x={cx(i)} className="dh-chart__share">{share}</tspan>}
@@ -278,7 +291,7 @@ const TargetActualChart: React.FC<{
               ) : (
                 <text key={p.date} transform={`translate(${cx(i) + 4} ${labelY}) rotate(-90)`} className="dh-chart__value">
                   {quantity(p.actual)}
-                  {share && <tspan dx={5} className="dh-chart__share">{share}</tspan>}
+                  {share && <tspan dx={LABEL_GAP.share} className="dh-chart__share">{share}</tspan>}
                 </text>
               );
             })}

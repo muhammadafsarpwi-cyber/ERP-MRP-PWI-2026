@@ -10,6 +10,10 @@
 .erp-dash-home .erp-dashboard-intel-row > .erp-section-card,
 .erp-dash-home .erp-col > .erp-section-card:only-child { height: 100%; }
 
+/* Two cards side by side. A card without a neighbour takes the row. */
+.dh-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--dh-gap); }
+.dh-pair > :only-child { grid-column: 1 / -1; }
+
 /* ── Text roles ── */
 .erp-dash-home .dh-muted, .dh-item-detail .dh-muted { color: var(--dh-text-2); font-size: var(--dh-xs); font-weight: 400; }
 .erp-dash-home .dh-error { color: var(--dh-error); }
@@ -137,10 +141,10 @@ button.dh-kpi:hover, button.dh-tile:hover, .dh-quick button:hover { border-color
 .dh-chart svg { display: block; }
 .dh-chart__tick { font-size: 11px; font-variant-numeric: tabular-nums; fill: var(--dh-text-2); }
 .dh-chart__value, .dh-chart__average {
-  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; fill: var(--dh-text);
+  font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; fill: var(--dh-text);
   paint-order: stroke; stroke: var(--dh-bg); stroke-width: 3px; stroke-linejoin: round;
 }
-.dh-chart__share { font-weight: 400; fill: var(--dh-text-2); }
+.dh-chart__share { font-weight: 600; fill: var(--dh-text-2); }
 .dh-chart__tick--selected { font-weight: 700; fill: var(--dh-text); }
 .dh-chart__tip {
   position: absolute; top: 8px; z-index: 1; display: flex; flex-direction: column; gap: 4px; min-width: 176px; padding: 12px;
@@ -284,6 +288,7 @@ button.dh-row:hover { background: var(--dh-fill); }
   .dh-tile--wide { grid-column: 1 / -1; }
 }
 @media (max-width: 1080px) {
+  .dh-pair { grid-template-columns: minmax(0, 1fr); }
   .erp-dash-home .erp-dashboard-intel-row > .erp-section-card { height: auto; }
 }
 @media (max-width: 768px) {
