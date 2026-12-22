@@ -169,6 +169,26 @@ export function relaxationCandidates(rows: MachineTarget[] | undefined): Machine
   return live.length > 0 ? live : rows;
 }
 
+/**
+ * Related fields returned by the target list. Whole relations are never selected here: user records can carry
+ * an inline profile photo, and one repeated on every row once made this response about 48 MB.
+ * Every column in the list's sortMap must stay in this selection (paginated ordering reads it).
+ */
+const LIST_RELATION_FIELDS = [
+  'machine.id', 'machine.machineId', 'machine.machineCode', 'machine.machineNumber', 'machine.name', 'machine.status',
+  'machine.divisionId', 'machine.sectionId', 'machine.departmentId',
+  'machineDivision.id', 'machineDivision.name', 'machineDivision.divisionCode',
+  'machineSection.id', 'machineSection.name',
+  'machineDepartment.id', 'machineDepartment.name',
+  'shift.id', 'shift.shiftCode', 'shift.name', 'shift.startTime', 'shift.endTime', 'shift.plannedHours',
+  'uom.id', 'uom.code', 'uom.name', 'uom.symbol',
+  'item.id', 'item.itemCode', 'item.name', 'item.itemType', 'item.status', 'item.isActive', 'item.departmentId',
+  'item.baseUomId', 'item.wireSizeMm', 'item.isManufacturable',
+  'item.weightPerPiece', 'item.piecesPerKg', 'item.weightPerMeter', 'item.lengthPerPiece',
+  'createdByUser.id', 'createdByUser.displayName',
+  'updatedByUser.id', 'updatedByUser.displayName',
+];
+
 @Injectable()
 export class MachineTargetService {
   /** HTTP query strings can arrive as 'false' (string) or false (boolean) depending on pipe coercion — accept both. */
@@ -240,15 +260,16 @@ export class MachineTargetService {
 
     const qb = this.targetRepo
       .createQueryBuilder('mt')
-      .leftJoinAndSelect('mt.machine', 'machine')
-      .leftJoinAndSelect('machine.division', 'machineDivision')
-      .leftJoinAndSelect('machine.section', 'machineSection')
-      .leftJoinAndSelect('machine.department', 'machineDepartment')
-      .leftJoinAndSelect('mt.shift', 'shift')
-      .leftJoinAndSelect('mt.uom', 'uom')
-      .leftJoinAndSelect('mt.item', 'item')
-      .leftJoinAndSelect('mt.createdByUser', 'createdByUser')
-      .leftJoinAndSelect('mt.updatedByUser', 'updatedByUser')
+      .leftJoin('mt.machine', 'machine')
+      .leftJoin('machine.division', 'machineDivision')
+      .leftJoin('machine.section', 'machineSection')
+      .leftJoin('machine.department', 'machineDepartment')
+      .leftJoin('mt.shift', 'shift')
+      .leftJoin('mt.uom', 'uom')
+      .leftJoin('mt.item', 'item')
+      .leftJoin('mt.createdByUser', 'createdByUser')
+      .leftJoin('mt.updatedByUser', 'updatedByUser')
+      .addSelect(LIST_RELATION_FIELDS)
       .where('mt.companyId = :companyId', { companyId })
       .andWhere('mt.isActive = true');
 
