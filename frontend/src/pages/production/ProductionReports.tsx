@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatShiftLabel, isHandPackingRow, withShiftTimes, type ShiftLike } from './shiftLabel';
+import { entryOvertimeHours } from './entries/overtimeHours';
 import {
   Alert, App, Button, Card, Dropdown, Row, Col, Select, DatePicker,
   Progress, Space, Statistic, Tabs, Tag, Tooltip, Typography, theme,
@@ -93,9 +95,9 @@ interface EntryReportResponse {
 interface ProdEntryRow {
   id: string; entryDate: string | null; machineNo?: string; operatorName?: string;
   targetQuantity: number; actualQuantity: number; scrapQuantity: number;
-  runningHours: number; downtimeHours: number; remarks?: string | null;
+  runningHours: number; downtimeHours: number; overtimeHours?: number | string | null; remarks?: string | null;
   item?: { itemCode?: string; name?: string; weightPerPiece?: number | null; weightPerMeter?: number | null } | null;
-  uom?: { code?: string } | null; shift?: { name?: string } | null;
+  uom?: { code?: string } | null; shift?: ShiftLike | null;
   department?: { name?: string } | null;
 }
 interface ProdOrderRow {
@@ -109,7 +111,7 @@ interface MachineTargetRow {
   id: string; targetQuantity: number | string; standardHours?: number | string | null;
   effectiveFrom?: string | null; effectiveTo?: string | null; status: string;
   machine?: { machineCode?: string; name?: string; machineId?: string | null } | null;
-  shift?: { shiftCode?: string; name?: string } | null;
+  shift?: ShiftLike | null;
   item?: { itemCode?: string; name?: string } | null;
   uom?: { code?: string } | null;
 }
@@ -120,7 +122,14 @@ interface SalesDeliveryRow {
   customer?: { customerCode?: string; companyName?: string } | null;
   salesOrder?: { orderNumber?: string } | null;
 }
-interface ShiftLk { id: string; shiftCode: string; name: string; plannedHours?: string | number | null; }
+/** Shift with its time window, looked up in the shift master. */
+const rowShiftLabel = (
+  row: { shift?: ShiftLike | null; machineNo?: string; overtimeHours?: number | string | null; remarks?: string | null },
+  shifts: ShiftLike[], fallback = ''): string => {
+  const [{ shift }] = withShiftTimes([row], shifts);
+  return formatShiftLabel(shift, { overtimeHours: entryOvertimeHours(row), handPacking: isHandPackingRow(row), fallback });
+};
+interface ShiftLk { startTime?: string | null; endTime?: string | null; id: string; shiftCode: string; name: string; plannedHours?: string | number | null; }
 interface UomLk { id: string; code: string; name: string; uomType?: string | null; }
 interface Filters { divisionId?: string; departmentId?: string; shiftId?: string; status?: string; }
 
@@ -1083,7 +1092,7 @@ const ProductionReports: React.FC = () => {
         {r.machine?.machineCode && <div><Text type="secondary" style={{ fontSize: 11 }}>{r.machine.machineCode}{r.machine.machineId ? ` · ${r.machine.machineId}` : ''}</Text></div>}
       </div>
     ) },
-    { title: 'Shift', key: 'shift', width: 150, render: (_, r) => r.shift?.name || r.shift?.shiftCode || '–' },
+    { title: 'Shift', key: 'shift', width: 150, render: (_, r) => rowShiftLabel(r, shifts, '–') },
     { title: 'Item', key: 'item', width: 200, render: (_, r) => r.item?.name || r.item?.itemCode || '–' },
     { title: 'UOM', key: 'uom', width: 80, render: (_, r) => r.uom?.code || '–' },
     { title: 'Target Qty', dataIndex: 'targetQuantity', key: 'target', align: 'right', width: 100, render: (v) => fmt(v) },
@@ -1094,7 +1103,7 @@ const ProductionReports: React.FC = () => {
 
   const entryColumns: ColumnsType<ProdEntryRow> = [
     { title: 'Date', dataIndex: 'entryDate', key: 'date', width: 105, fixed: 'left', render: (v) => dt(v) },
-    { title: 'Shift', key: 'shift', width: 130, render: (_, r) => r.shift?.name ?? '–' },
+    { title: 'Shift', key: 'shift', width: 130, render: (_, r) => rowShiftLabel(r, shifts, '–') },
     { title: 'Machine', dataIndex: 'machineNo', key: 'machine', width: 100, render: (v) => v || '–' },
     { title: 'Item', key: 'item', width: 210, render: (_, r) => r.item?.name ?? r.item?.itemCode ?? '–' },
     { title: 'UOM', key: 'uom', width: 70, render: (_, r) => r.uom?.code ?? '–' },
@@ -1171,7 +1180,7 @@ const ProductionReports: React.FC = () => {
         break;
       case 'entries':
         downloadCsv('production-entries', ['Date', 'Shift', 'Machine', 'Item', 'UOM', 'Per Unit Weight', 'Target', 'Actual', 'Actual KG', 'Rejection (KG)', 'Run Hrs', 'Operator'],
-          entries.map((r) => [dt(r.entryDate), r.shift?.name ?? '', r.machineNo ?? '', r.item?.name ?? '', r.uom?.code ?? '', perUnitWeightLabel(r.uom?.code ?? '', r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '—', r.targetQuantity, r.actualQuantity, calcActualKg(r.uom?.code ?? '', n(r.actualQuantity), r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '', r.scrapQuantity, r.runningHours, r.operatorName ?? '']));
+          entries.map((r) => [dt(r.entryDate), rowShiftLabel(r, shifts), r.machineNo ?? '', r.item?.name ?? '', r.uom?.code ?? '', perUnitWeightLabel(r.uom?.code ?? '', r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '—', r.targetQuantity, r.actualQuantity, calcActualKg(r.uom?.code ?? '', n(r.actualQuantity), r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '', r.scrapQuantity, r.runningHours, r.operatorName ?? '']));
         break;
       case 'orders':
         downloadCsv('production-orders', ['Order #', 'Product', 'UOM', 'Per Unit Weight', 'Planned', 'Produced', 'Actual KG', 'Scrap', 'Status', 'Priority', 'Due'],
@@ -1206,7 +1215,7 @@ const ProductionReports: React.FC = () => {
         tables = [{ head: ['Production Family', 'UOMs', 'Target', 'Actual', 'Actual KG', 'Rejection (KG)', 'Achievement %'], body: familyRows.map((r) => [FAMILY_LABELS[r.family] ?? r.family, r.uomCodes, r.target, r.actual, r.actualKg, r.scrap, r.achievement == null ? '' : r.achievement.toFixed(1)]) }];
         break;
       case 'entries':
-        tables = [{ head: ['Date', 'Shift', 'Machine', 'Item', 'UOM', 'Per Unit Weight', 'Target', 'Actual', 'Actual KG', 'Rejection (KG)'], body: entries.map((r) => [dt(r.entryDate), r.shift?.name ?? '', r.machineNo ?? '', r.item?.name ?? '', r.uom?.code ?? '', perUnitWeightLabel(r.uom?.code ?? '', r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '—', r.targetQuantity, r.actualQuantity, calcActualKg(r.uom?.code ?? '', n(r.actualQuantity), r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '', r.scrapQuantity]) }];
+        tables = [{ head: ['Date', 'Shift', 'Machine', 'Item', 'UOM', 'Per Unit Weight', 'Target', 'Actual', 'Actual KG', 'Rejection (KG)'], body: entries.map((r) => [dt(r.entryDate), rowShiftLabel(r, shifts), r.machineNo ?? '', r.item?.name ?? '', r.uom?.code ?? '', perUnitWeightLabel(r.uom?.code ?? '', r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '—', r.targetQuantity, r.actualQuantity, calcActualKg(r.uom?.code ?? '', n(r.actualQuantity), r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '', r.scrapQuantity]) }];
         break;
       case 'orders':
         tables = [{ head: ['Order #', 'Product', 'UOM', 'Per Unit Weight', 'Planned', 'Produced', 'Actual KG', 'Scrap', 'Status', 'Priority'], body: orders.map((r) => {

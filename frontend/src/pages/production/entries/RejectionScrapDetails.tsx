@@ -914,7 +914,7 @@ const RejectionScrapDetails: React.FC<RejectionScrapDetailsProps> = ({ seed, bui
                                 {row.itemCode && <div style={{ fontSize: 9.5, color: 'var(--theme-text-muted, #94a3b8)' }}>{row.itemCode}</div>}
                               </td>
                               <td style={{ ...labelCellStyle, textAlign: 'center' }}>
-                                <Tag style={{ margin: 0, fontSize: 9.5 }}>{row.shift}</Tag>
+                                <Tag style={{ margin: 0, fontSize: 9.5, whiteSpace: 'normal' }}>{row.shift}</Tag>
                               </td>
                               <td style={{ ...numCellStyle, textAlign: 'right' }}>
                                 <div>{formatNumber(row.actualUnits, 0)} {row.uomCode}</div>
@@ -1087,7 +1087,7 @@ const RejectionScrapDetails: React.FC<RejectionScrapDetailsProps> = ({ seed, bui
                           {row.itemCode && <div style={{ fontSize: 9.5, color: 'var(--theme-text-muted, #94a3b8)' }}>{row.itemCode}</div>}
                         </td>
                         <td style={{ ...labelCellStyle, textAlign: 'center' }}>
-                          <Tag style={{ margin: 0, fontSize: 9.5 }}>{row.shift}</Tag>
+                          <Tag style={{ margin: 0, fontSize: 9.5, whiteSpace: 'normal' }}>{row.shift}</Tag>
                         </td>
                         <td style={{ ...numCellStyle, textAlign: 'right' }}>
                           <div>{formatNumber(row.actualUnits, 0)} {row.uomCode}</div>

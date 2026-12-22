@@ -15,6 +15,7 @@ import {
 import dayjs from 'dayjs';
 import apiService from '../../../services/api';
 import { useLookups, ShiftLk } from './lookups';
+import { shiftLabelParts } from '../shiftLabel';
 import { GlobalLoading } from '../../../components/shared';
 import { useEntryDockStore, type EntryContextParams } from './entryDockStore';
 import ProductionEntryDetailModal from './ProductionEntryDetailModal';
@@ -582,14 +583,13 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
       if (!dept) return null;
       const selectedDiv = lookups.divisions.find((d) => d.id === divisionId);
       const selectedSec = lookups.sections.find((s) => s.id === sectionId);
+      const shift = shiftLabelParts(effectiveShift);
       return {
         department: dept,
         divisionName: selectedDiv ? formatDivLabel(selectedDiv) : undefined,
         sectionName: selectedSec ? `${selectedSec.name} Section` : undefined,
-        shiftName: effectiveShift?.name,
-        shiftTiming: effectiveShift
-          ? `${effectiveShift.startTime || ''} - ${effectiveShift.endTime || ''}`.trim()
-          : undefined,
+        shiftName: shift?.name,
+        shiftTiming: shift?.window || undefined,
         dateStr: dateIso,
         machines,
       };

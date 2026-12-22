@@ -12,6 +12,7 @@ import {
  * are EXACTLY the figures the on-screen grid and its KPIs render. */
 import { effectiveDowntime, effectiveRunning } from './downtimeHours';
 import { entryOvertimeHours } from './overtimeHours';
+import { isHandPackingRow, shiftLabelParts } from '../shiftLabel';
 import {
   DEFAULT_DAILY_PRODUCTION_REPORT_TEMPLATE,
   DEFAULT_DIRECTOR_SUMMARY_DEPT_TEMPLATE,
@@ -78,7 +79,7 @@ import {
  *                   line 2 = Item/WIP code (light gray) — never the bundled
  *                   `Name (CODE)` form;
  *                 · Shift: line 1 = shift name, line 2 = the shift timing
- *                   (`06:00 - 14:00`), `-` when the timing is unknown;
+ *                   (`6:00 AM - 2:00 PM`), `-` when the timing is unknown;
  *                 · TARGET: line 1 = the hourly baseline plus the runtime it
  *                   was scaled over (`1,620 /h (For 7 hrs Run)`, small and
  *                   muted), line 2 = the Dynamic Operational Target with its
@@ -280,13 +281,15 @@ export interface ReportRowSource {
     name?: string;
     shiftCode?: string;
     startTime?: string | null;
-    /** Shift master end time — line 2 of the Shift cell (`06:00 - 14:00`). */
+    /** Shift master end time — line 2 of the Shift cell (`6:00 AM - 2:00 PM`). */
     endTime?: string | null;
     /** Shift master planned hours — the base of the runtime column. */
     plannedHours?: number | string | null;
   } | null;
   machine?: { machineCode?: string; name?: string } | null;
   machineNo?: string;
+  /** Set on a consolidated Spoke Packing entry. */
+  packingBatches?: unknown[];
   operatorName?: string;
   item?: {
     name?: string;
@@ -330,7 +333,7 @@ export interface ReportOptions {
   /** Filter date range, both `YYYY-MM-DD`. */
   dateFrom?: string | null;
   dateTo?: string | null;
-  /** Shift selected in the filter (already resolved to a name). */
+  /** Label of the shift selected in the filter; used when no entry matches. */
   shiftName?: string | null;
   /** Timestamp shown in the header; defaults to now. */
   generatedAt?: string;
@@ -338,9 +341,6 @@ export interface ReportOptions {
   operatorName?: (row: ReportRowSource) => string;
   /** Authoritative row status — `getEntryStatus` supplied by EntryList. */
   status?: (row: ReportRowSource) => string;
-  /** Optional lookup-aware shift timing (EntryList resolves the shift master).
-   *  Falls back to the row's own `shift.startTime/endTime`. */
-  shiftTiming?: (row: ReportRowSource) => string | null;
 }
 
 /* ------------------------------------------------------------------ *
@@ -428,7 +428,7 @@ export function tightColumnClass(key: ReportColumnKey): string {
  *      REJECTION / SCRAP the 6 + 6 (12 → trimmed to 10, since one header
  *      now covers both words) — those savings also fund OT;
  *    · Shift 9 holds the shift name (`General Shift`) on line 1 and the
- *      timing (`06:00 - 14:00`) on line 2, neither one wrapping;
+ *      timing (`6:00 AM - 2:00 PM`) on line 2, neither one wrapping;
  *    · Status 10 is clamped to 2 lines and carries the runtime summary.
  *  The columns ALWAYS total 100 (asserted by dailyProductionReport.test.ts). */
 const BASE_COLUMNS: ReportColumn[] = [
@@ -517,7 +517,7 @@ export interface ReportLine {
   status: string;
   /** Line 1 of the Shift cell — the shift name. */
   shift: string;
-  /** Line 2 of the Shift cell — `06:00 - 14:00`, or `-` when unknown. */
+  /** Line 2 of the Shift cell — `6:00 AM - 2:00 PM`, or `-` when unknown. */
   shiftTime: string;
   shiftKind: ShiftKind;
   /** Overtime hours (canonical `overtime_hours` → legacy remarks fallback). */
@@ -993,23 +993,9 @@ export function perUnitWeightValue(
   return label ? label.split(' ')[0] : '';
 }
 
-/** `HH:MM` from a `HH:MM:SS` shift timestamp (empty when unknown). */
-function hhmm(value?: string | null): string {
-  const m = /^(\d{1,2}:\d{2})/.exec(blank(value));
-  return m ? m[1] : '';
-}
-
-/**
- * Line 2 of the Shift cell — the shift timing from the shift master / the
- * row's own logged times. `06:00 - 14:00` when both ends are known, a bare
- * `HH:MM` when only one is, `-` when no timing exists at all.
- */
-function rowShiftTiming(shift?: ReportRowSource['shift']): string {
-  const start = hhmm(shift?.startTime);
-  const end = hhmm(shift?.endTime);
-  if (start && end) return `${start} - ${end}`;
-  if (start || end) return start || end;
-  return '-';
+/** Shift name with its time window, as written in the header and messages. */
+function shiftText(line: Pick<ReportLine, 'shift' | 'shiftTime'>): string {
+  return line.shiftTime && line.shiftTime !== '-' ? `${line.shift} (${line.shiftTime})` : line.shift;
 }
 
 function addLine(acc: { totals: ReportTotals; machines: Set<string> }, line: ReportLine): void {
@@ -1101,7 +1087,9 @@ export function buildDailyProductionReport(
 ): DailyProductionReport {
   const operatorName = opts.operatorName ?? ((r: ReportRowSource) => r.operatorName || '—');
   const statusOf = opts.status ?? (() => '—');
-  const shiftTiming = opts.shiftTiming ?? ((r: ReportRowSource) => rowShiftTiming(r.shift));
+  /* Hand packing prints as day work, but its target is still shared per SAVED
+   * shift, so the department target does not move with the label. */
+  const savedShiftKind = new Map<ReportLine, ShiftKind>();
 
   /* --- map + group by department ---------------------------------- */
   const groups = new Map<string, ReportLine[]>();
@@ -1165,6 +1153,10 @@ export function buildDailyProductionReport(
     const prorata = proRataTarget(row.targetQuantity, running, masterRateOf(row));
     const achievement = prorata.target > 0 ? round2((actual / prorata.target) * 100) : null;
 
+    const handPacking = isHandPackingRow(row);
+    const shiftParts = shiftLabelParts(row.shift, { handPacking });
+    const shiftKind = classifyShift(row.shift);
+
     const line: ReportLine = {
       sr: 0,
       machine,
@@ -1183,9 +1175,9 @@ export function buildDailyProductionReport(
       achievement,
       status: blank(statusOf(row)) || '—',
       ot,
-      shift: blank(row.shift?.name) || blank(row.shift?.shiftCode) || '—',
-      shiftTime: blank(shiftTiming(row)) || '-',
-      shiftKind: classifyShift(row.shift),
+      shift: shiftParts?.name ?? '—',
+      shiftTime: shiftParts?.window || '-',
+      shiftKind: handPacking && shiftParts?.name === 'General Shift' ? 'DAY' : shiftKind,
       rejection,
       rejectionKg: rejectionKgRounded,
       rejectionPct: rejectionPercent(rejectionKgRounded, actualKgRounded),
@@ -1197,6 +1189,7 @@ export function buildDailyProductionReport(
       date: row.entryDate ? dayjs(row.entryDate).format('YYYY-MM-DD') : '',
     };
 
+    savedShiftKind.set(line, shiftKind);
     const bucket = groups.get(departmentName);
     if (bucket) bucket.push(line);
     else groups.set(departmentName, [line]);
@@ -1223,7 +1216,7 @@ export function buildDailyProductionReport(
       // One packing target per shift of EACH day, so a date range adds up.
       const shifts = new Map<string, ReportLine[]>();
       for (const l of lines) {
-        const key = `${l.date}|${l.shiftKind}`;
+        const key = `${l.date}|${savedShiftKind.get(l)}`;
         shifts.set(key, [...(shifts.get(key) ?? []), l]);
       }
       for (const groupLines of shifts.values()) {
@@ -1280,7 +1273,7 @@ export function buildDailyProductionReport(
 
   /* --- header ------------------------------------------------------ */
   const dates = [...new Set(sections.flatMap((s) => s.lines.map((l) => l.date)).filter(Boolean))].sort(compareMachineNo);
-  const shifts = [...new Set(sections.flatMap((s) => s.lines.map((l) => l.shift)).filter((v) => v && v !== '—'))].sort(
+  const shifts = [...new Set(sections.flatMap((s) => s.lines.filter((l) => l.shift !== '—').map(shiftText)))].sort(
     compareMachineNo,
   );
   const showDate = dates.length > 1;
@@ -1290,7 +1283,7 @@ export function buildDailyProductionReport(
     divisionName: resolveDivisionName(rows, opts.divisionName),
     divisionLabel: `Division: ${resolveDivisionName(rows, opts.divisionName)}`,
     dateLabel: resolveDateLabel(opts, dates),
-    shiftLabel: opts.shiftName ? `Shift: ${opts.shiftName}` : shifts.length === 1 ? `Shift: ${shifts[0]}` : null,
+    shiftLabel: opts.shiftName ? `Shift: ${shifts.join(', ') || opts.shiftName}` : shifts.length === 1 ? `Shift: ${shifts[0]}` : null,
     metaLine: `${grand.entries} entr${grand.entries === 1 ? 'y' : 'ies'} · ${sections.length} department${sections.length === 1 ? '' : 's'}`,
     generatedLabel: `Generated: ${opts.generatedAt ?? dayjs().format('DD MMM YYYY, HH:mm')}`,
     showDate,
@@ -1720,7 +1713,7 @@ const PRINT_CSS = `
   .rp-rj-bottom { display: block; font-weight: 400; color: #64748b; }
   /* ---- 2-LINE MAXIMUM -------------------------------------------------
      Each of those ten lines is ONE physical line: nowrap + ellipsis, so
-     "General Shift" / "06:00 - 14:00", the product name and the fused
+     "General Shift" / "6:00 AM - 2:00 PM", the product name and the fused
      WEIGHT / REJECTION values can never push a row onto a 3rd or 4th line.
      Shift sits at 10px / 9px to fit its 9%; the two fused columns sit at
      11px / 10px so the bold line always outweighs the muted one. */
@@ -2556,7 +2549,7 @@ export function buildDailyProductionWhatsApp(
         if (isMultiItemLine(line)) {
           const nested = nestedLinesOf(line);
           out.push(`⚙️ *Machine:* *${line.machine}*`);
-          out.push(`• *Operator:* ${line.operator} | *Shift:* ${line.shift} (${line.shiftTime})`);
+          out.push(`• *Operator:* ${line.operator} | *Shift:* ${shiftText(line)}`);
           out.push(`• *Items Produced (${nested.length} parts):*`);
           nested.forEach((sub, idx) => {
             out.push(`  ${idx + 1}. *${sub.itemCode || sub.item}*: ${formatNumber(sub.actual, 0)} ${line.uom} (${sub.actualKg != null ? `${formatNumber(sub.actualKg, 2)} KG` : '—'})`);
@@ -2579,7 +2572,7 @@ export function buildDailyProductionWhatsApp(
         }
 
         out.push(`⚙️ *Machine:* *${line.machine}*`);
-        out.push(`• *Operator:* ${line.operator} | *Shift:* ${line.shift} (${line.shiftTime})`);
+        out.push(`• *Operator:* ${line.operator} | *Shift:* ${shiftText(line)}`);
         out.push(`• *Item:* *${line.itemCode || line.item}*${line.item && line.itemCode ? ` — _${line.item}_` : ''}`);
         out.push(`• *Target:* ${formatNumber(line.target, 0)} | *Actual:* ${formatNumber(line.actual, 0)} ${line.uom} (*${achText}* ${toneArrow})`);
         out.push(`• *Weight:* ${line.actualKg != null ? `${formatNumber(line.actualKg, 2)} KG` : '—'}${line.ot > 0 ? ` | *OT:* ${line.ot}h` : ''}`);

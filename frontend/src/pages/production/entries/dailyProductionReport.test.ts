@@ -173,15 +173,16 @@ describe('Daily Production Report — Phase 7 cell cleanup', () => {
       [makeRow({ shift: { name: 'Day Shift', shiftCode: 'DAY', startTime: '06:00:00', endTime: '14:00:00' } })],
       opts(),
     ).sections[0].lines[0];
-    expect(timed.shiftTime).toBe('06:00 - 14:00');
-    expect(reportTwoLineHtml(timed, 'shift')).toContain('>06:00 - 14:00<');
+    expect(timed.shiftTime).toBe('6:00 AM - 2:00 PM');
+    expect(reportTwoLineHtml(timed, 'shift')).toContain('>6:00 AM - 2:00 PM<');
 
-    // EntryList resolves the timing from the shift master when asked to.
-    const resolved = buildDailyProductionReport(
-      [makeRow({ shift: { name: 'Night Shift', shiftCode: 'NIGHT' } })],
-      opts({ shiftTiming: () => '22:00 - 06:00' }),
-    ).sections[0].lines[0];
-    expect(resolved.shiftTime).toBe('22:00 - 06:00');
+    // Hand packing saved under the night code is day work.
+    const night = { name: 'General Shift   (N+OT)', shiftCode: 'GENERAL  (Night)', startTime: '20:30:00', endTime: '08:30:00' };
+    const [packed, machine] = ['HAND-PACK-PKG-01', 'SPK-10'].map((machineNo) => buildDailyProductionReport(
+      [makeRow({ shift: night, machine: null, machineNo })], opts(),
+    ).sections[0].lines[0]);
+    expect([packed.shift, packed.shiftTime, packed.shiftKind]).toEqual(['General Shift', '8:30 AM - 5:30 PM', 'DAY']);
+    expect([machine.shift, machine.shiftTime, machine.shiftKind]).toEqual(['Night Shift', '8:30 PM - 8:30 AM', 'NIGHT']);
   });
 
   it('fuses Rejection KG + Rejection % into ONE stacked column', () => {

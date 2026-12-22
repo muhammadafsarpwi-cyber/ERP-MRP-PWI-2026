@@ -61,6 +61,25 @@ export function formatShiftLabel(
   return [parts.name, parts.window && `(${parts.window})`, parts.overtime].filter(Boolean).join(' ');
 }
 
+/**
+ * Fills in shift times from the shift master: the entry list API sends a shift
+ * without them. Batches inside a consolidated packing entry are filled too.
+ */
+export function withShiftTimes<T extends object>(rows: T[], shifts: ShiftLike[]): T[] {
+  if (shifts.length === 0) return rows;
+  const byId = new Map(shifts.map((s) => [s.id, s]));
+  return rows.map((row) => {
+    const { shift, packingBatches } = row as { shift?: ShiftLike | null; packingBatches?: object[] };
+    const master = shift?.id ? byId.get(shift.id) : undefined;
+    if (!shift || !master) return row;
+    return {
+      ...row,
+      shift: { ...shift, startTime: shift.startTime ?? master.startTime, endTime: shift.endTime ?? master.endTime },
+      ...(packingBatches && { packingBatches: withShiftTimes(packingBatches, shifts) }),
+    };
+  });
+}
+
 /** Packing Register label: finds the time window of a saved shift name in the shift master. */
 export function formatPackingShiftLabel(
   shiftName: string | null | undefined,

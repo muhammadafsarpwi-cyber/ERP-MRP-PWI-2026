@@ -7,7 +7,8 @@
  * ──────────────────────────────────────────────────────────────────────────── */
 
 import React, { useMemo, useState } from 'react';
-import { isHandPackingRow } from '../shiftLabel';
+import { formatShiftLabel, isHandPackingRow, withShiftTimes } from '../shiftLabel';
+import { useLookups } from './lookups';
 import ShiftCell from '../../../components/production/ShiftCell';
 import { Card, Table, Tag, Typography, Space, Input, Button, Row, Col, Statistic, Tooltip } from 'antd';
 import {
@@ -70,7 +71,9 @@ const OT_CHART_COLORS = ['#8b5cf6', '#06b6d4', '#10b981', '#f59e0b', '#ec4899', 
 export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFilters, active }) => {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
-  const [entries, setEntries] = useState<ProductionEntryRow[]>(seed);
+  const { shifts } = useLookups();
+  const [rawEntries, setEntries] = useState<ProductionEntryRow[]>(seed);
+  const entries = useMemo(() => withShiftTimes(rawEntries, shifts), [rawEntries, shifts]);
 
   const filtersKey = JSON.stringify(buildFilters ? buildFilters() : {});
 
@@ -286,7 +289,7 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
       r.entryDate,
       `"${r.division?.name || ''}"`,
       `"${r.department?.name || ''}"`,
-      `"${r.shift?.name || ''}"`,
+      `"${formatShiftLabel(r.shift, { overtimeHours: entryOvertimeHours(r), handPacking: isHandPackingRow(r), fallback: '' })}"`,
       `"${r.machineNo || ''}"`,
       `"${r.operatorName || ''}"`,
       r.runningHours || 0,

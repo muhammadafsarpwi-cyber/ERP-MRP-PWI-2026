@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
+import { formatShiftLabel, isHandPackingRow, withShiftTimes } from '../shiftLabel';
 import ShiftCell from '../../../components/production/ShiftCell';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
@@ -1607,7 +1607,7 @@ const EntryList: React.FC = () => {
   const buildReportModel = useCallback(() => {
     const sourceRows =
       analysis.loaded && analysis.documentRows.length > 0 ? analysis.documentRows : displayedRows;
-    const hydratedRows = sourceRows.map((row) => {
+    const hydratedRows = withShiftTimes(sourceRows, lookups.shifts).map((row) => {
       if (row.department?.name || !row.departmentId) return row;
       const d = lookups.departments.find((x) => x.id === row.departmentId);
       return d ? { ...row, department: { name: d.name, departmentCode: d.departmentCode } } : row;
@@ -1616,7 +1616,7 @@ const EntryList: React.FC = () => {
         divisionName: fDivision ? lookups.divisions.find((d) => d.id === fDivision)?.name ?? null : null,
         dateFrom: dateRange[0]?.format('YYYY-MM-DD') ?? null,
         dateTo: dateRange[1]?.format('YYYY-MM-DD') ?? null,
-        shiftName: fShift ? lookups.shifts.find((s) => s.id === fShift)?.name ?? null : null,
+        shiftName: fShift ? formatShiftLabel(lookups.shifts.find((s) => s.id === fShift), { fallback: '' }) : null,
         operatorName: (row) => {
           const emp = lookups.hrEmployees.find(
             (e) => e.id === row.operatorName || e.employeeCode === row.operatorName,
@@ -1624,24 +1624,6 @@ const EntryList: React.FC = () => {
           return emp ? lookups.employeeFullName(emp) : row.operatorName || '—';
         },
         status: (row) => getEntryStatus(row as ProductionEntryRow),
-        // Line 2 of the Shift cell — the shift master's window (`06:00 -
-        // 14:00`), falling back to the times already carried on the row.
-        shiftTiming: (row) => {
-          const rowShift = row.shift as
-            | { id?: string; name?: string; startTime?: string | null; endTime?: string | null }
-            | null
-            | undefined;
-          const master = lookups.shifts.find(
-            (s) =>
-              (rowShift?.id && s.id === rowShift.id) ||
-              (rowShift?.name && s.name === rowShift.name),
-          );
-          const hm = (v?: string | null): string => (/^(\d{1,2}:\d{2})/.exec(String(v ?? '').trim()) || [])[1] || '';
-          const start = hm(master?.startTime ?? rowShift?.startTime);
-          const end = hm(master?.endTime ?? rowShift?.endTime);
-          if (start && end) return `${start} - ${end}`;
-          return start || end || '-';
-        },
       });
   }, [analysis.loaded, analysis.documentRows, displayedRows, fDivision, fShift, dateRange, lookups]);
 
@@ -3958,10 +3940,9 @@ const EntryList: React.FC = () => {
                               const expanded = expandedRowKeys.includes(r.id);
                               const multi = isMultiItemRow(r);
                               const date = r.entryDate ? dayjs(r.entryDate).format('YYYY-MM-DD') : null;
-                              const share = () => setCardReport(buildDailyProductionReport([r], {
+                              const share = () => setCardReport(buildDailyProductionReport(withShiftTimes([r], lookups.shifts), {
                                 divisionName: r.division?.name ?? null, dateFrom: date, dateTo: date,
-                                shiftName: shift?.name ?? null, operatorName: () => operator, status: () => getEntryStatus(r),
-                                shiftTiming: () => [shift?.startTime, shift?.endTime].filter(Boolean).map(t => t?.slice(0, 5)).join(' – '),
+                                operatorName: () => operator, status: () => getEntryStatus(r),
                               }));
 
                               return (

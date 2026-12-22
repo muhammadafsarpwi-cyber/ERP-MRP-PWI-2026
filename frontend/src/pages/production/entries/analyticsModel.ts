@@ -31,6 +31,8 @@
 import { formatNumber, toNum } from '../../../utils/numberFormat';
 import { calcActualKg, KG_UOMS } from '../../../utils/productionWeight';
 import { round2 } from './downtimeHours';
+import { entryOvertimeHours } from './overtimeHours';
+import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
 import type { ProductionEntryRow } from './EntryList';
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -1931,7 +1933,7 @@ export function departmentScrapTree(rows: readonly ProductionEntryRow[]): Depart
     const product = entryProductName(row);
     const itemCode = row.item?.itemCode || '';
     const date = (row.entryDate || '').slice(0, 10);
-    const shift = row.shift?.name || (row.shift as any)?.shiftCode || '—';
+    const shift = formatShiftLabel(row.shift, { overtimeHours: entryOvertimeHours(row), handPacking: isHandPackingRow(row) });
     const operator = row.operatorName || '—';
     const producedInfo = entryProducedPrimaryQty(row);
     const rejInfo = entryPartRejectPrimaryQty(row);

@@ -94,7 +94,7 @@ export function exportDepartmentRejectionPdf(
       row.date || '—',
       row.machine || '—',
       row.product || row.itemCode || '—',
-      row.shift || '—',
+      (row.shift || '—').replace(' (', '\n('),
       `${formatNumber(row.actualUnits, 0)} ${row.uomCode}\n(${formatNumber(row.actualKg, 2)} KG)`,
       `${formatNumber(row.partRejectUnits, 0)} ${row.uomCode} (${row.partRejectPct.toFixed(2)}%)\n(${formatNumber(row.partRejectKg, 2)} KG • ${kgPct.toFixed(2)}%)`,
       `${formatNumber(row.processScrapKg, 2)} KG\n(${row.processScrapPct.toFixed(2)}%)`,
@@ -140,13 +140,13 @@ export function exportDepartmentRejectionPdf(
     columnStyles: {
       0: { cellWidth: 55, halign: 'center' }, // Date
       1: { cellWidth: 50 }, // Machine
-      2: { cellWidth: 115 }, // Item / Product
-      3: { cellWidth: 42, halign: 'center' }, // Shift
+      2: { cellWidth: 99 }, // Item / Product
+      3: { cellWidth: 88, halign: 'center' }, // Shift
       4: { cellWidth: 78, halign: 'right' }, // Produced Output
       5: { cellWidth: 98, halign: 'right', textColor: [225, 29, 72] }, // Part Reject (PCS & KG with %)
       6: { cellWidth: 68, halign: 'right', textColor: [14, 165, 233] }, // Process Scrap
       7: { cellWidth: 68, halign: 'right', fontStyle: 'bold', textColor: [225, 29, 72] }, // Total Scrap
-      8: { cellWidth: 130, fontSize: 7.2 }, // Defect Reason (clear, compact)
+      8: { cellWidth: 100, fontSize: 7.2 }, // Defect Reason (clear, compact)
       9: { cellWidth: 55 }, // Operator
     },
     didDrawPage: (data) => {

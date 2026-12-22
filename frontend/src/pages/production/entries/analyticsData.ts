@@ -22,6 +22,8 @@ import { toNum } from '../../../utils/numberFormat';
 import type { ProductionEntryRow } from './EntryList';
 import type { DowntimeLineLite } from './analyticsModel';
 import { normalizeReason } from './analyticsModel';
+import { useLookups } from './lookups';
+import { withShiftTimes } from '../shiftLabel';
 
 /* ══════════════════════════════════════════════════════════════════════════
  * Shared helpers
@@ -84,7 +86,9 @@ export function useAnalysisRows(
   buildFilters: () => Record<string, unknown>,
   active: boolean,
 ): AnalysisRows {
-  const [documentRows, setRows] = useState<ProductionEntryRow[]>(seed);
+  const { shifts } = useLookups();
+  const [rawRows, setRows] = useState<ProductionEntryRow[]>(seed);
+  const documentRows = useMemo(() => withShiftTimes(rawRows, shifts), [rawRows, shifts]);
   const rows = useMemo(() => documentRows.flatMap((r) => r.packingBatches ?? [r]), [documentRows]);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
