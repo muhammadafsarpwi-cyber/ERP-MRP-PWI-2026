@@ -1,6 +1,7 @@
 import React from 'react';
-import { Modal, Grid } from 'antd';
+import { Modal, Grid, theme } from 'antd';
 import EntryForm from './EntryForm';
+import { entrySheetVars } from './entrySheet';
 import type { EntryContextParams } from './entryDockStore';
 
 export interface ProductionEntryEditModalProps {
@@ -29,6 +30,7 @@ export const ProductionEntryEditModal: React.FC<ProductionEntryEditModalProps> =
   onClose,
   onSuccess,
 }) => {
+  const { token } = theme.useToken();
   const screens = Grid.useBreakpoint();
   const isMobile = !screens.md;
 
@@ -40,13 +42,14 @@ export const ProductionEntryEditModal: React.FC<ProductionEntryEditModalProps> =
   return (
     <Modal
       open={open}
+      className="entry-sheet-dialog"
       zIndex={2400}
       centered={!isMobile}
       width={isMobile ? '100vw' : '96vw'}
       style={
         isMobile
-          ? { maxWidth: '100vw', width: '100vw', top: 0, left: 0, margin: 0, padding: 0, height: '100vh' }
-          : { maxWidth: 1560, top: 20 }
+          ? { ...entrySheetVars(token), maxWidth: '100vw', width: '100vw', top: 0, left: 0, margin: 0, padding: 0, height: '100vh' }
+          : { ...entrySheetVars(token), maxWidth: 1560, top: 20 }
       }
       styles={{
         body: {

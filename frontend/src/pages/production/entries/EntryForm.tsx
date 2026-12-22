@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Card, Row, Col, Form, Select, DatePicker, Input, InputNumber, Button, Space,
-  App, Typography, Switch, Alert, AutoComplete, Tooltip, Tag, Progress, Segmented, Divider, theme,
+  App, ConfigProvider, Typography, Switch, Alert, AutoComplete, Tooltip, Tag, Progress, Segmented, Divider, theme,
 } from 'antd';
 import { ScrapEntryWarnings, checkProductionScrap, expectsProcessScrap, productionQtyToKg } from './ScrapEntryWarnings';
 import {
@@ -12,7 +12,7 @@ import {
   CheckOutlined, UndoOutlined, DatabaseOutlined, CalendarOutlined,
   ToolOutlined, TeamOutlined, ApartmentOutlined, CheckCircleFilled,
   ArrowDownOutlined, ArrowUpOutlined, EyeOutlined, EyeInvisibleOutlined, UserOutlined,
-  EditOutlined, PlusSquareOutlined, MinusSquareOutlined, ShopOutlined, AppstoreOutlined,
+  EditOutlined, ShopOutlined, AppstoreOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import apiService from '../../../services/api';
@@ -25,6 +25,7 @@ import DowntimeReasonSelect from './DowntimeReasonSelect';
 import { reasonFields, savedReason } from './downtimeReasons';
 import './productionEntryModal.css';
 import '../../../styles/rejectionEntry.css';
+import { entrySheetTheme, entrySheetVars } from './entrySheet';
 import {
   DowntimeMode, deriveFromRunning, rebalancePair,
   effectiveRunning, effectiveDowntime, round2, sumDowntimeLines,
@@ -196,39 +197,7 @@ const prorateTarget = (standardTarget: number, standardHours: number, workingHou
 /** Client-side guard for production-context IDs before any save request. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// ── STEP 5 "Production Figures" — shared styling for the FIVE cells of the
-//    strict horizontal row (Shift Hours · Overtime · Running Hours ·
-//    Product Rejection · Process Cutting Scrap). Identical label metrics +
-//    a single compact 32px control box keep every input aligned on one
-//    straight horizontal line.
-const figLabelStyle: React.CSSProperties = {
-  display: 'block',
-  fontSize: 11,
-  lineHeight: '15px',
-  color: 'var(--theme-text-muted, #64748b)',
-};
-const figTagStyle: React.CSSProperties = { fontSize: 9, padding: '0 3px', lineHeight: '14px', margin: 0 };
-const figAutoBoxStyle: React.CSSProperties = {
-  padding: '6px 10px',
-  borderRadius: 6,
-  background: 'rgba(100, 116, 139, 0.08)',
-  border: '1px solid rgba(100, 116, 139, 0.25)',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  height: 38,
-  fontWeight: 700,
-  fontSize: 13.5,
-  color: 'var(--theme-text, #334155)',
-};
-const figRunningBoxStyle: React.CSSProperties = {
-  ...figAutoBoxStyle,
-  background: 'rgba(59, 130, 246, 0.1)',
-  border: '1px solid rgba(59, 130, 246, 0.4)',
-  fontWeight: 800,
-  fontSize: 14,
-  color: '#2563eb',
-};
+const figTagStyle: React.CSSProperties = { fontSize: 10, padding: '0 4px', lineHeight: '15px', margin: 0, letterSpacing: 0, textTransform: 'none' };
 
 export interface EntryFormProps {
   mode?: 'create' | 'edit' | 'view';
@@ -3373,50 +3342,25 @@ const EntryForm: React.FC<EntryFormProps> = ({
   }, [showSummary, mode, lookups.divisions, lookups.sections, lookups.departments, lookups.shifts, lookups.machines, qDivisionId, qSectionId, qDepartmentId, qShiftId, qDate, ctxMachineCode, entry]);
 
   const renderContextSummary = () => (
-    <Card
-      size="small"
-      style={{
-        marginBottom: 16,
-        borderRadius: 10,
-        border: '1px solid var(--theme-border, rgba(255, 255, 255, 0.12))',
-        background: 'var(--theme-surface, #ffffff)',
-        boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
-      }}
-      styles={{ body: { padding: '12px 16px' } }}
-    >
+    <Card size="small">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 28,
-              height: 28,
-              borderRadius: 6,
-              background: 'var(--theme-accent-soft, rgba(16, 185, 129, 0.15))',
-              color: 'var(--theme-accent, #10b981)',
-              fontSize: 15,
-            }}
-          >
-            <ThunderboltOutlined />
-          </span>
           <div>
-            <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--theme-text, #ffffff)', marginRight: 8 }}>
+            <span className="entry-label" style={{ display: 'inline', fontWeight: 700, color: token.colorText, marginRight: 8 }}>
               Production Context
             </span>
             <span
               style={{
                 fontSize: 11,
-                background: 'rgba(255, 255, 255, 0.08)',
-                color: 'var(--theme-accent, #10b981)',
+                background: token.colorFillAlter,
+                color: token.colorTextSecondary,
                 padding: '2px 8px',
                 borderRadius: 12,
                 fontWeight: 600,
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 4,
-                border: '1px solid rgba(255, 255, 255, 0.1)',
+                border: `1px solid ${token.colorBorderSecondary}`,
               }}
             >
               <LockOutlined style={{ fontSize: 10 }} />
@@ -3427,13 +3371,6 @@ const EntryForm: React.FC<EntryFormProps> = ({
         {mode === 'create' && lockedContext && (
           <Button
             size="small"
-            style={{
-              borderColor: 'var(--theme-accent, #10b981)',
-              color: 'var(--theme-accent, #10b981)',
-              fontWeight: 600,
-              background: 'transparent',
-              borderRadius: 6,
-            }}
             icon={<UndoOutlined />}
             onClick={changeSelection}
           >
@@ -3513,7 +3450,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
         <Col xs={24} md={12} lg={8}>
           <Form.Item name="divisionId" label="Division" rules={[{ required: true, message: 'Division is required' }]}>
             <Select
-              showSearch optionFilterProp="label" placeholder="Select Division"
+              showSearch optionFilterProp="label" placeholder="Select Division" popupMatchSelectWidth={false}
               options={divisionOptions}
               onChange={handleDivisionChange}
             />
@@ -3522,7 +3459,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
         <Col xs={24} md={12} lg={8}>
           <Form.Item name="sectionId" label="Section" rules={[{ required: true, message: 'Section is required' }]}>
             <Select
-              showSearch optionFilterProp="label" placeholder="Select Section"
+              showSearch optionFilterProp="label" placeholder="Select Section" popupMatchSelectWidth={false}
               disabled={!divisionId || sectionOptions.length === 0}
               options={sectionOptions}
               onChange={handleSectionChange}
@@ -3532,7 +3469,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
         <Col xs={24} md={12} lg={8}>
           <Form.Item name="departmentId" label="Department" rules={[{ required: true, message: 'Department is required' }]}>
             <Select
-              showSearch optionFilterProp="label" placeholder="Select Department"
+              showSearch optionFilterProp="label" placeholder="Select Department" popupMatchSelectWidth={false}
               disabled={!divisionId || departmentOptions.length === 0}
               options={departmentOptions}
               onChange={handleDepartmentChange}
@@ -3602,7 +3539,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
   );
 
   return (
-    <div style={isModal ? { height: '100%', display: 'flex', flexDirection: 'column' } : undefined}>
+    <div className="entry-sheet" style={{ ...entrySheetVars(token), ...(isModal ? { height: '100%', display: 'flex', flexDirection: 'column' } as const : undefined) }}>
       {!isModal && (
         <PageHeader
           icon={<EditOutlined />}
@@ -3648,6 +3585,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
         </div>
       )}
 
+      <ConfigProvider theme={entrySheetTheme(token)}>
       <Form
         form={form}
         layout="vertical"
@@ -3683,7 +3621,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 className="operator-store-flow-card"
                 title={
                   <span className="operator-store-flow-card__title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 700 }}>
-                    <UserOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+                    <UserOutlined style={{ color: 'var(--sheet-accent)' }} />
                     <span>Operator & Store Flow</span>
                   </span>
                 }
@@ -3691,26 +3629,26 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 extra={
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginRight: 4 }}>
-                      <Text style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--theme-text-secondary)' }}>Direct Posting:</Text>
+                      <Text style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--sheet-muted)' }}>Direct Posting:</Text>
                       <Form.Item name="postToInventory" valuePropName="checked" noStyle>
                         <Switch size="small" disabled={!!productionOrderId || mode === 'edit'} />
                       </Form.Item>
                     </div>
-                    <Tag color={isStep1Done ? '#16a34a' : '#1d4ed8'} style={{ fontWeight: 700, borderRadius: 12, padding: '1px 8px', margin: 0 }}>
+                    <Tag color={isStep1Done ? 'success' : 'processing'} style={{ fontWeight: 700, borderRadius: 12, padding: '1px 8px', margin: 0 }}>
                       {isStep1Done ? 'Step 1 OK' : 'Step 1'}
                     </Tag>
-                    <Tag color={isStep2Done ? '#16a34a' : '#1d4ed8'} style={{ fontWeight: 700, borderRadius: 12, padding: '1px 8px', margin: 0 }}>
+                    <Tag color={isStep2Done ? 'success' : 'processing'} style={{ fontWeight: 700, borderRadius: 12, padding: '1px 8px', margin: 0 }}>
                       {isStep2Done ? 'Step 2 OK' : 'Step 2'}
                     </Tag>
                   </div>
                 }
               >
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))', gap: '20px 24px', alignItems: 'end' }}>
                   {/* 1. Operator Selection */}
                   <div>
                     <Form.Item
                       name="operatorName"
-                      label={<span style={{ fontSize: 11.5, fontWeight: 600 }}>Operator Name</span>}
+                      label="Operator Name"
                       rules={[{ required: true, message: 'Operator name is required' }]}
                       style={{ marginBottom: 0 }}
                     >
@@ -3751,8 +3689,8 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     <Form.Item
                       name="rawMaterialWarehouseId"
                       label={
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 600 }}>
-                          <span style={{ fontSize: 9, fontWeight: 800, padding: '1px 5px', borderRadius: 4, background: 'rgba(16, 185, 129, 0.15)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.35)' }}>IN</span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <Tag color="success" style={figTagStyle}>IN</Tag>
                           <span>Source Store (Raw Material)</span>
                         </span>
                       }
@@ -3761,7 +3699,8 @@ const EntryForm: React.FC<EntryFormProps> = ({
                       <Select
                         allowClear showSearch optionFilterProp="label" placeholder="Select Source Warehouse (IN)"
                         data-testid="raw-source-store-select"
-                        className={rawMatWarehouseWatch ? 'erp-field-filled' : 'erp-field-unfilled'}
+                        popupMatchSelectWidth={false}
+                        className={rawMatWarehouseWatch ? 'erp-field-filled' : 'entry-optional erp-field-unfilled'}
                         dropdownStyle={{ zIndex: 99999 }}
                         popupClassName="production-select-popup"
                         options={divisionWarehouses.map((w) => ({ value: w.id, label: `${w.name} (${w.warehouseCode})${w.warehouseType ? ` [${w.warehouseType}]` : ''}` }))}
@@ -3774,8 +3713,8 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     <Form.Item
                       name="warehouseId"
                       label={
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 600 }}>
-                          <span style={{ fontSize: 9, fontWeight: 800, padding: '1px 5px', borderRadius: 4, background: 'rgba(6, 182, 212, 0.15)', color: '#06b6d4', border: '1px solid rgba(6, 182, 212, 0.35)' }}>OUT</span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <Tag color="processing" style={figTagStyle}>OUT</Tag>
                           <span>Destination Store (Finished Goods)</span>
                         </span>
                       }
@@ -3784,6 +3723,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     >
                       <Select
                         allowClear showSearch placeholder="Select Destination Warehouse (OUT)"
+                        popupMatchSelectWidth={false}
                         filterOption={(input, option) => String(option?.label ?? '').toLowerCase().includes(input.toLowerCase())}
                         className={warehouseWatch ? 'erp-field-filled' : 'erp-field-unfilled'}
                         dropdownStyle={{ zIndex: 99999 }}
@@ -3810,7 +3750,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 style={{ marginTop: 16 }}
                 extra={
                   <Space>
-                    <Tag color={isStep3Done ? '#16a34a' : '#1d4ed8'} style={{ fontWeight: 700, borderRadius: 12, padding: '2px 10px', height: 26, display: 'inline-flex', alignItems: 'center' }}>{isStep3Done ? <><CheckOutlined style={{ marginRight: 4 }} />STEP 3 OK</> : 'STEP 3'}</Tag>
+                    <Tag color={isStep3Done ? 'success' : 'processing'} style={{ fontWeight: 700, borderRadius: 12, padding: '2px 10px', height: 26, display: 'inline-flex', alignItems: 'center' }}>{isStep3Done ? <><CheckOutlined style={{ marginRight: 4 }} />STEP 3 OK</> : 'STEP 3'}</Tag>
                     {maxItemsReached ? (
                       <Tooltip title="Maximum 4 production items are allowed.">
                         <span>
@@ -3832,7 +3772,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 }
               >
                 {isFullDowntime && (
-                  <div style={{ marginBottom: 12, padding: '6px 12px', borderRadius: 8, background: 'rgba(59, 130, 246, 0.1)', border: '1px solid #3b82f6', color: '#60a5fa', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div style={{ marginBottom: 12, padding: '6px 12px', borderRadius: 8, background: 'var(--sheet-info-bg)', border: '1px solid var(--sheet-info-line)', color: 'var(--sheet-info)', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 6 }}>
                     <InfoCircleOutlined />
                     <span><strong>100% Downtime Shift ({formatNumber(totalDowntime, 2)}h)</strong>: Output automatically calibrated to 0. No production required.</span>
                   </div>
@@ -3844,12 +3784,12 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     <>
                       {/* Header row: hidden on mobile (xs=0) to prevent vertical stack, cleanly aligned on desktop (sums to 24 cols) */}
                       {fields.length > 0 && (
-                        <Row gutter={6} style={{ marginBottom: 6, paddingBottom: 4, borderBottom: '1px solid var(--theme-border, #f0f0f0)' }}>
-                          <Col xs={0} sm={2} md={2}><Text type="secondary" style={{ fontSize: 11, fontWeight: 600 }}>#</Text></Col>
-                          <Col xs={0} sm={10} md={9}><Text type="secondary" style={{ fontSize: 11, fontWeight: 600 }}>Item / Product</Text></Col>
-                          <Col xs={0} sm={3} md={3}><Text type="secondary" style={{ fontSize: 11, fontWeight: 600 }}>Wire Size</Text></Col>
-                          <Col xs={0} sm={4} md={5}><Text type="secondary" style={{ fontSize: 11, fontWeight: 600 }}>Quantity</Text></Col>
-                          <Col xs={0} sm={3} md={3}><Text type="secondary" style={{ fontSize: 11, fontWeight: 600 }}>UOM</Text></Col>
+                        <Row gutter={8} style={{ marginBottom: 8, padding: '0 13px' }}>
+                          <Col xs={0} sm={2} md={2}><span className="entry-label">#</span></Col>
+                          <Col xs={0} sm={10} md={9}><span className="entry-label">Item / Product</span></Col>
+                          <Col xs={0} sm={3} md={3}><span className="entry-label">Wire Size</span></Col>
+                          <Col xs={0} sm={4} md={5}><span className="entry-label">Quantity</span></Col>
+                          <Col xs={0} sm={3} md={3}><span className="entry-label">UOM</span></Col>
                           <Col xs={0} sm={2} md={2}></Col>
                         </Row>
                       )}
@@ -3879,23 +3819,15 @@ const EntryForm: React.FC<EntryFormProps> = ({
                         return (
                           <div
                             data-testid="production-items-totals-bar"
-                            style={{
-                              marginTop: 12,
-                              padding: '12px 14px',
-                              borderRadius: 8,
-                              background: 'var(--theme-surface-alt, #0f172a)',
-                              border: '1px solid var(--theme-border, #1e293b)',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 10,
-                            }}
+                            className="entry-panel"
+                            style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 12 }}
                           >
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-                              <Text strong style={{ fontSize: 13, color: 'var(--theme-text, #ffffff)' }}>
+                              <span className="entry-label" style={{ color: token.colorText }}>
                                 Totals ({fields.length} {fields.length === 1 ? 'item' : 'items'})
-                              </Text>
+                              </span>
                               {multiItemAggregate.totalKg > 0 && (
-                                <span style={{ fontSize: 11.5, color: '#38bdf8', background: 'rgba(56, 189, 248, 0.12)', border: '1px solid rgba(56, 189, 248, 0.3)', padding: '2px 8px', borderRadius: 4, fontWeight: 600 }}>
+                                <span style={{ fontSize: 13, color: token.colorTextSecondary }}>
                                   Weight: <strong>{formatNumber(multiItemAggregate.totalKg, 2)}</strong> KG
                                 </span>
                               )}
@@ -3908,110 +3840,61 @@ const EntryForm: React.FC<EntryFormProps> = ({
                               const variance = targetVal !== null ? actVal - targetVal : null;
                               const isPositive = variance !== null && variance >= 0;
                               return (
-                                <div className="entry-totals-kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8, width: '100%' }}>
+                                <div className="entry-totals-kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12, width: '100%' }}>
                                   {/* 1. Target Production */}
                                   <div
-                                    className="entry-totals-kpi-card"
-                                    style={{
-                                      background: 'var(--theme-surface)',
-                                      border: '1px solid var(--theme-border)',
-                                      borderRadius: 8,
-                                      padding: '7px 10px',
-                                      display: 'flex',
-                                      flexDirection: 'column',
-                                      justifyContent: 'center',
-                                      minHeight: 52,
-                                      overflow: 'hidden',
-                                    }}
+                                    className="entry-tile entry-totals-kpi-card"
                                   >
-                                    <span style={{ color: 'var(--theme-text-secondary)', fontSize: 10.5, fontWeight: 600 }}>Target:</span>
+                                    <span className="entry-label">Target:</span>
                                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, flexWrap: 'wrap' }}>
-                                      <span style={{ fontSize: 14.5, fontWeight: 800, color: '#a855f7', lineHeight: 1.2 }}>
+                                      <strong>
                                         {tgtVal !== null && tgtVal !== undefined ? formatNumber(tgtVal, 2) : '—'}
-                                      </span>
-                                      <span style={{ fontSize: 10.5, fontWeight: 700, color: '#c084fc' }}>{uomLabel}</span>
+                                      </strong>
+                                      <small>{uomLabel}</small>
                                     </div>
                                     {targetRateLabel && (
-                                      <span data-testid="target-rate-totals" style={{ display: 'block', fontSize: 9.5, color: 'var(--theme-text-muted)', marginTop: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                      <small data-testid="target-rate-totals">
                                         {targetRateLabel}
-                                      </span>
+                                      </small>
                                     )}
                                   </div>
 
                                   {/* 2. Actual Production */}
                                   <div
-                                    className="entry-totals-kpi-card"
-                                    style={{
-                                      background: 'var(--theme-surface)',
-                                      border: '1px solid var(--theme-border)',
-                                      borderRadius: 8,
-                                      padding: '7px 10px',
-                                      display: 'flex',
-                                      flexDirection: 'column',
-                                      justifyContent: 'center',
-                                      minHeight: 52,
-                                      overflow: 'hidden',
-                                    }}
+                                    className="entry-tile entry-totals-kpi-card"
                                   >
-                                    <span style={{ color: 'var(--theme-text-secondary)', fontSize: 10.5, fontWeight: 600 }}>Actual:</span>
+                                    <span className="entry-label">Actual:</span>
                                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, flexWrap: 'wrap' }}>
-                                      <span style={{ fontSize: 14.5, fontWeight: 800, color: '#3b82f6', lineHeight: 1.2 }}>
+                                      <strong>
                                         {formatNumber(actVal, 2)}
-                                      </span>
-                                      <span style={{ fontSize: 10.5, fontWeight: 700, color: '#60a5fa' }}>{uomLabel}</span>
+                                      </strong>
+                                      <small>{uomLabel}</small>
                                     </div>
                                   </div>
 
                                   {/* 3. Variance / Balance (+ / - Quantity) */}
                                   <div
-                                    className="entry-totals-kpi-card"
-                                    style={{
-                                      background: variance === null ? 'var(--theme-surface)' : isPositive ? 'rgba(16, 185, 129, 0.06)' : 'rgba(239, 68, 68, 0.06)',
-                                      border: `1px solid ${variance === null ? 'var(--theme-border)' : isPositive ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
-                                      borderRadius: 8,
-                                      padding: '7px 10px',
-                                      display: 'flex',
-                                      flexDirection: 'column',
-                                      justifyContent: 'center',
-                                      minHeight: 52,
-                                      overflow: 'hidden',
-                                    }}
+                                    className={`entry-tile entry-totals-kpi-card ${variance === null ? '' : isPositive ? 'is-ok' : 'is-bad'}`}
                                   >
-                                    <span style={{ color: 'var(--theme-text-secondary)', fontSize: 10.5, fontWeight: 600 }}>Variance (±):</span>
+                                    <span className="entry-label">Variance (±):</span>
                                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, flexWrap: 'wrap' }}>
-                                      <span style={{
-                                        fontSize: 14.5,
-                                        fontWeight: 800,
-                                        lineHeight: 1.2,
-                                        color: variance === null ? 'var(--theme-text)' : isPositive ? '#10b981' : '#ef4444'
-                                      }}>
+                                      <strong>
                                         {variance !== null ? `${isPositive ? '+' : ''}${formatNumber(variance, 2)}` : '—'}
-                                      </span>
-                                      <span style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--theme-text-secondary)' }}>{uomLabel}</span>
+                                      </strong>
+                                      <small>{uomLabel}</small>
                                     </div>
                                   </div>
 
                                   {/* 4. Target Achievement */}
                                   <div
-                                    className="entry-totals-kpi-card"
-                                    style={{
-                                      background: isTargetMet ? 'rgba(16, 185, 129, 0.08)' : 'var(--theme-surface)',
-                                      border: `1px solid ${isTargetMet ? 'rgba(16, 185, 129, 0.35)' : 'var(--theme-border)'}`,
-                                      borderRadius: 8,
-                                      padding: '7px 10px',
-                                      display: 'flex',
-                                      flexDirection: 'column',
-                                      justifyContent: 'center',
-                                      minHeight: 52,
-                                      overflow: 'hidden',
-                                    }}
+                                    className={`entry-tile entry-totals-kpi-card ${isTargetMet ? 'is-ok' : ''}`}
                                   >
-                                    <span style={{ color: 'var(--theme-text-secondary)', fontSize: 10.5, fontWeight: 600 }}>Achievement:</span>
+                                    <span className="entry-label">Achievement:</span>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                                      <span style={{ fontSize: 14.5, fontWeight: 800, lineHeight: 1.2, color: isTargetMet ? '#10b981' : (achievement ?? 0) >= 80 ? '#3b82f6' : '#f59e0b' }}>
+                                      <strong>
                                         {achievement !== null ? `${formatNumber(achievement, 1)}%` : '—'}
-                                      </span>
-                                      {isTargetMet && <CheckCircleFilled style={{ color: '#10b981', fontSize: 14 }} />}
+                                      </strong>
+                                      {isTargetMet && <CheckCircleFilled style={{ color: 'var(--sheet-ok)', fontSize: 14 }} />}
                                     </div>
                                   </div>
                                 </div>
@@ -4031,7 +3914,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 title="Production Figures"
                 size="small"
                 style={{ marginTop: 16 }}
-                extra={<Tag color={isStep5Done ? '#16a34a' : '#1d4ed8'} style={{ fontWeight: 700, borderRadius: 12, padding: '2px 10px' }}>{isStep5Done ? <><CheckOutlined style={{ marginRight: 4 }} />STEP 5 OK</> : 'STEP 5'}</Tag>}
+                extra={<Tag color={isStep5Done ? 'success' : 'processing'} style={{ fontWeight: 700, borderRadius: 12, padding: '2px 10px' }}>{isStep5Done ? <><CheckOutlined style={{ marginRight: 4 }} />STEP 5 OK</> : 'STEP 5'}</Tag>}
               >
                 {/* Hidden form fields preserving antd form state & onFinish payload contract */}
                 <Form.Item name="targetQuantity" noStyle>
@@ -4049,7 +3932,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                         label={<span>Target Production <InputBadge type="input" /></span>}
                         rules={[{ required: true, message: 'Target is required' }]}
                       >
-                        <InputNumber style={{ width: '100%' }} min={0.000001} />
+                        <InputNumber style={{ width: '100%' }} min={0.000001} placeholder="0" />
                       </Form.Item>
                     </Col>
                     <Col span={12}>
@@ -4058,7 +3941,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                         label={<span>Actual Good Production <InputBadge type="input" /></span>}
                         rules={[{ required: true, message: 'Actual is required' }]}
                       >
-                        <InputNumber style={{ width: '100%' }} min={0} />
+                        <InputNumber style={{ width: '100%' }} min={0} placeholder="0" />
                       </Form.Item>
                     </Col>
                   </Row>
@@ -4075,19 +3958,19 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     warning can never disturb that line. */}
                 {/* ── Production Figures: Cleanly organized into Shift Hours and Rejection/Waste ── */}
                 <div style={{ marginBottom: 0 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span>Shift & Production Hours</span>
-                    <span style={{ fontSize: 10.5, color: '#3b82f6', fontWeight: 600 }}>Tracked in Live View</span>
+                  <div style={{ marginBottom: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <span className="entry-label">Shift & Production Hours</span>
+                    <span style={{ fontSize: 12, color: token.colorTextSecondary }}>Tracked in Live View</span>
                   </div>
 
                   {/* Row 1 — Shift Hours · Overtime (OT) · Running Hours · Process Cutting Scrap (KG) [4 equal boxes in 1 line] */}
-                  <div className="entry-shift-hours-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6, alignItems: 'end', marginBottom: 10 }}>
+                  <div className="entry-shift-hours-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '20px 16px', alignItems: 'end', marginBottom: 20 }}>
                     {/* 1 — Shift Hours [AUTO] */}
                     <Form.Item
-                      label={<span style={figLabelStyle}>Shift Hours <Tag color="default" style={figTagStyle}>{is12HourShift ? '8h Duty' : 'Auto'}</Tag></span>}
+                      label={<span>Shift Hours <Tag color="default" style={figTagStyle}>{is12HourShift ? '8h Duty' : 'Auto'}</Tag></span>}
                       style={{ marginBottom: 0 }}
                     >
-                      <div style={figAutoBoxStyle} title={is12HourShift ? 'Standard shift duty is 8h (12h shift includes 4h automatic overtime)' : undefined}>
+                      <div className="entry-readout" title={is12HourShift ? 'Standard shift duty is 8h (12h shift includes 4h automatic overtime)' : undefined}>
                         {formatNumber(regularShiftHours, 2)} h
                       </div>
                     </Form.Item>
@@ -4096,41 +3979,41 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     <Form.Item
                       name="overtimeHours"
                       initialValue={is12HourShift ? 4 : 0}
-                      label={<span style={{ ...figLabelStyle, color: '#8b5cf6', fontWeight: 600 }}>Overtime (OT) <Tag color="purple" style={figTagStyle}>Input</Tag></span>}
+                      label={<span>Overtime (OT) <Tag color="purple" style={figTagStyle}>Input</Tag></span>}
                       style={{ marginBottom: 0 }}
                     >
                       <InputNumber
-                        style={{ width: '100%', height: 38 }}
+                        style={{ width: '100%', height: 42 }}
                         min={0}
                         max={16}
                         step={0.5}
                         placeholder={is12HourShift ? '4' : '0'}
-                        className={overtimeHours > 0 ? 'erp-field-filled' : 'erp-field-unfilled'}
+                        className={overtimeHours > 0 ? 'erp-field-filled' : 'entry-optional erp-field-unfilled'}
                       />
                     </Form.Item>
 
                     {/* 3 — Total Running Hours [AUTO] */}
                     <Form.Item
-                      label={<span style={{ ...figLabelStyle, color: '#2563eb', fontWeight: 600 }}>Running Hours <Tag color="blue" style={figTagStyle}>Auto</Tag></span>}
+                      label={<span>Running Hours <Tag color="blue" style={figTagStyle}>Auto</Tag></span>}
                       style={{ marginBottom: 0 }}
                     >
-                      <div style={figRunningBoxStyle}>{formatNumber(derivedRunning, 2)} h</div>
+                      <div className="entry-readout is-key">{formatNumber(derivedRunning, 2)} h</div>
                     </Form.Item>
 
                     {/* 4 — Process Cutting Scrap (KG) [REPORT-ONLY] */}
                     <Form.Item
                       name="processScrapKg"
-                      label={<span style={{ ...figLabelStyle, fontWeight: 600 }}>Process Scrap (KG) <Tag color={isFullDowntime ? 'green' : 'blue'} style={figTagStyle}>{isFullDowntime ? 'Auto' : 'Optional'}</Tag></span>}
+                      label={<span>Process Scrap (KG) <Tag color={isFullDowntime ? 'green' : 'blue'} style={figTagStyle}>{isFullDowntime ? 'Auto' : 'Optional'}</Tag></span>}
                       rules={[{ type: 'number', min: 0, message: 'Must be ≥ 0' }]}
                       style={{ marginBottom: 0 }}
                     >
                       <InputNumber
-                        style={{ width: '100%', height: 38 }}
+                        style={{ width: '100%', height: 42 }}
                         min={0}
                         placeholder="0"
                         disabled={!processScrapAllowed}
                         title={processScrapAllowed ? undefined : 'Process Scrap is not recorded on this stage'}
-                        className={(processScrapQty !== undefined && processScrapQty !== null && processScrapQty !== '') || isFullDowntime ? 'erp-field-filled' : 'erp-field-unfilled'}
+                        className={(processScrapQty !== undefined && processScrapQty !== null && processScrapQty !== '') || isFullDowntime ? 'erp-field-filled' : 'entry-optional erp-field-unfilled'}
                       />
                     </Form.Item>
                   </div>
@@ -4142,14 +4025,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
 
                   {/* Row 2 — Product Rejection [KG | M / PCS] Multi-Line Breakdown with Add button & Auto Wt/Pc */}
                   <div
-                    className="rej-entry-block"
-                    style={{
-                      background: 'var(--theme-surface-alt, rgba(15, 23, 42, 0.35))',
-                      border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.2))',
-                      borderRadius: 8,
-                      padding: '10px 12px 8px',
-                      marginTop: 4,
-                    }}
+                    className="rej-entry-block entry-panel"
                   >
                     {/* Header: Title, Tag, Unit Toggle, Auto Wt/Pc Badge, and + Add Button */}
                     <div
@@ -4161,11 +4037,11 @@ const EntryForm: React.FC<EntryFormProps> = ({
                         gap: 8,
                         marginBottom: 10,
                         paddingBottom: 8,
-                        borderBottom: '1px solid var(--theme-border, rgba(148, 163, 184, 0.15))',
+                        borderBottom: '1px solid var(--sheet-line)',
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--theme-text, #f8fafc)' }}>
+                        <span className="entry-label" style={{ color: token.colorText }}>
                           Product Rejection
                           <Tag color={isFullDowntime ? 'green' : 'red'} style={{ ...figTagStyle, marginLeft: 6 }}>
                             {isFullDowntime ? 'Auto' : 'Stock-Deducting'}
@@ -4226,17 +4102,17 @@ const EntryForm: React.FC<EntryFormProps> = ({
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: 6,
-                            background: 'var(--theme-surface, rgba(30, 41, 59, 0.85))',
-                            border: '1px solid var(--theme-border-secondary, rgba(148, 163, 184, 0.3))',
+                            background: 'var(--sheet-paper)',
+                            border: '1px solid var(--sheet-border)',
                             borderRadius: 6,
                             padding: '3px 8px',
                             height: 28,
                           }}
                         >
-                          <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--theme-text-muted, #94a3b8)' }}>
+                          <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--sheet-muted)' }}>
                             {weightBadgePrefix}
                           </span>
-                          <span style={{ fontSize: 12.5, fontWeight: 800, color: '#38bdf8' }}>
+                          <span style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--sheet-info)' }}>
                             {isWeightBased ? '1.0000 KG' : `${formatNumber(fgMetricFactor, 4)} ${weightBadgeUnit}`}
                           </span>
                           <Tag
@@ -4252,7 +4128,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                       {/* Header Right: Total + Add Rejection Button */}
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                         {totalRejectionKg > 0 ? (
-                          <span style={{ fontSize: 11.5, fontWeight: 700, color: '#10b981' }}>
+                          <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--sheet-ok)' }}>
                             Total: {formatNumber(totalRejectionKg, 3)} KG {!isWeightBased ? `(${formatNumber(totalRejectionPcs, isMeterBased ? 2 : 0)} ${secondaryUnitLabel})` : rejectionAsMeters(totalRejectionKg).trim()}
                           </span>
                         ) : null}
@@ -4263,10 +4139,8 @@ const EntryForm: React.FC<EntryFormProps> = ({
                           icon={<PlusOutlined />}
                           onClick={handleAddRejectionRow}
                           style={{
-                            background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                            borderColor: '#059669',
                             fontWeight: 700,
-                            height: 28,
+                            height: 32,
                             padding: '0 12px',
                             borderRadius: 6,
                           }}
@@ -4287,43 +4161,22 @@ const EntryForm: React.FC<EntryFormProps> = ({
                         padding: '0 2px',
                       }}
                     >
-                      <span
-                        style={{
-                          fontSize: 10.5,
-                          fontWeight: 700,
-                          letterSpacing: '0.05em',
-                          color: rejectionUnit === 'KG' ? '#10b981' : 'var(--theme-text-muted, #94a3b8)',
-                        }}
-                      >
+                      <span className={`entry-label ${rejectionUnit === 'KG' ? 'is-active' : ''}`}>
                         {rejectionUnit === 'KG' ? 'REJECTION MASS (KG) ★' : 'CALCULATED MASS (KG)'}
                       </span>
-                      <span
-                        style={{
-                          fontSize: 10.5,
-                          fontWeight: 700,
-                          letterSpacing: '0.05em',
-                          color: rejectionUnit !== 'KG' ? '#10b981' : 'var(--theme-text-muted, #94a3b8)',
-                        }}
-                      >
+                      <span className={`entry-label ${rejectionUnit !== 'KG' ? 'is-active' : ''}`}>
                         {isWeightBased
                           ? (hasMultipleKgOutputs ? 'OUTPUT ITEM (OPTIONAL)' : 'METERS (INFO)')
                           : (rejectionUnit !== 'KG' ? `REJECTION (${secondaryUnitLabel}) ★` : `CALCULATED YIELD (${secondaryUnitLabel})`)}
                       </span>
-                      <span
-                        style={{
-                          fontSize: 10.5,
-                          fontWeight: 700,
-                          letterSpacing: '0.05em',
-                          color: 'var(--theme-text-muted, #94a3b8)',
-                        }}
-                      >
+                      <span className="entry-label">
                         REJECTION REMARKS / DEFECT REASON
                       </span>
                       <span />
                     </div>
 
                     {/* Rejection Rows List */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                       {rejectionRows.map((row) => {
                         const isKgActive = rejectionUnit === 'KG';
                         return (
@@ -4342,7 +4195,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                               {isKgActive ? (
                                 <InputNumber
                                   controls={false}
-                                  style={{ width: '100%', height: 38, fontWeight: 700 }}
+                                  style={{ width: '100%', height: 42, fontWeight: 700 }}
                                   min={0}
                                   step={0.01}
                                   precision={3}
@@ -4354,41 +4207,25 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                   className={
                                     row.kg !== null && row.kg !== undefined && row.kg > 0
                                       ? 'erp-field-filled'
-                                      : 'erp-field-unfilled'
+                                      : 'entry-optional erp-field-unfilled'
                                   }
                                 />
                               ) : (
-                                <div
-                                  style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    height: 38,
-                                    minHeight: 38,
-                                    background: 'var(--theme-surface-alt, rgba(30, 41, 59, 0.5))',
-                                    border: '1px solid var(--theme-border-secondary, rgba(148, 163, 184, 0.2))',
-                                    borderRadius: 6,
-                                    padding: '0 8px',
-                                    fontSize: 12,
-                                    fontWeight: 700,
-                                    color: toNum(row.kg) > 0 ? '#10b981' : 'var(--theme-text-muted, #94a3b8)',
-                                    whiteSpace: 'nowrap',
-                                  }}
-                                >
+                                <div className={`entry-readout ${toNum(row.kg) > 0 ? '' : 'is-muted'}`}>
                                   {toNum(row.kg) > 0 ? (
                                     <span>
-                                      <strong style={{ color: 'var(--theme-text)' }}>{formatNumber(row.kg, 3)} KG</strong>
+                                      <strong style={{ color: 'var(--sheet-text)' }}>{formatNumber(row.kg, 3)} KG</strong>
                                     </span>
                                   ) : (
-                                    <span style={{ color: 'var(--theme-text-muted, #94a3b8)' }}>—</span>
+                                    <span style={{ color: 'var(--sheet-muted)' }}>—</span>
                                   )}
                                 </div>
                               )}
                               {toNum(row.kg) > 0 && isKgActive && (
-                                <div style={{ marginTop: 3, fontSize: 11, fontWeight: 700, color: 'var(--theme-text)' }}>
+                                <div style={{ marginTop: 3, fontSize: 11, fontWeight: 700, color: 'var(--sheet-text)' }}>
                                   <strong>{formatNumber(row.kg, 3)} KG</strong>{' '}
                                   {!isWeightBased && fgMetricFactor > 0 ? (
-                                    <span style={{ color: '#10b981' }}>
+                                    <span style={{ color: 'var(--sheet-ok)' }}>
                                       ({formatNumber(toNum(row.kg) / fgMetricFactor, isMeterBased ? 2 : 0)} {secondaryUnitLabel})
                                     </span>
                                   ) : null}
@@ -4401,30 +4238,18 @@ const EntryForm: React.FC<EntryFormProps> = ({
                               <div>
                                 {hasMultipleKgOutputs ? (
                                   <Select
-                                    style={{ width: '100%', height: 38 }}
+                                    style={{ width: '100%', height: 42 }}
                                     value={row.itemId ?? '__all'}
                                     onChange={(v: string) => handleRowItemChange(row.id, v === '__all' ? null : v)}
                                     aria-label="Rejection output item"
+                                    popupMatchSelectWidth={false}
                                     options={[
                                       { value: '__all', label: 'All items (Avg Wt)' },
                                       ...kgOutputLines.map((l) => ({ value: l.itemId, label: `Item ${l.index}: ${l.itemCode}` })),
                                     ]}
                                   />
                                 ) : (
-                                  <div
-                                    style={{
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'center',
-                                      height: 38,
-                                      background: token.colorFillAlter,
-                                      border: `1px solid ${token.colorBorderSecondary}`,
-                                      borderRadius: token.borderRadius,
-                                      fontSize: 12,
-                                      fontWeight: 700,
-                                      color: token.colorTextSecondary,
-                                    }}
-                                  >
+                                  <div className="entry-readout is-muted">
                                     {toNum(row.kg) > 0 && rejectionRowWpm(row.itemId) > 0
                                       ? `${formatNumber(toNum(row.kg) / rejectionRowWpm(row.itemId), 2)} M`
                                       : '—'}
@@ -4441,7 +4266,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                               {!isKgActive ? (
                                 <InputNumber
                                   controls={false}
-                                  style={{ width: '100%', height: 38, fontWeight: 700 }}
+                                  style={{ width: '100%', height: 42, fontWeight: 700 }}
                                   min={0}
                                   precision={isMeterBased ? 2 : 0}
                                   step={isMeterBased ? 0.1 : 1}
@@ -4453,42 +4278,26 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                   className={
                                     row.pcs !== null && row.pcs !== undefined && row.pcs > 0
                                       ? 'erp-field-filled'
-                                      : 'erp-field-unfilled'
+                                      : 'entry-optional erp-field-unfilled'
                                   }
                                 />
                               ) : (
-                                <div
-                                  style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    height: 38,
-                                    minHeight: 38,
-                                    background: 'var(--theme-surface-alt, rgba(30, 41, 59, 0.5))',
-                                    border: '1px solid var(--theme-border-secondary, rgba(148, 163, 184, 0.2))',
-                                    borderRadius: 6,
-                                    padding: '0 8px',
-                                    fontSize: 12,
-                                    fontWeight: 700,
-                                    color: toNum(row.pcs) > 0 ? '#10b981' : 'var(--theme-text-muted, #94a3b8)',
-                                    whiteSpace: 'nowrap',
-                                  }}
-                                >
+                                <div className={`entry-readout ${toNum(row.pcs) > 0 ? '' : 'is-muted'}`}>
                                   {toNum(row.pcs) > 0 && fgMetricFactor > 0 && !isWeightBased ? (
                                     <span>
-                                      <strong style={{ color: 'var(--theme-text)' }}>{formatNumber(row.pcs, isMeterBased ? 2 : 0)} {secondaryUnitLabel}</strong>
+                                      <strong style={{ color: 'var(--sheet-text)' }}>{formatNumber(row.pcs, isMeterBased ? 2 : 0)} {secondaryUnitLabel}</strong>
                                     </span>
                                   ) : (
-                                    <span style={{ color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 500 }}>
+                                    <span style={{ color: 'var(--sheet-muted)', fontWeight: 500 }}>
                                       {toNum(row.kg) > 0 && isWeightBased ? <strong>{formatNumber(row.kg, 3)} KG</strong> : '—'}
                                     </span>
                                   )}
                                 </div>
                               )}
                               {toNum(row.pcs) > 0 && !isKgActive && (
-                                <div style={{ marginTop: 3, fontSize: 11, fontWeight: 700, color: 'var(--theme-text)' }}>
+                                <div style={{ marginTop: 3, fontSize: 11, fontWeight: 700, color: 'var(--sheet-text)' }}>
                                   <strong>{formatNumber(row.pcs, isMeterBased ? 2 : 0)} {secondaryUnitLabel}</strong>{' '}
-                                  <span style={{ color: '#10b981' }}>
+                                  <span style={{ color: 'var(--sheet-ok)' }}>
                                     ({formatNumber(row.kg ?? 0, 3)} KG)
                                   </span>
                                 </div>
@@ -4529,7 +4338,6 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                         size="small"
                                         icon={<PlusOutlined />}
                                         onClick={handleAddReason}
-                                        style={{ background: '#8b5cf6', borderColor: '#8b5cf6', fontWeight: 600 }}
                                       >
                                         Add
                                       </Button>
@@ -4539,7 +4347,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                 style={{ width: '100%' }}
                               >
                                 <Input
-                                  style={{ height: 38 }}
+                                  style={{ height: 42 }}
                                   suffix={
                                     <Button
                                       type="text"
@@ -4552,7 +4360,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                           handleSaveReason(row.reason.trim());
                                         }
                                       }}
-                                      style={{ fontSize: 11, color: '#8b5cf6', fontWeight: 700, padding: '0 4px', height: 22 }}
+                                      style={{ fontSize: 11, color: 'var(--sheet-text)', fontWeight: 700, padding: '0 4px', height: 22 }}
                                     >
                                       Add
                                     </Button>
@@ -4590,84 +4398,54 @@ const EntryForm: React.FC<EntryFormProps> = ({
                         gap: 8,
                         marginTop: 10,
                         paddingTop: 8,
-                        borderTop: '1px solid var(--theme-border-secondary, rgba(148, 163, 184, 0.2))',
+                        borderTop: '1px solid var(--sheet-border)',
                         alignItems: 'center',
                       }}
                     >
                       {/* Total Rejection Mass (KG) */}
-                      <div
-                        style={{
-                          background: 'var(--theme-surface-alt, rgba(30, 41, 59, 0.4))',
-                          border: '1.5px solid #10b981',
-                          borderRadius: 6,
-                          padding: '6px 10px',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          justifyContent: 'center',
-                        }}
-                      >
-                        <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 700 }}>
+                      <div className="entry-tile">
+                        <span className="entry-label">
                           Total Rejection (KG)
                         </span>
-                        <span style={{ fontSize: 13, fontWeight: 800, color: '#10b981' }}>
+                        <strong>
                           {formatNumber(totalRejectionKg, 3)} KG
-                        </span>
+                        </strong>
                       </div>
 
                       {/* Total Rejection Count (PCS / Secondary); KG entries show meters for information */}
                       {isWeightBased ? (
                         kgInfoWpm > 0 ? (
-                          <div
-                            style={{
-                              background: token.colorFillAlter,
-                              border: `1.5px solid ${token.colorInfoBorder}`,
-                              borderRadius: token.borderRadius,
-                              padding: '6px 10px',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              justifyContent: 'center',
-                            }}
-                          >
-                            <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: token.colorTextSecondary, fontWeight: 700 }}>
+                          <div className="entry-tile">
+                            <span className="entry-label">
                               Total Rejection (M, Info)
                             </span>
-                            <span style={{ fontSize: 13, fontWeight: 800, color: token.colorInfo }}>
+                            <strong>
                               {formatNumber(totalRejectionMeters, 2)} M
-                            </span>
+                            </strong>
                           </div>
                         ) : <div />
                       ) : (
-                      <div
-                        style={{
-                          background: 'var(--theme-surface-alt, rgba(30, 41, 59, 0.4))',
-                          border: '1.5px solid #3b82f6',
-                          borderRadius: 6,
-                          padding: '6px 10px',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          justifyContent: 'center',
-                        }}
-                      >
-                        <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 700 }}>
+                      <div className="entry-tile">
+                        <span className="entry-label">
                           Total Rejection ({secondaryUnitLabel})
                         </span>
-                        <span style={{ fontSize: 13, fontWeight: 800, color: '#3b82f6' }}>
+                        <strong>
                           {formatNumber(totalRejectionPcs, isMeterBased ? 2 : 0)} {secondaryUnitLabel}
-                        </span>
+                        </strong>
                       </div>
                       )}
 
                       {/* Rejection summary rate */}
-                      <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', paddingLeft: 6 }}>
+                      <div style={{ fontSize: 11, color: 'var(--sheet-muted)', paddingLeft: 6 }}>
                         <span>
                           {rejectionRows.length} Defect Line{rejectionRows.length !== 1 ? 's' : ''} •{' '}
                           {rejectionPctKg > 0 ? (
-                            <strong style={{ color: '#10b981' }}>
+                            <strong style={{ color: 'var(--sheet-ok)' }}>
                               {formatNumber(rejectionPctKg, 2)}% by KG
                             </strong>
                           ) : null}
                           {!isWeightBased && rejectionPctPcs > 0 ? (
-                            <strong style={{ color: '#3b82f6', marginLeft: 6 }}>
+                            <strong style={{ color: 'var(--sheet-info)', marginLeft: 6 }}>
                               • {formatNumber(rejectionPctPcs, 2)}% by {secondaryUnitLabel}
                             </strong>
                           ) : null}
@@ -4704,18 +4482,18 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     <Input type="hidden" />
                   </Form.Item>
 
-                  <div style={{ marginTop: 4, fontSize: 10.5, color: 'var(--theme-text-muted, #64748b)' }}>
+                  <div style={{ marginTop: 4, fontSize: 10.5, color: 'var(--sheet-muted)' }}>
                     Target based on: {formatNumber(derivedRunning, 2)}h running ({is12HourShift ? `8h duty + ${formatNumber(overtimeHours, 2)}h OT` : `${plannedHours}h shift + ${formatNumber(overtimeHours, 2)}h OT`} - {formatNumber(totalDowntime, 2)}h downtime)
                   </div>
                 </div>
 
                 {isFullDowntime ? (
-                  <div style={{ marginTop: 8, padding: '6px 10px', borderRadius: 6, background: 'rgba(16, 185, 129, 0.12)', border: '1px solid #10b981', color: '#34d399', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div style={{ marginTop: 8, padding: '6px 10px', borderRadius: 6, background: 'var(--sheet-ok-bg)', border: '1px solid var(--sheet-ok-line)', color: 'var(--sheet-ok)', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 6 }}>
                     <CheckCircleFilled />
                     <span><strong>100% Downtime Shift ({formatNumber(totalDowntime, 2)}h)</strong>: Running Hours (0.00h), Product Rejection and Process Cutting Scrap (0 KG) auto-calibrated. Ready to save.</span>
                   </div>
                 ) : machineLinked ? (
-                  <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>
+                  <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: 'var(--sheet-muted)' }}>
                     <span>Target & Output tracked live in side view</span>
                     <span>
                       {displayTarget !== null ? `${formatNumber(displayTarget, 0)} ${mtResolution?.uom?.code ?? ''} target` : 'Resolving target…'}
@@ -4742,55 +4520,44 @@ const EntryForm: React.FC<EntryFormProps> = ({
 
               {/* ── STEP 6: Downtime Tracking ── */}
               <Card
-                title={<span style={{ fontWeight: 600 }}><ClockCircleOutlined style={{ marginRight: 6, color: '#f97316' }} />Downtime Tracking</span>}
+                title={<span style={{ fontWeight: 600 }}><ClockCircleOutlined style={{ marginRight: 6, color: 'var(--sheet-warn)' }} />Downtime Tracking</span>}
                 size="small"
                 style={{ marginTop: 16 }}
                 extra={
                   <Space>
-                    <Tag color={isStep6Done ? '#16a34a' : '#1d4ed8'} style={{ fontWeight: 700, borderRadius: 12, padding: '2px 10px' }}>
+                    <Tag color={isStep6Done ? 'success' : 'processing'} style={{ fontWeight: 700, borderRadius: 12, padding: '2px 10px' }}>
                       {isStep6Done ? <><CheckOutlined style={{ marginRight: 4 }} />STEP 6 OK</> : 'STEP 6'}
                     </Tag>
                     <Button
                       type="primary" size="small" icon={<PlusOutlined />}
                       onClick={() => addDowntimeRef.current()}
                     >
-                      + Add Downtime
+                      Add Downtime
                     </Button>
                   </Space>
                 }
               >
                 {plannedHours > 0 && (
-                  <div style={{
-                    background: 'var(--theme-surface-alt, rgba(255, 255, 255, 0.04))',
-                    border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.2))',
-                    borderRadius: 8,
-                    padding: '8px 14px',
-                    marginBottom: 12,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: 8,
-                  }}>
+                  <div className="entry-panel" style={{ marginBottom: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 12 }}>
                       <span className="downtime-pill planned">Planned: {formatNumber(plannedHours, 2)}h</span>
                       {overtimeHours > 0 && (
                         <>
-                          <span style={{ fontWeight: 700, color: '#8b5cf6' }}>+</span>
-                          <span className="downtime-pill" style={{ background: 'rgba(139, 92, 246, 0.12)', color: '#8b5cf6', borderColor: 'rgba(139, 92, 246, 0.4)' }}>
+                          <span style={{ fontWeight: 700, color: 'var(--sheet-text)' }}>+</span>
+                          <span className="downtime-pill">
                             OT: {formatNumber(overtimeHours, 2)}h
                           </span>
                         </>
                       )}
-                      <span style={{ fontWeight: 700, color: 'var(--theme-text-secondary, #64748b)' }}>−</span>
+                      <span style={{ fontWeight: 700, color: 'var(--sheet-muted)' }}>−</span>
                       <span className="downtime-pill running">Running: {formatNumber(derivedRunning, 2)}h</span>
-                      <span style={{ fontWeight: 700, color: 'var(--theme-text-secondary, #64748b)' }}>=</span>
+                      <span style={{ fontWeight: 700, color: 'var(--sheet-muted)' }}>=</span>
                       <span className={`downtime-pill ${derivedDowntime > 0 ? 'downtime' : 'planned'}`}>
                         Downtime: {formatNumber(derivedDowntime, 2)}h
                       </span>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ fontSize: 11, color: 'var(--theme-text-muted)' }}>Entry Mode:</span>
+                      <span style={{ fontSize: 11, color: 'var(--sheet-muted)' }}>Entry Mode:</span>
                       <Segmented
                         size="small"
                         value={downtimeMode}
@@ -4808,12 +4575,12 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 {downtimeMode === 'auto' && (
                   <div style={{
                     fontSize: 11,
-                    background: 'rgba(59, 130, 246, 0.08)',
-                    border: '1px solid rgba(59, 130, 246, 0.25)',
+                    background: 'var(--sheet-info-bg)',
+                    border: '1px solid var(--sheet-info-line)',
                     borderRadius: 4,
                     padding: '5px 8px',
                     marginBottom: 10,
-                    color: 'var(--theme-text, #334155)',
+                    color: 'var(--sheet-text)',
                     lineHeight: 1.4,
                   }}>
                     {plannedHours > 0
@@ -4825,12 +4592,12 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 {downtimeMode === 'manual' && (
                   <div style={{
                     fontSize: 11,
-                    background: 'rgba(249, 115, 22, 0.08)',
-                    border: '1px solid rgba(249, 115, 22, 0.25)',
+                    background: 'var(--sheet-warn-bg)',
+                    border: '1px solid var(--sheet-warn-line)',
                     borderRadius: 4,
                     padding: '5px 8px',
                     marginBottom: 10,
-                    color: 'var(--theme-text, #334155)',
+                    color: 'var(--sheet-text)',
                     lineHeight: 1.4,
                   }}>
                     {plannedHours > 0
@@ -4846,7 +4613,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     return (
                     <>
                       {fields.map((f) => (
-                        <div key={f.key} style={{ padding: '8px 0', borderBottom: fields.length > 1 ? '1px solid var(--theme-border, #f0f0f0)' : undefined }}>
+                        <div key={f.key} style={{ padding: '8px 0', borderBottom: fields.length > 1 ? '1px solid var(--sheet-line)' : undefined }}>
                           <Form.Item
                             noStyle
                             shouldUpdate={(p, c) =>
@@ -4871,12 +4638,12 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                     borderRadius: 6,
                                     padding: '6px 8px',
                                     background: confirmed
-                                      ? 'rgba(16, 185, 129, 0.08)'
-                                      : (isComplete ? 'rgba(16, 185, 129, 0.04)' : 'var(--theme-surface-alt, rgba(255, 255, 255, 0.02))'),
+                                      ? 'var(--sheet-ok-bg)'
+                                      : (isComplete ? 'var(--sheet-ok-bg)' : 'var(--sheet-tint)'),
                                     border: `1px solid ${
                                       confirmed
-                                        ? 'rgba(16, 185, 129, 0.4)'
-                                        : (isComplete ? 'rgba(16, 185, 129, 0.3)' : 'var(--theme-border, rgba(148, 163, 184, 0.2))')
+                                        ? 'var(--sheet-ok-line)'
+                                        : (isComplete ? 'var(--sheet-ok-line)' : 'var(--sheet-line)')
                                     }`,
                                   }}
                                 >
@@ -4890,7 +4657,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                   <Form.Item name={[f.name, 'lineNumber']} noStyle hidden>
                                     <InputNumber min={1} />
                                   </Form.Item>
-                                  <Row gutter={[6, 6]} align="middle">
+                                  <Row gutter={[8, 8]} align="middle">
                                     <Col xs={15} sm={9}>
                                       <Form.Item
                                         name={[f.name, 'downtimeReasonId']}
@@ -4910,7 +4677,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                         <DowntimeReasonSelect
                                           lookups={lookups.downtimeReasons}
                                           placeholder="Downtime reason"
-                                          style={{ height: 38 }}
+                                          style={{ height: 42 }}
                                           className={reasonId ? 'erp-field-filled' : 'erp-field-unfilled'}
                                         />
                                       </Form.Item>
@@ -4936,14 +4703,14 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                           max={plannedHours > 0 ? plannedHours : 24}
                                           step={0.25}
                                           placeholder="Hours"
-                                          style={{ width: '100%', height: 38 }}
+                                          style={{ width: '100%', height: 42 }}
                                           className={(hours !== undefined && hours !== null && hours !== '') ? 'erp-field-filled' : 'erp-field-unfilled'}
                                         />
                                       </Form.Item>
                                     </Col>
                                     <Col xs={17} sm={5}>
                                       <Form.Item name={[f.name, 'remarks']} noStyle>
-                                        <Input placeholder="Remarks / Notes" style={{ height: 38 }} />
+                                        <Input placeholder="Remarks / Notes" style={{ height: 42 }} />
                                       </Form.Item>
                                     </Col>
                                     <Col xs={7} sm={4} style={{ textAlign: 'right' }}>
@@ -4955,7 +4722,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                                             icon={confirmed ? <CheckOutlined /> : <UndoOutlined />}
                                             onClick={() => form.setFieldValue(['downtimeEntries', f.name, 'confirmed'], !confirmed)}
                                             aria-label={confirmed ? 'Reopen downtime' : 'OK downtime'}
-                                            style={{ borderColor: confirmed ? 'var(--theme-success)' : undefined }}
+                                            style={{ borderColor: confirmed ? 'var(--sheet-ok)' : undefined }}
                                           />
                                         </Tooltip>
                                         <Button
@@ -5003,7 +4770,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 title="Production Order Linkage (optional)"
                 size="small"
                 style={{ marginTop: 16 }}
-                extra={<Tag color={isStep7Done ? '#16a34a' : '#1d4ed8'} style={{ fontWeight: 700, borderRadius: 12, padding: '2px 10px' }}>{isStep7Done ? <><CheckOutlined style={{ marginRight: 4 }} />STEP 7 OK</> : 'STEP 7'}</Tag>}
+                extra={<Tag color={isStep7Done ? 'success' : 'processing'} style={{ fontWeight: 700, borderRadius: 12, padding: '2px 10px' }}>{isStep7Done ? <><CheckOutlined style={{ marginRight: 4 }} />STEP 7 OK</> : 'STEP 7'}</Tag>}
               >
                 <Alert
                   type="info" showIcon style={{ marginBottom: 12 }}
@@ -5012,6 +4779,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 <Form.Item name="productionOrderId" label="Production Order No.">
                   <Select
                     allowClear showSearch optionFilterProp="label" placeholder="None"
+                    popupMatchSelectWidth={false}
                     dropdownStyle={{ zIndex: 99999 }}
                     popupClassName="production-select-popup"
                     options={lookups.productionOrders.map((o) => {
@@ -5037,6 +4805,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 >
                   <Select
                     allowClear placeholder={productionOrderId ? 'Select Operation' : '—'}
+                    popupMatchSelectWidth={false}
                     disabled={!productionOrderId}
                     dropdownStyle={{ zIndex: 99999 }}
                     popupClassName="production-select-popup"
@@ -5059,167 +4828,118 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 {showSummary ? renderContextSummary() : renderLegacyContextFields()}
 
                 {/* ── TOP KPI AREA: Modern Circular Gauges & Dynamic Metrics (Mockup Design) ── */}
-                <div data-testid="kpi-row" style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
+                <div data-testid="kpi-row" style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 20 }}>
                   {/* Gauge 1: Target & Achievement Dashboard Circular Ring */}
-                  <div
-                    style={{
-                      background: 'var(--theme-surface-alt, rgba(255, 255, 255, 0.04))',
-                      borderRadius: 12,
-                      border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.2))',
-                      padding: '14px 16px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-around',
-                      boxShadow: '0 2px 8px rgba(0, 0, 0, 0.05)',
-                    }}
-                  >
+                  <div className="entry-gauge">
                     <Progress
                       type="dashboard"
                       percent={Math.min(100, Math.max(0, achievement ?? 0))}
                       gapDegree={70}
-                      size={110}
-                      strokeColor={{ '0%': '#10b981', '100%': '#06b6d4' }}
+                      size={132}
+                      strokeColor={token.colorSuccess}
+                      trailColor={token.colorFillSecondary}
                       format={() => (
                         <div style={{ textAlign: 'center' }}>
-                          <span style={{ fontSize: 9, textTransform: 'uppercase', letterSpacing: 0.5, color: 'var(--theme-text-muted, #94a3b8)', display: 'block' }}>Target</span>
-                          <span style={{ fontSize: 16, fontWeight: 800, color: 'var(--theme-text, #ffffff)', lineHeight: '18px', display: 'block' }}>
+                          <span className="entry-label">Target</span>
+                          <span style={{ fontSize: 20, fontWeight: 700, color: token.colorText, lineHeight: 1.3, display: 'block' }}>
                             {summaryTarget !== null ? formatNumber(summaryTarget, 0) : '—'}
                           </span>
-                          <span style={{ fontSize: 10, color: 'var(--theme-text-muted, #94a3b8)' }}>
+                          <span style={{ fontSize: 12, color: token.colorTextSecondary }}>
                             {mtResolution?.uom?.code || primaryItem?.baseUom?.code || entry?.uom?.code || 'M'}
                           </span>
                         </div>
                       )}
                     />
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 120 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                        <span style={{ fontSize: 11, color: 'var(--theme-text-secondary, #94a3b8)' }}>Achievement:</span>
-                        <KpiPercentage value={achievement} fontSize={14} fontWeight={700} />
+                    <dl>
+                      <div>
+                        <dt className="entry-label">Achievement</dt>
+                        <dd><KpiPercentage value={achievement} fontSize={20} fontWeight={700} /></dd>
                       </div>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                        <span style={{ fontSize: 11, color: 'var(--theme-text-secondary, #94a3b8)' }}>Efficiency:</span>
-                        <span style={{ fontSize: 13, fontWeight: 700, color: (efficiency ?? 0) >= 85 ? '#10b981' : '#f59e0b' }}>
+                      <div>
+                        <dt className="entry-label">Efficiency</dt>
+                        <dd style={{ color: (efficiency ?? 0) >= 85 ? token.colorSuccessText : token.colorWarningText }}>
                           {efficiency !== null && efficiency !== undefined ? `${formatNumber(efficiency, 1)}%` : '—'}
-                        </span>
+                        </dd>
                       </div>
                       {targetRateLabel && (
-                        <div style={{ fontSize: 10, color: 'var(--theme-text-muted, #64748b)', borderTop: '1px solid var(--theme-border, rgba(148, 163, 184, 0.15))', paddingTop: 4 }}>
-                          Rate: {targetRateLabel}
+                        <div>
+                          <dt className="entry-label">Rate</dt>
+                          <dd style={{ fontSize: 13, fontWeight: 600, textAlign: 'right' }}>{targetRateLabel}</dd>
                         </div>
                       )}
-                    </div>
+                    </dl>
                   </div>
 
                   {/* Secondary KPI Row: Rejection % Ring & Weights (KG Perspective) */}
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
                     {/* Rejection Gauge Tile (KG) */}
-                    <div
-                      style={{
-                        background: 'var(--theme-surface-alt, rgba(255, 255, 255, 0.04))',
-                        borderRadius: 10,
-                        border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.2))',
-                        padding: '10px 12px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 10,
-                      }}
-                    >
+                    <div className="entry-tile has-ring">
                       <Progress
                         type="dashboard"
                         percent={Math.min(100, Math.max(0, rejectionPctKg ?? 0))}
                         gapDegree={70}
                         size={64}
-                        strokeColor={(rejectionPctKg ?? 0) > 3 ? '#ef4444' : '#f59e0b'}
+                        strokeColor={(rejectionPctKg ?? 0) > 3 ? token.colorError : token.colorWarning}
                         format={() => (
-                          <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--theme-text, #ffffff)' }}>
+                          <span style={{ fontSize: 12, fontWeight: 700, color: token.colorText }}>
                             {formatNumber(rejectionPctKg ?? 0, (rejectionPctKg ?? 0) > 0 && (rejectionPctKg ?? 0) < 1 ? 2 : 1)}%
                           </span>
                         )}
                       />
                       <div>
-                        <span style={{ fontSize: 10, textTransform: 'uppercase', color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 700, display: 'block' }}>Rejection (KG)</span>
-                        <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--theme-text, #ffffff)' }}>
+                        <span className="entry-label">Rejection (KG)</span>
+                        <strong>
                           {formatNumber(effectiveScrapWeightKg, 3)} KG{rejectionAsMeters(effectiveScrapWeightKg)}
-                        </span>
+                        </strong>
                       </div>
                     </div>
 
                     {/* Production Output Weight Tile (KG) */}
-                    <div
-                      style={{
-                        background: 'var(--theme-surface-alt, rgba(255, 255, 255, 0.04))',
-                        borderRadius: 10,
-                        border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.2))',
-                        padding: '10px 12px',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'center',
-                      }}
-                    >
-                      <span style={{ fontSize: 10, textTransform: 'uppercase', color: '#10b981', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <div className="entry-tile">
+                      <span className="entry-label">
                         <GoldOutlined /> Good Weight
                       </span>
-                      <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--theme-text, #ffffff)', marginTop: 2 }}>
+                      <strong>
                         {formatNumber(multiItemAggregate?.totalKg ?? singleItemKg?.kg ?? 0, 2)} KG{kgAsMeters(multiItemAggregate?.totalKg ?? singleItemKg?.kg ?? 0)}
-                      </span>
-                      <span style={{ fontSize: 9.5, color: 'var(--theme-text-muted, #94a3b8)' }}>Output to Finished Goods</span>
+                      </strong>
+                      <small>Output to Finished Goods</small>
                     </div>
                   </div>
 
                   {/* Secondary Unit (PCS / METER) KPI Row */}
                   {!isWeightBased && (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, marginTop: 8 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
                       {/* Rejection PCS Gauge Tile */}
-                      <div
-                        style={{
-                          background: 'var(--theme-surface-alt, rgba(255, 255, 255, 0.04))',
-                          borderRadius: 10,
-                          border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.2))',
-                          padding: '10px 12px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 10,
-                        }}
-                      >
+                      <div className="entry-tile has-ring">
                         <Progress
                           type="dashboard"
                           percent={Math.min(100, Math.max(0, rejectionPctPcs ?? 0))}
                           gapDegree={70}
                           size={64}
-                          strokeColor={(rejectionPctPcs ?? 0) > 3 ? '#ef4444' : '#3b82f6'}
+                          strokeColor={(rejectionPctPcs ?? 0) > 3 ? token.colorError : token.colorWarning}
                           format={() => (
-                            <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--theme-text, #ffffff)' }}>
+                            <span style={{ fontSize: 12, fontWeight: 700, color: token.colorText }}>
                               {formatNumber(rejectionPctPcs ?? 0, (rejectionPctPcs ?? 0) > 0 && (rejectionPctPcs ?? 0) < 1 ? 2 : 1)}%
                             </span>
                           )}
                         />
                         <div>
-                          <span style={{ fontSize: 10, textTransform: 'uppercase', color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 700, display: 'block' }}>Rejection ({secondaryUnitLabel})</span>
-                          <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--theme-text, #ffffff)' }}>
+                          <span className="entry-label">Rejection ({secondaryUnitLabel})</span>
+                          <strong>
                             {formatNumber(effectiveScrapQtyPcs, isMeterBased ? 2 : 0)} {secondaryUnitLabel}
-                          </span>
+                          </strong>
                         </div>
                       </div>
 
                       {/* Production Good Count Tile */}
-                      <div
-                        style={{
-                          background: 'var(--theme-surface-alt, rgba(255, 255, 255, 0.04))',
-                          borderRadius: 10,
-                          border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.2))',
-                          padding: '10px 12px',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          justifyContent: 'center',
-                        }}
-                      >
-                        <span style={{ fontSize: 10, textTransform: 'uppercase', color: '#3b82f6', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <div className="entry-tile">
+                        <span className="entry-label">
                           <AppstoreOutlined /> Good {secondaryUnitLabel}
                         </span>
-                        <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--theme-text, #ffffff)', marginTop: 2 }}>
+                        <strong>
                           {formatNumber(effectiveActualQty, isMeterBased ? 2 : 0)} {secondaryUnitLabel}
-                        </span>
-                        <span style={{ fontSize: 9.5, color: 'var(--theme-text-muted, #94a3b8)' }}>Total Finished Output</span>
+                        </strong>
+                        <small>Total Finished Output</small>
                       </div>
                     </div>
                   )}
@@ -5228,84 +4948,37 @@ const EntryForm: React.FC<EntryFormProps> = ({
                 {/* ── 8-STEP WORKFLOW GUIDE WITH LIVE GREEN PROGRESS LINE ── */}
                 <div
                   data-testid="form-workflow-steps"
-                  style={{
-                    marginBottom: 16,
-                    padding: '12px 14px',
-                    background: 'var(--theme-surface-alt, #f8fafc)',
-                    borderRadius: 10,
-                    border: isAllPriorStepsDone ? '1.5px solid #16a34a' : '1px solid var(--theme-border, #e2e8f0)',
-                    boxShadow: isAllPriorStepsDone ? '0 0 12px rgba(22, 163, 74, 0.15)' : 'none',
-                    transition: 'all 0.3s ease',
-                  }}
+                  className="entry-panel"
+                  style={{ marginBottom: 20, background: token.colorBgContainer, borderColor: isAllPriorStepsDone ? token.colorSuccessBorder : token.colorBorderSecondary }}
                 >
-                  {/* Header row with Status & Percentage */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <Text strong style={{ fontSize: 12, textTransform: 'uppercase', color: 'var(--theme-text, #0f172a)', letterSpacing: 0.5 }}>
-                        Workflow ({completedStepsCount} of {stepList.length} Complete)
-                      </Text>
-                      {isAllPriorStepsDone ? (
-                        <Tag color="#16a34a" style={{ fontWeight: 700, borderRadius: 10, padding: '2px 8px', fontSize: 11 }}>
-                          <CheckCircleFilled style={{ marginRight: 4 }} />
-                          100% COMPLETE
-                        </Tag>
-                      ) : (
-                        <Tag color="#16a34a" style={{ fontWeight: 700, borderRadius: 10, padding: '2px 8px', fontSize: 11, background: '#f0fdf4', border: '1px solid #86efac', color: '#15803d' }}>
-                          {progressPercent}% Complete
-                        </Tag>
-                      )}
-                    </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <span className="entry-label" style={{ color: token.colorText }}>
+                      Workflow ({completedStepsCount} of {stepList.length} Complete)
+                    </span>
+                    <Tag color={isAllPriorStepsDone ? 'success' : 'default'} style={{ margin: 0, fontWeight: 600, borderRadius: 12 }}>
+                      {isAllPriorStepsDone ? <><CheckCircleFilled style={{ marginRight: 4 }} />100% COMPLETE</> : `${progressPercent}% Complete`}
+                    </Tag>
                   </div>
 
                   {/* Progress Line */}
                   <Progress
                     percent={progressPercent}
-                    strokeColor={{ '0%': '#4ade80', '100%': '#16a34a' }}
-                    trailColor="#e2e8f0"
+                    strokeColor={token.colorSuccess}
+                    trailColor={token.colorFillSecondary}
                     strokeWidth={8}
                     showInfo={false}
-                    style={{ marginBottom: 10 }}
+                    style={{ margin: '8px 0 12px' }}
                   />
 
-                  {/* Step Badges */}
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                    {stepList.map((s, idx, arr) => (
-                      <div
-                        key={s.step}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          padding: '3px 8px',
-                          borderRadius: 6,
-                          background: s.done ? '#ecfdf5' : '#ffffff',
-                          border: s.done ? '1.5px solid #10b981' : '1px solid #cbd5e1',
-                          color: s.done ? '#065f46' : '#64748b',
-                          fontSize: 11,
-                          fontWeight: s.done ? 600 : 500,
-                        }}
-                      >
-                        <span
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            width: 16,
-                            height: 16,
-                            borderRadius: '50%',
-                            background: s.done ? '#16a34a' : '#94a3b8',
-                            color: '#ffffff',
-                            fontWeight: 700,
-                            fontSize: 9,
-                          }}
-                        >
-                          {s.done ? <CheckOutlined /> : s.step}
-                        </span>
+                  {/* Step checklist */}
+                  <ol className="entry-steps">
+                    {stepList.map((s) => (
+                      <li key={s.step} className={s.done ? 'is-done' : undefined}>
+                        <span>{s.done ? <CheckOutlined /> : s.step}</span>
                         <span>{s.label}</span>
-                        {idx < arr.length - 1 && <span style={{ color: '#cbd5e1', marginLeft: 2 }}>›</span>}
-                      </div>
+                      </li>
                     ))}
-                  </div>
+                  </ol>
                 </div>
 
                 {breakdownBanner}
@@ -5327,14 +5000,14 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     style={{
                       marginBottom: 16,
                       borderRadius: 12,
-                      border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.2))',
-                      background: 'var(--theme-surface, #ffffff)',
-                      boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
+                      border: '1px solid var(--sheet-line)',
+                      background: 'var(--sheet-paper)',
+                      boxShadow: 'none',
                     }}
                     title={
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <AppstoreOutlined style={{ color: '#ea580c', fontSize: 15 }} />
-                        <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--theme-text)' }}>
+                        <AppstoreOutlined style={{ color: 'var(--sheet-warn)', fontSize: 15 }} />
+                        <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--sheet-text)' }}>
                           Item Specifications & Recipe
                         </span>
                       </div>
@@ -5381,7 +5054,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
                   title="Production Route"
                   size="small"
                   style={{ marginTop: 16 }}
-                  extra={<Tag color={isStep8Done ? '#16a34a' : '#1d4ed8'} style={{ fontWeight: 700, borderRadius: 12, padding: '2px 10px' }}>{isStep8Done ? <><CheckOutlined style={{ marginRight: 4 }} />STEP 8 OK</> : 'STEP 8'}</Tag>}
+                  extra={<Tag color={isStep8Done ? 'success' : 'processing'} style={{ fontWeight: 700, borderRadius: 12, padding: '2px 10px' }}>{isStep8Done ? <><CheckOutlined style={{ marginRight: 4 }} />STEP 8 OK</> : 'STEP 8'}</Tag>}
                 >
                   {machineLinked && mtResolution?.route ? (
                     <RouteChain route={mtResolution.route} />
@@ -5410,7 +5083,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
             <div className="entry-form-sticky-footer-inner" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, width: '100%' }}>
               <div className="entry-form-sticky-status" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
                 <Tag
-                  color={isAllPriorStepsDone ? '#16a34a' : '#f59e0b'}
+                  color={isAllPriorStepsDone ? 'success' : 'warning'}
                   style={{ fontWeight: 700, borderRadius: 12, padding: '2px 8px', fontSize: 11, margin: 0 }}
                 >
                   {isAllPriorStepsDone ? (
@@ -5422,11 +5095,11 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     <>{`ALL 8 STEPS · ${8 - completedStepsCount} STEP(S) REMAINING`}</>
                   )}
                 </Tag>
-                <Text className="entry-form-sticky-label" strong style={{ fontSize: 12, color: 'var(--theme-text)', whiteSpace: 'nowrap' }}>
+                <Text className="entry-form-sticky-label" strong style={{ fontSize: 12, color: 'var(--sheet-text)', whiteSpace: 'nowrap' }}>
                   {isAllPriorStepsDone ? 'All 8 Steps Complete — Ready to Save' : 'Complete all steps to unlock Save'}
                 </Text>
                 {submitBlocked && !resolvingMt && !isFullDowntime && (
-                  <span style={{ fontSize: 11, color: '#f87171', background: 'rgba(239, 68, 68, 0.1)', padding: '2px 6px', borderRadius: 4, border: '1px solid rgba(239, 68, 68, 0.2)' }}>
+                  <span style={{ fontSize: 11, color: 'var(--sheet-bad)', background: 'var(--sheet-bad-bg)', padding: '2px 6px', borderRadius: 4, border: '1px solid var(--sheet-bad-line)' }}>
                     Target Missing
                   </span>
                 )}
@@ -5444,12 +5117,12 @@ const EntryForm: React.FC<EntryFormProps> = ({
                     form.submit();
                   }}
                   style={{
-                    background: !isSaveDisabled && isAllPriorStepsDone ? '#16a34a' : undefined,
-                    borderColor: !isSaveDisabled && isAllPriorStepsDone ? '#16a34a' : undefined,
-                    boxShadow: !isSaveDisabled && isAllPriorStepsDone ? '0 2px 10px rgba(22, 163, 74, 0.4)' : undefined,
-                    fontSize: 13.5,
-                    fontWeight: 800,
-                    height: 40,
+                    background: !isSaveDisabled && isAllPriorStepsDone ? token.colorSuccess : undefined,
+                    borderColor: !isSaveDisabled && isAllPriorStepsDone ? token.colorSuccess : undefined,
+                    boxShadow: !isSaveDisabled && isAllPriorStepsDone ? 'none' : undefined,
+                    fontSize: 14,
+                    fontWeight: 700,
+                    height: 42,
                     padding: '0 18px',
                     borderRadius: 8,
                     transition: 'all 0.25s ease',
@@ -5467,6 +5140,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
           </>
         )}
       </Form>
+      </ConfigProvider>
 
       <EntryPreSaveConfirmModal
         open={preSaveOpen}
@@ -5516,15 +5190,15 @@ const RouteChain: React.FC<{
               style={{
                 display: 'flex', alignItems: 'center', gap: 8,
                 padding: '5px 8px',
-                background: 'var(--theme-surface-alt)',
+                background: 'var(--sheet-tint)',
                 borderRadius: 4,
-                border: '1px solid var(--theme-border)',
+                border: '1px solid var(--sheet-line)',
               }}
             >
               <span style={{
                 display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                 width: 20, height: 20, borderRadius: '50%',
-                background: 'var(--theme-primary)', color: '#fff',
+                background: 'var(--sheet-accent)', color: 'var(--sheet-solid)',
                 fontSize: 11, fontWeight: 600, flexShrink: 0,
               }}>
                 {idx + 1}
@@ -5535,7 +5209,7 @@ const RouteChain: React.FC<{
               )}
             </div>
             {idx < ops.length - 1 && (
-              <div style={{ textAlign: 'center', color: 'var(--theme-text-muted)', fontSize: 14, lineHeight: '16px' }}>
+              <div style={{ textAlign: 'center', color: 'var(--sheet-muted)', fontSize: 14, lineHeight: '16px' }}>
                 ↓
               </div>
             )}
@@ -5551,13 +5225,13 @@ const StatisticMini: React.FC<{ label: string; hint: string; content: React.Reac
     style={{
       position: 'relative',
       overflow: 'hidden',
-      background: 'var(--theme-surface-alt, #ffffff)',
+      background: 'var(--sheet-tint)',
       borderRadius: 8,
       padding: '10px 14px',
-      border: '1px solid var(--theme-border, #e2e8f0)',
+      border: '1px solid var(--sheet-line)',
       borderTopWidth: 3,
-      borderTopColor: accent ?? 'var(--theme-primary)',
-      boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)',
+      borderTopColor: accent ?? 'var(--sheet-accent)',
+      boxShadow: 'none',
       height: '100%',
       display: 'flex',
       flexDirection: 'column',
@@ -5573,7 +5247,7 @@ const StatisticMini: React.FC<{ label: string; hint: string; content: React.Reac
           right: -6,
           bottom: -8,
           fontSize: 72,
-          color: accent ?? 'var(--theme-primary)',
+          color: accent ?? 'var(--sheet-accent)',
           opacity: 0.13,
           pointerEvents: 'none',
           userSelect: 'none',
@@ -5587,7 +5261,7 @@ const StatisticMini: React.FC<{ label: string; hint: string; content: React.Reac
       </div>
     )}
     <div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: accent ?? 'var(--theme-primary)', marginBottom: 2 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: accent ?? 'var(--sheet-accent)', marginBottom: 2 }}>
         <span style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center' }}>{icon}</span>
         <Text type="secondary" style={{ fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>{label}</Text>
       </div>
@@ -5618,7 +5292,7 @@ const SpecRow: React.FC<{ label: string; value: React.ReactNode; isLast?: boolea
       justifyContent: 'space-between',
       flexWrap: 'wrap',
       padding: '5px 0',
-      borderBottom: isLast ? 'none' : '1px solid var(--theme-border-secondary, rgba(148, 163, 184, 0.15))',
+      borderBottom: isLast ? 'none' : '1px solid var(--sheet-border)',
       fontSize: 12,
       gap: 8,
       width: '100%',
@@ -5627,8 +5301,8 @@ const SpecRow: React.FC<{ label: string; value: React.ReactNode; isLast?: boolea
       boxSizing: 'border-box',
     }}
   >
-    <span style={{ color: 'var(--theme-text-secondary, #64748b)', fontWeight: 500, minWidth: 0, flexShrink: 0 }}>{label}</span>
-    <span style={{ color: 'var(--theme-text, #0f172a)', fontWeight: 700, textAlign: 'right', wordBreak: 'break-word', overflowWrap: 'anywhere', minWidth: 0, flex: '1 1 120px' }}>{value}</span>
+    <span style={{ color: 'var(--sheet-muted)', fontWeight: 500, minWidth: 0, flexShrink: 0 }}>{label}</span>
+    <span style={{ color: 'var(--sheet-text)', fontWeight: 700, textAlign: 'right', wordBreak: 'break-word', overflowWrap: 'anywhere', minWidth: 0, flex: '1 1 120px' }}>{value}</span>
   </div>
 );
 
@@ -5707,10 +5381,10 @@ const ItemDetailsStrip: React.FC<{
       {/* ── Section 1: Item Core Specifications ── */}
       <div
         style={{
-          background: 'var(--theme-surface-alt, rgba(255, 255, 255, 0.04))',
+          background: 'var(--sheet-tint)',
           borderRadius: 8,
           padding: '8px 12px',
-          border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.15))',
+          border: '1px solid var(--sheet-line)',
           width: '100%',
           maxWidth: '100%',
           minWidth: 0,
@@ -5719,7 +5393,7 @@ const ItemDetailsStrip: React.FC<{
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4, minWidth: 0 }}>
-          <span style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: 'var(--theme-primary, #ea580c)', letterSpacing: 0.5 }}>
+          <span style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: 'var(--sheet-accent)', letterSpacing: 0.5 }}>
             Product Details
           </span>
           {item.itemCode && (
@@ -5760,18 +5434,18 @@ const ItemDetailsStrip: React.FC<{
       {(rawMaterial || productionInItemId) && (
         <div
           style={{
-            background: 'var(--theme-surface-alt, rgba(255, 255, 255, 0.04))',
+            background: 'var(--sheet-tint)',
             borderRadius: 8,
             padding: '8px 12px',
-            border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.15))',
+            border: '1px solid var(--sheet-line)',
           }}
         >
-          <div style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: '#10b981', letterSpacing: 0.5, marginBottom: 4 }}>
+          <div style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: 'var(--sheet-ok)', letterSpacing: 0.5, marginBottom: 4 }}>
             Allocated Raw Material (BOM)
           </div>
           <SpecRow
             label="Input Material"
-            value={<span style={{ color: 'var(--theme-primary, #2563eb)' }}>{inputMaterialLabel}</span>}
+            value={<span style={{ color: 'var(--sheet-accent)' }}>{inputMaterialLabel}</span>}
           />
           {rawMaterial?.productionInDepartmentName && (
             <SpecRow label="Source Section" value={rawMaterial.productionInDepartmentName} />
@@ -5783,7 +5457,7 @@ const ItemDetailsStrip: React.FC<{
             <SpecRow
               label="Available Stock"
               value={
-                <Tag color={toNum(rawMaterial.available) > 0 ? '#10b981' : '#f59e0b'} style={{ margin: 0, fontWeight: 700 }}>
+                <Tag color={toNum(rawMaterial.available) > 0 ? 'success' : 'warning'} style={{ margin: 0, fontWeight: 700 }}>
                   {`${formatNumber(rawMaterial.available, 2)} ${rawMaterial.uomCode ?? ''}`}
                 </Tag>
               }
@@ -5796,9 +5470,9 @@ const ItemDetailsStrip: React.FC<{
       {chainWarning && (
         <div style={{
           padding: '6px 10px',
-          background: 'rgba(245, 158, 11, 0.1)',
+          background: 'var(--sheet-warn-bg)',
           borderRadius: 6,
-          border: '1px solid rgba(245, 158, 11, 0.3)',
+          border: '1px solid var(--sheet-warn-line)',
         }}>
           <Text type="warning" style={{ fontSize: 11, fontWeight: 600 }}>{chainWarning}</Text>
         </div>
@@ -5815,9 +5489,9 @@ const InputBadge: React.FC<{ type: 'input' | 'auto' }> = ({ type }) => {
         display: 'inline-block', fontSize: 9, fontWeight: 600, letterSpacing: 0.3,
         padding: '0 4px', borderRadius: 3, marginLeft: 6,
         lineHeight: '16px', verticalAlign: 'middle',
-        background: isInput ? 'var(--theme-primary-bg, #e6f4ff)' : 'var(--theme-success-bg, #f0f5ff)',
-        color: isInput ? 'var(--theme-primary, #1677ff)' : 'var(--theme-success, #52c41a)',
-        border: `1px solid ${isInput ? 'var(--theme-primary-border, #91caff)' : 'var(--theme-success-border, #b7eb8f)'}`,
+        background: isInput ? 'var(--sheet-info-bg)' : 'var(--sheet-ok-bg)',
+        color: isInput ? 'var(--sheet-accent)' : 'var(--sheet-ok)',
+        border: `1px solid ${isInput ? 'var(--sheet-info-line)' : 'var(--sheet-ok-line)'}`,
       }}
     >
       {isInput ? 'USER INPUT' : 'AUTO'}
@@ -5845,7 +5519,7 @@ const UomConversionHint: React.FC<{
     ? `1 ${from.code} = ${formatNumber(factor, 4)} ${to.code}`
     : `1 ${to.code} = ${formatNumber(1 / factor, 4)} ${from.code}`;
   return (
-    <div style={{ marginTop: 8, padding: '4px 8px', background: 'var(--theme-surface-alt)', borderRadius: 4, border: '1px solid var(--theme-border)' }}>
+    <div style={{ marginTop: 8, padding: '4px 8px', background: 'var(--sheet-tint)', borderRadius: 4, border: '1px solid var(--sheet-line)' }}>
       <Text type="secondary" style={{ fontSize: 11 }}>
         Conversion: <Text strong style={{ fontSize: 11 }}>{display}</Text>
       </Text>
@@ -6741,7 +6415,7 @@ const RawMaterialAvailability: React.FC<{
     return (
       <div key={itemId} data-testid={`raw-material-item-${index + 1}`} style={{ marginBottom: order.length > 1 ? 8 : 0 }}>
         {info?.traceStatus === 'ready' ? (
-          <div data-testid={`material-flow-${index + 1}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, border: '1px solid var(--theme-border, #d9d9d9)', borderRadius: 6, padding: '8px 10px', background: 'var(--theme-surface, #fafafa)' }}>
+          <div data-testid={`material-flow-${index + 1}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, border: '1px solid var(--sheet-line)', borderRadius: 6, padding: '8px 10px', background: 'var(--sheet-paper)' }}>
             {/* PRODUCTION ITEM / CURRENT ITEM */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <Text type="secondary" style={{ fontSize: 11, minWidth: 90 }}>Production Item</Text>
@@ -6751,7 +6425,7 @@ const RawMaterialAvailability: React.FC<{
                 production stage (read-only, server-owned, always equals the item). */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <Text type="secondary" style={{ fontSize: 11, minWidth: 90 }}>Output Product</Text>
-              <Text strong style={{ fontSize: 12, color: 'var(--theme-success, #52c41a)' }} data-testid={`material-flow-output-${index + 1}`}>
+              <Text strong style={{ fontSize: 12, color: 'var(--sheet-ok)' }} data-testid={`material-flow-output-${index + 1}`}>
                 {info.itemCode || `Item ${index + 1}`}
               </Text>
               {info.itemName && info.itemName !== info.itemCode && (
@@ -6766,34 +6440,34 @@ const RawMaterialAvailability: React.FC<{
               {info.outLoading ? (
                 <GlobalLoading spinnerOnly size="small" />
               ) : info.outError || info.outAvailable == null ? (
-                <Text type="secondary" data-testid={`material-flow-outputinv-${index + 1}`} style={{ color: 'var(--theme-text-muted, #8c8c8c)' }}>—</Text>
+                <Text type="secondary" data-testid={`material-flow-outputinv-${index + 1}`} style={{ color: 'var(--sheet-muted)' }}>—</Text>
               ) : (() => {
                 const prodLine = selected.find((p) => p.itemId === itemId);
                 const actualQty = toNum(prodLine?.actualQuantity);
                 const projected = info.outAvailable + actualQty;
                 return (
                   <Space size={8} wrap align="center">
-                    <Text strong data-testid={`material-flow-outputinv-${index + 1}`} style={{ fontSize: 12, color: 'var(--theme-primary)' }}>
+                    <Text strong data-testid={`material-flow-outputinv-${index + 1}`} style={{ fontSize: 12, color: 'var(--sheet-accent)' }}>
                       {formatNumber(info.outAvailable, 3)} {info.outUomCode ?? ''}
                     </Text>
                     {actualQty > 0 && (
                       <span style={{
                         fontSize: 11,
-                        background: '#dcfce7',
-                        color: '#000000',
+                        background: 'var(--sheet-ok-bg)',
+                        color: 'var(--sheet-text)',
                         padding: '2px 10px',
                         borderRadius: 4,
-                        border: '1px solid #86efac',
+                        border: '1px solid var(--sheet-ok-line)',
                         fontWeight: 600,
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: 4,
                       }}>
-                        <span style={{ color: '#000000' }}>Current:</span> <strong style={{ color: '#000000' }}>{formatNumber(info.outAvailable, 3)}</strong>
-                        <span style={{ margin: '0 2px', color: '#000000' }}>+</span>
-                        <span style={{ color: '#000000' }}>Produced:</span> <strong style={{ color: '#000000' }}>+{formatNumber(actualQty, 3)}</strong>
-                        <span style={{ margin: '0 4px', color: '#000000' }}>→</span>
-                        <span style={{ color: '#000000' }}>Projected:</span> <strong style={{ color: '#000000', textDecoration: 'underline' }}>{formatNumber(projected, 3)} {info.outUomCode ?? ''}</strong>
+                        <span style={{ color: 'var(--sheet-text)' }}>Current:</span> <strong style={{ color: 'var(--sheet-text)' }}>{formatNumber(info.outAvailable, 3)}</strong>
+                        <span style={{ margin: '0 2px', color: 'var(--sheet-text)' }}>+</span>
+                        <span style={{ color: 'var(--sheet-text)' }}>Produced:</span> <strong style={{ color: 'var(--sheet-text)' }}>+{formatNumber(actualQty, 3)}</strong>
+                        <span style={{ margin: '0 4px', color: 'var(--sheet-text)' }}>→</span>
+                        <span style={{ color: 'var(--sheet-text)' }}>Projected:</span> <strong style={{ color: 'var(--sheet-text)', textDecoration: 'underline' }}>{formatNumber(projected, 3)} {info.outUomCode ?? ''}</strong>
                       </span>
                     )}
                   </Space>
@@ -6821,14 +6495,14 @@ const RawMaterialAvailability: React.FC<{
               return (
                 <div key={line.lineId} data-testid={`raw-material-component-${index + 1}-${line.lineId}`} style={{
                   display: 'flex', flexDirection: 'column', gap: 4,
-                  borderTop: '1px dashed var(--theme-border, #d9d9d9)', paddingTop: 6,
+                  borderTop: '1px dashed var(--sheet-line)', paddingTop: 6,
                 }}>
                   {/* Input Material: Item Name + Code */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <Text type="secondary" style={{ fontSize: 11, minWidth: 105 }}>
                       {line.inputRowLabel || (info.lines.length > 1 ? `Input Material ${lineIdx + 1}:` : 'Input Material')}
                     </Text>
-                    <Text strong style={{ fontSize: 12, color: 'var(--theme-primary)' }} data-testid={`material-flow-rawitem-${index + 1}`}>
+                    <Text strong style={{ fontSize: 12, color: 'var(--sheet-accent)' }} data-testid={`material-flow-rawitem-${index + 1}`}>
                       {line.itemName || line.itemCode}
                     </Text>
                     {line.itemCode && line.itemName && line.itemName !== line.itemCode && (
@@ -6886,16 +6560,16 @@ const RawMaterialAvailability: React.FC<{
                     {line.loadingAvailable ? (
                       <Text type="secondary"><GlobalLoading spinnerOnly size="small" /></Text>
                     ) : line.availableError || line.available == null ? (
-                      <Text type="secondary" data-testid={`material-flow-status-${index + 1}`} style={{ color: 'var(--theme-text-muted, #8c8c8c)' }}>Available — Unable to determine</Text>
+                      <Text type="secondary" data-testid={`material-flow-status-${index + 1}`} style={{ color: 'var(--sheet-muted)' }}>Available — Unable to determine</Text>
                     ) : line.shortage != null && line.shortage > 0 ? (
-                      <span style={{ color: 'var(--theme-danger, #ff4d4f)' }}>
+                      <span style={{ color: 'var(--sheet-bad)' }}>
                         <Text type="secondary">Available <Text strong data-testid={`material-flow-available-${index + 1}`}>{formatNumber(line.available, 3)} {line.uomCode}</Text></Text>
                         <Text type="danger" data-testid={`material-flow-status-${index + 1}`}>· Shortage <Text strong>{formatNumber(line.shortage, 3)} {line.uomCode}</Text> · Status <Text strong>SHORT</Text></Text>
                       </span>
                     ) : (
-                      <span style={{ color: 'var(--theme-success, #52c41a)' }}>
+                      <span style={{ color: 'var(--sheet-ok)' }}>
                         <Text type="secondary">Available <Text strong data-testid={`material-flow-available-${index + 1}`}>{formatNumber(line.available, 3)} {line.uomCode}</Text></Text>
-                        <Text style={{ color: 'var(--theme-success)' }} data-testid={`material-flow-status-${index + 1}`}>· Balance <Text strong>{formatNumber(line.balance ?? 0, 3)} {line.uomCode}</Text> · Status <Text strong>{(consumedByItem?.[String(line.rawItemId)] ?? 0) > 0 ? 'AVAILABLE (ALREADY POSTED)' : 'AVAILABLE'}</Text></Text>
+                        <Text style={{ color: 'var(--sheet-ok)' }} data-testid={`material-flow-status-${index + 1}`}>· Balance <Text strong>{formatNumber(line.balance ?? 0, 3)} {line.uomCode}</Text> · Status <Text strong>{(consumedByItem?.[String(line.rawItemId)] ?? 0) > 0 ? 'AVAILABLE (ALREADY POSTED)' : 'AVAILABLE'}</Text></Text>
                       </span>
                     )}
                   </div>
@@ -6907,10 +6581,10 @@ const RawMaterialAvailability: React.FC<{
               <div style={{
                 marginTop: 12,
                 padding: '10px 12px',
-                background: 'var(--theme-surface, #ffffff)',
+                background: 'var(--sheet-paper)',
                 borderRadius: 10,
-                border: '1px solid var(--theme-border, rgba(148, 163, 184, 0.2))',
-                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
+                border: '1px solid var(--sheet-line)',
+                boxShadow: 'none',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 12,
@@ -6920,9 +6594,9 @@ const RawMaterialAvailability: React.FC<{
                 boxSizing: 'border-box',
                 overflow: 'hidden',
               }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, paddingBottom: 6, borderBottom: '1px solid var(--theme-border-secondary, rgba(148, 163, 184, 0.15))', minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, paddingBottom: 6, borderBottom: '1px solid var(--sheet-border)', minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                    <span style={{ fontSize: 12, fontWeight: 800, color: 'var(--theme-text, #0f172a)', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                    <span style={{ fontSize: 12, fontWeight: 800, color: 'var(--sheet-text)', textTransform: 'uppercase', letterSpacing: 0.5 }}>
                       Stock Movement & Balance Impact
                     </span>
                   </div>
@@ -6945,9 +6619,9 @@ const RawMaterialAvailability: React.FC<{
 
                   return (
                     <div key={rawLine.lineId || rIdx} style={{
-                      background: 'var(--theme-surface-alt, rgba(239, 68, 68, 0.03))',
-                      border: '1px solid var(--theme-border-secondary, rgba(148, 163, 184, 0.2))',
-                      borderLeft: '4px solid #ef4444',
+                      background: 'var(--sheet-tint)',
+                      border: '1px solid var(--sheet-border)',
+                      borderLeft: '4px solid var(--sheet-bad-line)',
                       borderRadius: 8,
                       padding: '10px 10px',
                       width: '100%',
@@ -6961,46 +6635,46 @@ const RawMaterialAvailability: React.FC<{
                         <Tag color="error" style={{ margin: 0, fontWeight: 800, fontSize: 10, padding: '0 8px' }}>
                           RAW INPUT
                         </Tag>
-                        <span style={{ fontSize: 13, fontWeight: 800, color: 'var(--theme-text)', wordBreak: 'break-word' }}>
+                        <span style={{ fontSize: 13, fontWeight: 800, color: 'var(--sheet-text)', wordBreak: 'break-word' }}>
                           {rawLine.itemCode}
                         </span>
                       </div>
                       {/* Row 2: Full Item Name on its own dedicated line */}
                       {rawLine.itemName && (
-                        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--theme-text)', marginBottom: 3, wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
+                        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--sheet-text)', marginBottom: 3, wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
                           {rawLine.itemName}
                         </div>
                       )}
                       {/* Row 3: Source Store Location on its own dedicated line */}
-                      <div style={{ fontSize: 11, color: 'var(--theme-text-muted)', marginBottom: 8, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
-                        <ShopOutlined style={{ fontSize: 11, color: 'var(--theme-text-secondary)' }} />
+                      <div style={{ fontSize: 11, color: 'var(--sheet-muted)', marginBottom: 8, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
+                        <ShopOutlined style={{ fontSize: 11, color: 'var(--sheet-muted)' }} />
                         <span>Source:</span>
-                        <strong style={{ color: 'var(--theme-text)', wordBreak: 'break-word' }}>{sourceStoreLabel || rawLine.rawDepartmentName || 'Source Store'}</strong>
+                        <strong style={{ color: 'var(--sheet-text)', wordBreak: 'break-word' }}>{sourceStoreLabel || rawLine.rawDepartmentName || 'Source Store'}</strong>
                       </div>
 
                       {/* 3 Metric Pills: Available -> Consumed (-) -> Balance */}
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6, textAlign: 'center', width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
-                        <div style={{ background: 'var(--theme-surface)', border: '1px solid var(--theme-border-secondary)', borderRadius: 6, padding: '6px 4px', minWidth: 0, overflow: 'hidden' }}>
-                          <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: 'var(--theme-text-muted)', fontWeight: 600, display: 'block' }}>Opening</span>
-                          <span style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--theme-text)', wordBreak: 'break-word', display: 'block' }}>
+                        <div style={{ background: 'var(--sheet-paper)', border: '1px solid var(--sheet-border)', borderRadius: 6, padding: '6px 4px', minWidth: 0, overflow: 'hidden' }}>
+                          <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: 'var(--sheet-muted)', fontWeight: 600, display: 'block' }}>Opening</span>
+                          <span style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--sheet-text)', wordBreak: 'break-word', display: 'block' }}>
                             {formatNumber(rawBefore, 2)} {rawUom}
                           </span>
                         </div>
-                        <div style={{ background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.25)', borderRadius: 6, padding: '6px 4px', minWidth: 0, overflow: 'hidden' }}>
-                          <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: '#ef4444', fontWeight: 600, display: 'block' }}>Consumed (−)</span>
-                          <span style={{ fontSize: 11.5, fontWeight: 800, color: '#ef4444', wordBreak: 'break-word', display: 'block' }}>
+                        <div style={{ background: 'var(--sheet-bad-bg)', border: '1px solid var(--sheet-bad-line)', borderRadius: 6, padding: '6px 4px', minWidth: 0, overflow: 'hidden' }}>
+                          <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: 'var(--sheet-bad)', fontWeight: 600, display: 'block' }}>Consumed (−)</span>
+                          <span style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--sheet-bad)', wordBreak: 'break-word', display: 'block' }}>
                             −{formatNumber(rawConsumed, 2)} {rawUom}
                           </span>
                         </div>
                         <div style={{
-                          background: hasShortage ? 'rgba(239, 68, 68, 0.12)' : 'rgba(16, 185, 129, 0.08)',
-                          border: `1px solid ${hasShortage ? '#ef4444' : 'rgba(16, 185, 129, 0.3)'}`,
+                          background: hasShortage ? 'var(--sheet-bad-bg)' : 'var(--sheet-ok-bg)',
+                          border: `1px solid ${hasShortage ? 'var(--sheet-bad-line)' : 'var(--sheet-ok-line)'}`,
                           borderRadius: 6, padding: '6px 4px', minWidth: 0, overflow: 'hidden'
                         }}>
-                          <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: hasShortage ? '#ef4444' : '#10b981', fontWeight: 700, display: 'block' }}>
+                          <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: hasShortage ? 'var(--sheet-bad)' : 'var(--sheet-ok)', fontWeight: 700, display: 'block' }}>
                             {hasShortage ? 'SHORTAGE' : 'BALANCE'}
                           </span>
-                          <span style={{ fontSize: 11.5, fontWeight: 800, color: hasShortage ? '#ef4444' : '#10b981', wordBreak: 'break-word', display: 'block' }}>
+                          <span style={{ fontSize: 11.5, fontWeight: 800, color: hasShortage ? 'var(--sheet-bad)' : 'var(--sheet-ok)', wordBreak: 'break-word', display: 'block' }}>
                             {hasShortage ? '−' : '+'}{formatNumber(Math.abs(rawAfter), 2)} {rawUom}
                           </span>
                         </div>
@@ -7020,9 +6694,9 @@ const RawMaterialAvailability: React.FC<{
 
                   return (
                     <div style={{
-                      background: 'var(--theme-surface-alt, rgba(16, 185, 129, 0.03))',
-                      border: '1px solid var(--theme-border-secondary, rgba(148, 163, 184, 0.2))',
-                      borderLeft: '4px solid #10b981',
+                      background: 'var(--sheet-tint)',
+                      border: '1px solid var(--sheet-border)',
+                      borderLeft: '4px solid var(--sheet-ok-line)',
                       borderRadius: 8,
                       padding: '10px 10px',
                       width: '100%',
@@ -7036,40 +6710,40 @@ const RawMaterialAvailability: React.FC<{
                         <Tag color="success" style={{ margin: 0, fontWeight: 800, fontSize: 10, padding: '0 8px' }}>
                           FG OUTPUT
                         </Tag>
-                        <span style={{ fontSize: 13, fontWeight: 800, color: 'var(--theme-text)', wordBreak: 'break-word' }}>
+                        <span style={{ fontSize: 13, fontWeight: 800, color: 'var(--sheet-text)', wordBreak: 'break-word' }}>
                           {info.itemCode}
                         </span>
                       </div>
                       {/* Row 2: Full Item Name on its own dedicated line */}
                       {info.itemName && (
-                        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--theme-text)', marginBottom: 3, wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
+                        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--sheet-text)', marginBottom: 3, wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
                           {info.itemName}
                         </div>
                       )}
                       {/* Row 3: Receipt Store Location on its own dedicated line */}
-                      <div style={{ fontSize: 11, color: 'var(--theme-text-muted)', marginBottom: 8, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
-                        <ShopOutlined style={{ fontSize: 11, color: 'var(--theme-text-secondary)' }} />
+                      <div style={{ fontSize: 11, color: 'var(--sheet-muted)', marginBottom: 8, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
+                        <ShopOutlined style={{ fontSize: 11, color: 'var(--sheet-muted)' }} />
                         <span>Receipt:</span>
-                        <strong style={{ color: 'var(--theme-text)', wordBreak: 'break-word' }}>{receiptStoreLabel || 'Receipt Warehouse'}</strong>
+                        <strong style={{ color: 'var(--sheet-text)', wordBreak: 'break-word' }}>{receiptStoreLabel || 'Receipt Warehouse'}</strong>
                       </div>
 
                       {/* 3 Metric Pills: Opening -> Produced (+) -> Closing */}
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6, textAlign: 'center', width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
-                        <div style={{ background: 'var(--theme-surface)', border: '1px solid var(--theme-border-secondary)', borderRadius: 6, padding: '6px 4px', minWidth: 0, overflow: 'hidden' }}>
-                          <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: 'var(--theme-text-muted)', fontWeight: 600, display: 'block' }}>Opening</span>
-                          <span style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--theme-text)', wordBreak: 'break-word', display: 'block' }}>
+                        <div style={{ background: 'var(--sheet-paper)', border: '1px solid var(--sheet-border)', borderRadius: 6, padding: '6px 4px', minWidth: 0, overflow: 'hidden' }}>
+                          <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: 'var(--sheet-muted)', fontWeight: 600, display: 'block' }}>Opening</span>
+                          <span style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--sheet-text)', wordBreak: 'break-word', display: 'block' }}>
                             {formatNumber(outBefore, 2)} {outUom}
                           </span>
                         </div>
-                        <div style={{ background: 'rgba(16, 185, 129, 0.08)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: 6, padding: '6px 4px', minWidth: 0, overflow: 'hidden' }}>
-                          <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: '#10b981', fontWeight: 600, display: 'block' }}>Produced (+)</span>
-                          <span style={{ fontSize: 11.5, fontWeight: 800, color: '#10b981', wordBreak: 'break-word', display: 'block' }}>
+                        <div style={{ background: 'var(--sheet-ok-bg)', border: '1px solid var(--sheet-ok-line)', borderRadius: 6, padding: '6px 4px', minWidth: 0, overflow: 'hidden' }}>
+                          <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: 'var(--sheet-ok)', fontWeight: 600, display: 'block' }}>Produced (+)</span>
+                          <span style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--sheet-ok)', wordBreak: 'break-word', display: 'block' }}>
                             +{formatNumber(outProduced, 2)} {outUom}
                           </span>
                         </div>
-                        <div style={{ background: 'rgba(6, 182, 212, 0.08)', border: '1px solid rgba(6, 182, 212, 0.35)', borderRadius: 6, padding: '6px 4px', minWidth: 0, overflow: 'hidden' }}>
-                          <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: '#06b6d4', fontWeight: 700, display: 'block' }}>Closing</span>
-                          <span style={{ fontSize: 11.5, fontWeight: 800, color: '#06b6d4', wordBreak: 'break-word', display: 'block' }}>
+                        <div style={{ background: 'var(--sheet-info-bg)', border: '1px solid var(--sheet-info-line)', borderRadius: 6, padding: '6px 4px', minWidth: 0, overflow: 'hidden' }}>
+                          <span style={{ fontSize: 9.5, textTransform: 'uppercase', color: 'var(--sheet-info)', fontWeight: 700, display: 'block' }}>Closing</span>
+                          <span style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--sheet-info)', wordBreak: 'break-word', display: 'block' }}>
                             {formatNumber(outAfter, 2)} {outUom}
                           </span>
                         </div>
@@ -7081,7 +6755,7 @@ const RawMaterialAvailability: React.FC<{
             )}
           </div>
         ) : (
-          <div style={{ marginTop: 4, border: '1px solid var(--theme-border, #d9d9d9)', borderRadius: 6, padding: '8px 10px' }}>
+          <div style={{ marginTop: 4, border: '1px solid var(--sheet-line)', borderRadius: 6, padding: '8px 10px' }}>
             <Text strong style={{ fontSize: 12 }}>
               Item {index + 1}{info?.itemCode ? ` — ${info.itemCode}${info.itemName ? ` (${info.itemName})` : ''}` : ''}
             </Text>
@@ -7092,7 +6766,7 @@ const RawMaterialAvailability: React.FC<{
                 <>
                   <Text type="secondary" style={{ fontSize: 12 }}>Previous production stage is not configured for this item.</Text>
                   <div style={{ marginTop: 4 }}>
-                    <Text strong style={{ fontSize: 12, color: 'var(--theme-warning, #faad14)' }} data-testid={`material-flow-notconfigured-${index + 1}`}>Not configured</Text>
+                    <Text strong style={{ fontSize: 12, color: 'var(--sheet-warn)' }} data-testid={`material-flow-notconfigured-${index + 1}`}>Not configured</Text>
                     <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 2 }}>No raw-material Item is configured for this production route/operation.</Text>
                   </div>
                 </>
@@ -7105,7 +6779,7 @@ const RawMaterialAvailability: React.FC<{
                     </div>
                   ) : null}
                   <div style={{ marginTop: 4 }}>
-                    <Text strong style={{ fontSize: 12, color: 'var(--theme-warning, #faad14)' }} data-testid={`material-flow-notconfigured-${index + 1}`}>Not configured</Text>
+                    <Text strong style={{ fontSize: 12, color: 'var(--sheet-warn)' }} data-testid={`material-flow-notconfigured-${index + 1}`}>Not configured</Text>
                     <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 2 }}>No raw-material Item is configured for this production route/operation.</Text>
                   </div>
                 </>
@@ -7113,7 +6787,7 @@ const RawMaterialAvailability: React.FC<{
                 <>
                   <Text type="secondary" style={{ fontSize: 12 }}>Previous production stage is not configured for this item.</Text>
                   <div style={{ marginTop: 4 }}>
-                    <Text strong style={{ fontSize: 12, color: 'var(--theme-warning, #faad14)' }} data-testid={`material-flow-notconfigured-${index + 1}`}>Not configured</Text>
+                    <Text strong style={{ fontSize: 12, color: 'var(--sheet-warn)' }} data-testid={`material-flow-notconfigured-${index + 1}`}>Not configured</Text>
                     <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 2 }}>No raw-material Item is configured for this production route/operation.</Text>
                   </div>
                 </>
@@ -7123,7 +6797,7 @@ const RawMaterialAvailability: React.FC<{
                     {info?.error ? info.error : 'Raw material resolved but its inventory balance could not be determined.'}
                   </Text>
                   <div style={{ marginTop: 4 }}>
-                    <Text data-testid={`material-flow-inventory-error-${index + 1}`} style={{ fontSize: 12, color: 'var(--theme-text-muted, #8c8c8c)' }}>Unable to determine</Text>
+                    <Text data-testid={`material-flow-inventory-error-${index + 1}`} style={{ fontSize: 12, color: 'var(--sheet-muted)' }}>Unable to determine</Text>
                     <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 2 }}>No raw-material Item is configured, or its production flow could not be resolved.</Text>
                   </div>
                 </>
@@ -7139,9 +6813,9 @@ const RawMaterialAvailability: React.FC<{
     <Card
       size="small"
       data-testid="raw-material-card"
-      style={{ marginTop: 16, borderLeft: '3px solid var(--theme-primary)' }}
-      title={<span style={{ fontSize: 13 }}><DatabaseOutlined style={{ marginRight: 6, color: 'var(--theme-primary)' }} />RAW MATERIAL REQUIREMENT</span>}
-      extra={<Tag color={isDone ? '#16a34a' : '#1d4ed8'} style={{ fontWeight: 700, borderRadius: 12, padding: '2px 10px' }}>{isDone ? <><CheckOutlined style={{ marginRight: 4 }} />STEP 4 OK</> : 'STEP 4'}</Tag>}
+      style={{ marginTop: 16, borderLeft: '3px solid var(--sheet-accent)' }}
+      title={<span style={{ fontSize: 13 }}><DatabaseOutlined style={{ marginRight: 6, color: 'var(--sheet-accent)' }} />RAW MATERIAL REQUIREMENT</span>}
+      extra={<Tag color={isDone ? 'success' : 'processing'} style={{ fontWeight: 700, borderRadius: 12, padding: '2px 10px' }}>{isDone ? <><CheckOutlined style={{ marginRight: 4 }} />STEP 4 OK</> : 'STEP 4'}</Tag>}
     >
       {order.length === 0 ? (
         <Text type="secondary" style={{ fontSize: 12 }}>
@@ -7310,25 +6984,26 @@ const ProductionItemLine: React.FC<{
       data-testid={`production-item-row-${rowNumber}`}
       className="production-item-line-card"
       style={{
-        padding: '8px 10px',
-        marginBottom: 8,
-        borderRadius: 8,
-        background: 'var(--theme-surface-alt)',
-        border: '1px solid var(--theme-border)',
+        padding: 12,
+        marginBottom: 12,
+        borderRadius: 12,
+        background: 'var(--sheet-tint)',
+        border: '1px solid var(--sheet-line)',
       }}
     >
-      <Row gutter={[6, 6]} align="middle">
+      <Row gutter={[8, 8]} align="middle">
         {/* Col 1: Expand (+) Button and Row Number */}
         <Col xs={3} sm={2} md={2} style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
           <Button
             type="text"
             size="small"
             data-testid={`expand-item-${rowNumber}`}
-            icon={expanded ? <MinusSquareOutlined style={{ color: '#0284c7', fontSize: 13 }} /> : <PlusSquareOutlined style={{ color: '#0284c7', fontSize: 13 }} />}
+            icon={<span aria-hidden="true">↖↘</span>}
             onClick={() => setExpanded((prev) => !prev)}
             aria-label={`Toggle details for production item ${rowNumber}`}
+            aria-expanded={expanded}
             title={expanded ? 'Hide line details' : 'View line details (Scrap, Target, KG weight, Remarks)'}
-            style={{ width: 22, height: 22, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+            style={{ width: 30, height: 24, padding: 0, borderRadius: 999, border: `1px solid ${expanded ? 'var(--sheet-accent)' : 'var(--sheet-line)'}`, background: expanded ? 'var(--sheet-accent-bg)' : 'var(--sheet-paper)', color: 'var(--sheet-accent-text)', fontSize: 11, fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
           />
           <Text type="secondary" style={{ fontSize: 11, fontWeight: 700 }}>{rowNumber}</Text>
         </Col>
@@ -7337,7 +7012,7 @@ const ProductionItemLine: React.FC<{
         <Col xs={21} sm={10} md={9}>
           <Form.Item name={[fieldName, 'itemId']} noStyle rules={isFullDowntime ? [] : [{ required: true, message: 'Required' }]}>
             <Select
-              style={{ width: '100%', height: 38 }}
+              style={{ width: '100%', height: 42 }}
               showSearch
               optionFilterProp="label"
               placeholder="Select item"
@@ -7366,22 +7041,7 @@ const ProductionItemLine: React.FC<{
           <Tooltip title={wireSizeDisplay || 'Wire Size'}>
             <div
               data-testid={`wire-size-row-${rowNumber}`}
-              style={{
-                height: 38,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: '0 6px',
-                background: 'rgba(255, 255, 255, 0.04)',
-                border: '1px solid var(--theme-border, #334155)',
-                borderRadius: 6,
-                fontSize: 11.5,
-                fontWeight: 600,
-                color: wireSizeDisplay ? 'var(--theme-text, #f1f5f9)' : 'var(--theme-text-muted, #94a3b8)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
+              className={`entry-readout ${wireSizeDisplay ? '' : 'is-muted'}`}
             >
               {wireSizeDisplay || '—'}
             </div>
@@ -7394,7 +7054,7 @@ const ProductionItemLine: React.FC<{
             <InputNumber
               min={0}
               placeholder={isFullDowntime ? "0" : "Qty"}
-              style={{ width: '100%', height: 38 }}
+              style={{ width: '100%', height: 42 }}
               className={(lineActualQty !== undefined && lineActualQty !== null && lineActualQty !== '') || isFullDowntime ? 'erp-field-filled' : 'erp-field-unfilled'}
               aria-label="Item quantity"
             />
@@ -7408,10 +7068,11 @@ const ProductionItemLine: React.FC<{
               data-testid={`line-uom-${rowNumber}`}
               placeholder={lineUomPlaceholder}
               aria-label={`Production item UOM ${rowNumber}`}
+              popupMatchSelectWidth={false}
               disabled={machineLinked}
               dropdownStyle={{ zIndex: 99999 }}
               popupClassName="production-select-popup"
-              style={{ width: '100%', height: 38 }}
+              style={{ width: '100%', height: 42 }}
               options={validLineUoms.map((u) => ({ value: u.id, label: u.code }))}
             />
           </Form.Item>
@@ -7426,14 +7087,14 @@ const ProductionItemLine: React.FC<{
             onClick={remove}
             aria-label={`Remove production item ${rowNumber}`}
             style={{
-              height: 38,
+              height: 42,
               width: '100%',
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
               borderRadius: 6,
-              border: '1px solid rgba(239, 68, 68, 0.25)',
-              background: 'rgba(239, 68, 68, 0.05)',
+              border: '1px solid var(--sheet-bad-line)',
+              background: 'var(--sheet-bad-bg)',
             }}
           />
         </Col>
@@ -7447,58 +7108,58 @@ const ProductionItemLine: React.FC<{
           marginTop: 8,
           marginBottom: 6,
           padding: '10px 14px',
-          background: 'var(--theme-surface-alt, #0f172a)',
-          border: '1px solid var(--theme-border, #334155)',
+          background: 'var(--sheet-tint)',
+          border: '1px solid var(--sheet-line)',
           borderRadius: 6,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, borderBottom: '1px solid var(--theme-border, rgba(255, 255, 255, 0.08))', paddingBottom: 4 }}>
-          <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--theme-text, #e2e8f0)', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, borderBottom: '1px solid var(--sheet-line)', paddingBottom: 4 }}>
+          <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--sheet-text)', textTransform: 'uppercase', letterSpacing: 0.5 }}>
             Item #{rowNumber} Operational & Line Details
           </span>
           {kgConversion && (
-            <span style={{ fontSize: 11, color: '#38bdf8', fontWeight: 600 }}>
+            <span style={{ fontSize: 11, color: 'var(--sheet-info)', fontWeight: 600 }}>
               Weight: {formatNumber(kgConversion.kg, 3)} KG {kgConversion.rejKg > 0 ? `· Scrap: ${formatNumber(kgConversion.rejKg, 3)} KG` : ''}
             </span>
           )}
         </div>
         <Row gutter={[12, 8]}>
           <Col xs={24} sm={8} md={6}>
-            <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', display: 'block', marginBottom: 4 }}>
+            <span className="entry-label" style={{ marginBottom: 6 }}>
               Line Target Quantity
             </span>
             <Form.Item name={[fieldName, 'targetQuantity']} noStyle>
-              <InputNumber min={0} placeholder="Target Qty" style={{ width: '100%', height: 34 }} />
+              <InputNumber min={0} placeholder="Target Qty" style={{ width: '100%', height: 42 }} />
             </Form.Item>
           </Col>
           <Col xs={24} sm={8} md={6}>
-            <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', display: 'block', marginBottom: 4 }}>
+            <span className="entry-label" style={{ marginBottom: 6 }}>
               Scrap / Rejection Quantity
             </span>
             <Form.Item name={[fieldName, 'scrapQuantity']} noStyle>
               <InputNumber
                 min={0}
                 placeholder="Scrap Qty"
-                style={{ width: '100%', height: 34 }}
+                style={{ width: '100%', height: 42 }}
                 disabled={scrapFromRejection}
                 title={scrapFromRejection ? 'Set from Product Rejection' : undefined}
               />
             </Form.Item>
           </Col>
           <Col xs={24} sm={8} md={6}>
-            <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', display: 'block', marginBottom: 4 }}>
+            <span className="entry-label" style={{ marginBottom: 6 }}>
               Line Running Hours
             </span>
             <Form.Item name={[fieldName, 'runningHours']} noStyle>
-              <InputNumber min={0} placeholder="Running Hours" style={{ width: '100%', height: 34 }} />
+              <InputNumber min={0} placeholder="Running Hours" style={{ width: '100%', height: 42 }} />
             </Form.Item>
           </Col>
           <Col xs={24} sm={24} md={6}>
-            <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', display: 'block', marginBottom: 4 }}>
+            <span className="entry-label" style={{ marginBottom: 6 }}>
               Line Remarks / Routing
             </span>
             <Form.Item name={[fieldName, 'remarks']} noStyle>
-              <Input placeholder="Line remarks or routing" style={{ width: '100%', height: 34 }} />
+              <Input placeholder="Line remarks or routing" style={{ width: '100%', height: 42 }} />
             </Form.Item>
           </Col>
         </Row>

@@ -1,0 +1,274 @@
+/* Daily Production Entry as an engineering sheet.
+   Everything is scoped to .entry-sheet and every color comes from entrySheetVars (theme tokens).
+   The class is repeated where the global .erp-field-* and dark theme rules must be outranked. */
+
+/* ── Window frame: 11px matte bezel, 18px outside and 12px inside ── */
+.entry-modal-window.entry-sheet {
+  box-sizing: border-box;
+  padding: 11px;
+  border: 1px solid var(--sheet-line);
+  border-radius: 18px;
+  background: linear-gradient(var(--sheet-bezel), var(--sheet-bezel)), var(--sheet-paper);
+  box-shadow: var(--sheet-shadow);
+}
+.entry-modal-window.entry-sheet.mode-maximized { border-radius: 0; }
+.entry-sheet > .entry-modal-inner {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--sheet-paper);
+  box-shadow: var(--sheet-shadow-soft);
+}
+.entry-sheet .entry-window-header { padding: 14px 20px; background: var(--sheet-paper); border-bottom: 1px solid var(--sheet-border); }
+.entry-sheet .entry-window-eyebrow { font-size: 11px; font-weight: 600; letter-spacing: .09em; line-height: 1.5; text-transform: uppercase; color: var(--sheet-muted); }
+.entry-sheet .entry-window-title { font-size: 20px; font-weight: 700; line-height: 1.3; color: var(--sheet-text); }
+.entry-sheet .entry-window-ctrl-btn {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--sheet-line);
+  border-radius: 8px;
+  background: var(--sheet-paper);
+  color: var(--sheet-text);
+  font-size: 18px;
+  font-weight: 400;
+  line-height: 1;
+  box-shadow: none;
+}
+.entry-sheet .entry-window-ctrl-btn:hover { background: var(--sheet-accent-bg); border-color: var(--sheet-accent); color: var(--sheet-accent-text); transform: none; box-shadow: none; }
+.entry-sheet .entry-window-ctrl-btn.btn-close:hover { background: var(--sheet-bad-bg); border-color: var(--sheet-bad-line); color: var(--sheet-bad); }
+.entry-sheet .entry-window-view-toggle {
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--sheet-line);
+  border-radius: 8px;
+  background: var(--sheet-paper);
+  color: var(--sheet-text);
+}
+.entry-sheet .entry-window-view-toggle:hover { background: var(--sheet-accent-bg); border-color: var(--sheet-accent); color: var(--sheet-accent-text); }
+.entry-sheet :is(.entry-window-ctrl-btn, .entry-window-view-toggle):focus-visible { outline: 2px solid var(--sheet-accent); outline-offset: 2px; }
+
+/* ── Panes ── */
+.entry-sheet { font-variant-numeric: tabular-nums; }
+.entry-sheet .entry-book-container { background: var(--sheet-tint); }
+.entry-sheet .entry-book-form-pane { padding: 20px 24px 32px; container-type: inline-size; }
+.entry-sheet .entry-book-view-pane { padding: 20px 20px 32px; background: var(--sheet-paper); border-left-color: var(--sheet-border); }
+
+/* ── Section cards ── */
+.entry-sheet .entry-book-form-pane > .ant-card { margin-top: 0 !important; margin-bottom: 20px; }
+.entry-sheet .entry-book-view-pane > .ant-card { margin-top: 0 !important; margin-bottom: 20px !important; }
+.entry-sheet :is(.entry-book-form-pane, .entry-book-view-pane) > .ant-card {
+  border: 1px solid var(--sheet-border) !important;
+  border-radius: 12px !important;
+  background: var(--sheet-paper) !important;
+  box-shadow: var(--sheet-shadow-soft) !important;
+}
+.entry-sheet .ant-card-head { min-height: 48px; padding: 0 20px; border-bottom-color: var(--sheet-border); background: transparent; }
+.entry-sheet .ant-card-head-title,
+.entry-sheet .ant-card-head-title span {
+  color: var(--sheet-text);
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+.entry-sheet .ant-card-head-title .anticon { color: var(--sheet-muted) !important; font-size: 14px !important; }
+.entry-sheet .ant-card > .ant-card-body { padding: 20px; }
+
+/* ── Labels ── */
+.entry-sheet .ant-form-item-label { overflow: visible; white-space: normal; padding-bottom: 6px; }
+.entry-sheet .ant-form-item-label > label { height: auto; }
+.entry-sheet .ant-form-item-label > label,
+.entry-sheet .entry-label {
+  color: var(--sheet-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .09em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+.entry-sheet .entry-label { display: block; }
+.entry-sheet .entry-label.is-active { color: var(--sheet-ok); }
+
+/* ── Field boxes: 42px high with 8px corners ── */
+.entry-sheet .ant-select-single:not(.ant-select-customize-input),
+.entry-sheet .ant-input-number-group-wrapper,
+.entry-sheet .ant-input-number,
+.entry-sheet .ant-picker,
+.entry-sheet input.ant-input:not(.ant-input-sm):not([type='hidden']):not(.ant-input-affix-wrapper > *),
+.entry-sheet .ant-input-affix-wrapper:not(.ant-input-textarea-affix-wrapper) { min-height: 42px; }
+.entry-sheet .ant-select-single:not(.ant-select-customize-input) > .ant-select-selector { min-height: 42px; }
+.entry-sheet :is(.ant-select-selector, .ant-input-number, .ant-picker, .ant-input, .ant-input-affix-wrapper) { border-radius: 8px; }
+.entry-sheet .ant-input-number-group > .ant-input-number:first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
+.entry-sheet .ant-input-number-group-addon { background: var(--sheet-tint); border-color: var(--sheet-line); color: var(--sheet-muted); font-size: 12px; font-weight: 600; }
+.entry-sheet .ant-input-number .ant-input-number-input { height: 40px !important; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+.entry-sheet textarea.ant-input { min-height: 64px; }
+
+/* Read-only figure in the same box. */
+.entry-sheet .entry-readout {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 4px 8px;
+  border: 1px solid var(--sheet-border);
+  border-radius: 8px;
+  background: var(--sheet-tint);
+  color: var(--sheet-text);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+.entry-sheet .entry-readout.is-key { border-color: var(--sheet-info-line); background: var(--sheet-info-bg); color: var(--sheet-info); font-size: 14px; }
+.entry-sheet .entry-readout.is-muted { color: var(--sheet-muted); }
+
+/* ── Required fields: reddish while empty, green once filled ──
+   Fields marked by the form carry .erp-field-*. Other required items are read from their own markup. */
+.entry-sheet :is(.erp-field-unfilled, .ant-form-item:has(.ant-form-item-required)) {
+  --state-bg: var(--sheet-bad-bg);
+  --state-line: var(--sheet-bad-line);
+}
+.entry-sheet .erp-field-filled,
+.entry-sheet .ant-form-item:has(.ant-form-item-required):not(:has(.ant-select-selection-placeholder, :is(input, textarea):placeholder-shown, .erp-field-unfilled)) {
+  --state-bg: var(--sheet-ok-bg);
+  --state-line: var(--sheet-ok-line);
+}
+/* Optional figures stay neutral until something is entered. */
+.entry-sheet .entry-optional.erp-field-unfilled { --state-bg: var(--sheet-paper); --state-line: var(--sheet-line); }
+
+.entry-sheet.entry-sheet.entry-sheet :is(.erp-field-filled, .erp-field-unfilled, .ant-form-item:has(.ant-form-item-required)) :is(.ant-select-selector, .ant-input-number, .ant-picker, .ant-input-affix-wrapper, textarea.ant-input),
+.entry-sheet.entry-sheet.entry-sheet :is(.erp-field-filled, .erp-field-unfilled):is(.ant-input-number, .ant-input, .ant-input-affix-wrapper) {
+  background: var(--state-bg) !important;
+  border-color: var(--state-line) !important;
+  box-shadow: none !important;
+  transition: background-color 180ms, border-color 180ms, box-shadow 180ms;
+}
+/* The box carries the state, so the text element inside it stays bare. */
+.entry-sheet.entry-sheet.entry-sheet :is(.erp-field-filled, .erp-field-unfilled) :is(input, .ant-input-number-input),
+.entry-sheet.entry-sheet.entry-sheet .ant-input-affix-wrapper > :is(input, textarea).ant-input {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+.entry-sheet.entry-sheet.entry-sheet :is(.erp-field-filled, .erp-field-unfilled) :is(input, textarea, .ant-input-number-input, .ant-select-selection-item, .ant-select-selection-item *, .ant-select-selection-search-input) {
+  color: var(--sheet-text) !important;
+  -webkit-text-fill-color: var(--sheet-text) !important;
+  font-weight: 600 !important;
+}
+.entry-sheet.entry-sheet.entry-sheet :is(.erp-field-filled, .erp-field-unfilled) .ant-select-selection-placeholder { color: var(--sheet-muted) !important; opacity: 1 !important; }
+.entry-sheet.entry-sheet.entry-sheet :is(.erp-field-filled, .erp-field-unfilled) :is(input, textarea)::placeholder { color: var(--sheet-muted) !important; -webkit-text-fill-color: var(--sheet-muted) !important; opacity: 1 !important; }
+.entry-sheet.entry-sheet.entry-sheet :is(.erp-field-filled, .erp-field-unfilled) .ant-select-arrow { color: var(--sheet-muted) !important; }
+
+/* Warm amber focus. It follows the state rules so it wins over the tint. */
+.entry-sheet.entry-sheet.entry-sheet .ant-select-focused.ant-select > .ant-select-selector,
+.entry-sheet.entry-sheet.entry-sheet .ant-input-number.ant-input-number-focused,
+.entry-sheet.entry-sheet.entry-sheet .ant-picker.ant-picker-focused,
+.entry-sheet.entry-sheet.entry-sheet .ant-input-affix-wrapper.ant-input-affix-wrapper:focus-within,
+.entry-sheet.entry-sheet.entry-sheet .ant-input.ant-input:focus:not(.ant-input-affix-wrapper > *),
+.entry-sheet.entry-sheet.entry-sheet :is(.erp-field-filled, .erp-field-unfilled, .ant-form-item:has(.ant-form-item-required)) :is(.ant-input-number-focused, .ant-picker-focused, .ant-input-affix-wrapper:focus-within),
+.entry-sheet.entry-sheet.entry-sheet :is(.erp-field-filled, .erp-field-unfilled).ant-select-focused.ant-select > .ant-select-selector,
+.entry-sheet.entry-sheet.entry-sheet .ant-form-item:has(.ant-form-item-required) .ant-select-focused.ant-select > .ant-select-selector {
+  border-color: var(--sheet-focus) !important;
+  box-shadow: 0 0 0 3px var(--sheet-warm) !important;
+}
+
+/* ── Switches between units and modes, as Store Issues pills ── */
+.entry-sheet .ant-segmented { padding: 4px; border: 1px solid var(--sheet-line); border-radius: 22px; background: var(--sheet-tint); }
+.entry-sheet .ant-segmented .ant-segmented-group { flex-wrap: wrap; gap: 4px; }
+.entry-sheet .ant-segmented .ant-segmented-item { border: 1px solid var(--sheet-line); border-radius: 999px; background: var(--sheet-paper); color: var(--sheet-text); }
+.entry-sheet .ant-segmented .ant-segmented-item:not(.ant-segmented-item-selected):not(.ant-segmented-item-disabled):hover { background: var(--sheet-accent-bg); border-color: var(--sheet-accent-hover); color: var(--sheet-accent-text); }
+.entry-sheet .ant-segmented .ant-segmented-item-selected { border-color: var(--sheet-accent); background: var(--sheet-accent); color: var(--sheet-solid); font-weight: 700; box-shadow: var(--sheet-shadow-soft); }
+.entry-sheet .ant-segmented .ant-segmented-thumb { border-radius: 999px; background: var(--sheet-accent); }
+.entry-sheet .ant-segmented .ant-segmented-item:focus-within { outline: 2px solid var(--sheet-accent); outline-offset: 2px; }
+
+/* ── Tinted panels and total tiles ── */
+.entry-sheet .entry-panel { padding: 16px; border: 1px solid var(--sheet-border); border-radius: 12px; background: var(--sheet-tint); }
+.entry-sheet .entry-tile {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  min-height: 60px;
+  padding: 10px 14px;
+  border: 1px solid var(--sheet-border);
+  border-radius: 8px;
+  background: var(--sheet-paper);
+}
+.entry-sheet .entry-tile.is-ok { border-color: var(--sheet-ok-line); background: var(--sheet-ok-bg); }
+.entry-sheet .entry-tile.is-bad { border-color: var(--sheet-bad-line); background: var(--sheet-bad-bg); }
+.entry-sheet .entry-tile strong { font-size: 16px; font-weight: 700; line-height: 1.35; color: var(--sheet-text); overflow-wrap: anywhere; }
+.entry-sheet .entry-tile.is-ok strong { color: var(--sheet-ok); }
+.entry-sheet .entry-tile.is-bad strong { color: var(--sheet-bad); }
+.entry-sheet .entry-tile small { font-size: 11px; font-weight: 400; color: var(--sheet-muted); overflow-wrap: anywhere; }
+.entry-sheet .rej-hint { border-color: var(--sheet-border); border-radius: 8px; background: var(--sheet-tint); font-size: 12px; font-weight: 400; color: var(--sheet-muted); }
+
+.entry-sheet.entry-sheet.entry-sheet .downtime-pill { padding: 3px 10px; border: 1px solid var(--sheet-line) !important; border-radius: 999px; background: var(--sheet-paper) !important; color: var(--sheet-text) !important; }
+.entry-sheet.entry-sheet.entry-sheet .downtime-pill.running { border-color: var(--sheet-ok-line) !important; background: var(--sheet-ok-bg) !important; color: var(--sheet-ok) !important; }
+.entry-sheet.entry-sheet.entry-sheet .downtime-pill.downtime { border-color: var(--sheet-warn-line) !important; background: var(--sheet-warn-bg) !important; color: var(--sheet-warn) !important; }
+
+/* ── Sidebar ── */
+.entry-sheet .entry-book-view-pane [data-testid='kpi-row'] { flex-wrap: nowrap !important; gap: 12px !important; }
+.entry-sheet .entry-context-grid { gap: 1px; border: 1px solid var(--sheet-border); border-radius: 8px; background: var(--sheet-border); overflow: hidden; }
+.entry-sheet .entry-context-card { min-height: 58px; padding: 10px 14px; border: 0; border-radius: 0; background: var(--sheet-paper); }
+.entry-sheet .entry-context-card:hover { background: var(--sheet-paper); }
+.entry-sheet .entry-context-card.highlight { border: 0; background: var(--sheet-tint); }
+.entry-sheet .entry-context-card:last-child:nth-child(even) { grid-column: 1 / -1; }
+.entry-sheet .entry-context-card-label { color: var(--sheet-muted); font-size: 11px; font-weight: 600; letter-spacing: .09em; }
+.entry-sheet .entry-context-card-value { color: var(--sheet-text); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.entry-sheet .entry-context-card.highlight .entry-context-card-value { font-size: 16px; font-weight: 700; }
+
+.entry-sheet .entry-gauge { display: flex; align-items: center; gap: 24px; padding: 20px; border: 1px solid var(--sheet-border); border-radius: 12px; background: var(--sheet-tint); }
+.entry-sheet .entry-gauge dl { flex: 1; min-width: 0; margin: 0; }
+.entry-sheet .entry-gauge dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 0; }
+.entry-sheet .entry-gauge dl > div + div { border-top: 1px solid var(--sheet-border); }
+.entry-sheet .entry-gauge dd { margin: 0; font-size: 18px; font-weight: 700; color: var(--sheet-text); }
+.entry-sheet .entry-tile.has-ring { flex-direction: row; align-items: center; justify-content: flex-start; gap: 12px; }
+.entry-sheet .entry-tile.has-ring > div:last-child { min-width: 0; }
+
+.entry-sheet .entry-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; margin: 0; padding: 0; list-style: none; }
+.entry-sheet .entry-steps > li { display: flex; align-items: center; gap: 10px; min-height: 36px; border-top: 1px solid var(--sheet-border); color: var(--sheet-text); font-size: 13px; }
+.entry-sheet .entry-steps > li > span:first-child {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--sheet-line);
+  border-radius: 50%;
+  color: var(--sheet-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.entry-sheet .entry-steps > li.is-done > span:first-child { border-color: var(--sheet-ok-line); background: var(--sheet-ok-bg); color: var(--sheet-ok); }
+
+/* ── Footer ── */
+.entry-sheet .entry-form-sticky-footer { padding: 12px 24px; border-top: 1px solid var(--sheet-border); background: var(--sheet-paper); box-shadow: none; backdrop-filter: none; }
+
+/* ── The same form inside the edit dialog ── */
+.entry-sheet-dialog .ant-modal-content {
+  padding: 11px !important;
+  border: 1px solid var(--sheet-line);
+  border-radius: 18px !important;
+  background: linear-gradient(var(--sheet-bezel), var(--sheet-bezel)), var(--sheet-paper) !important;
+  box-shadow: var(--sheet-shadow) !important;
+}
+.entry-sheet-dialog .ant-modal-body { border-radius: 12px; background: var(--sheet-paper); }
+.entry-sheet-dialog .ant-modal-close { top: 18px; inset-inline-end: 18px; }
+
+@container (max-width: 700px) {
+  .entry-sheet :is(.entry-shift-hours-grid, .entry-totals-kpi-grid) { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+}
+@media (max-width: 900px) {
+  .entry-modal-window.entry-sheet { padding: 0; border-radius: 0 !important; }
+  .entry-sheet > .entry-modal-inner { border-radius: 0; }
+  .entry-sheet .entry-book-form-pane { container-type: normal; }
+  .entry-sheet .ant-card > .ant-card-body { padding: 14px !important; }
+  .entry-sheet-dialog .ant-modal-content { padding: 0 !important; border-radius: 0 !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .entry-sheet * { transition: none !important; }
+}

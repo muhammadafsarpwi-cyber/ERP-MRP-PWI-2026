@@ -67,6 +67,7 @@ export const DowntimeReasonSelect: React.FC<Props> = ({ style, lookups = [], ...
             }}
           >
             <Input
+              style={{ height: token.controlHeight }}
               aria-label="New downtime reason"
               placeholder="New downtime reason"
               maxLength={255}

@@ -97,7 +97,7 @@ export const ScrapEntryWarnings: React.FC<{
           </Form.Item>
           <Form.Item name="rejectionVerificationReason" label="Defect or Rejection Reason"
             rules={[{ required: true, whitespace: true, message: 'Enter a defect or rejection reason.' }]} style={{ marginBottom: 0 }}>
-            <Input.TextArea rows={2} />
+            <Input.TextArea rows={2} placeholder="Describe the defect" />
           </Form.Item>
         </>
       )}

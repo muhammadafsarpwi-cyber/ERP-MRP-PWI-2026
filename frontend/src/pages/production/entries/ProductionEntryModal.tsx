@@ -2,12 +2,8 @@ import React, { useState } from 'react';
 import { Space, Button, Tooltip, Popconfirm, Tag, Modal, message, theme, Grid } from 'antd';
 import {
   MinusOutlined,
-  FullscreenOutlined,
-  FullscreenExitOutlined,
-  CloseOutlined,
   EyeOutlined,
   EyeInvisibleOutlined,
-  ThunderboltFilled,
   ExclamationCircleFilled,
   DeleteOutlined,
   ReloadOutlined,
@@ -15,6 +11,7 @@ import {
 } from '@ant-design/icons';
 import { useEntryDockStore } from './entryDockStore';
 import EntryForm from './EntryForm';
+import { entrySheetVars } from './entrySheet';
 import './productionEntryModal.css';
 
 export const ProductionEntryModal: React.FC = () => {
@@ -79,10 +76,11 @@ export const ProductionEntryModal: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
       >
         <div
-          className={`entry-modal-window ${isMaximized ? 'mode-maximized' : 'mode-normal'}`}
+          className={`entry-modal-window entry-sheet ${isMaximized ? 'mode-maximized' : 'mode-normal'}`}
           data-testid="production-entry-modal"
-          style={{ zIndex: 60001 }}
+          style={{ ...entrySheetVars(token), zIndex: 60001 }}
         >
+          <div className="entry-modal-inner">
           {/* ── Window Header Bar ── */}
           <div
             className="entry-window-header"
@@ -97,25 +95,13 @@ export const ProductionEntryModal: React.FC = () => {
             }
           >
             <div className="entry-window-title-group" style={{ minWidth: 0, flex: 1 }}>
-              <div
-                className="entry-window-icon-badge"
-                style={{
-                  width: isMobile ? 28 : 38,
-                  height: isMobile ? 28 : 38,
-                  backgroundColor: '#ea580c',
-                  color: '#ffffff',
-                  boxShadow: '0 2px 10px rgba(234, 88, 12, 0.4)',
-                  flexShrink: 0,
-                }}
-              >
-                <ThunderboltFilled />
-              </div>
               <div style={{ minWidth: 0, flex: 1 }}>
+                {!isMobile && <div className="entry-window-eyebrow">Daily Production Entry</div>}
                 <div style={{ display: 'flex', alignItems: 'center', gap: isMobile ? 5 : 8, flexWrap: isMobile ? 'nowrap' : 'wrap' }}>
                   <h3
                     className="entry-window-title"
                     style={{
-                      fontSize: isMobile ? 13 : 16,
+                      fontSize: isMobile ? 14 : undefined,
                       whiteSpace: 'nowrap',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -125,7 +111,7 @@ export const ProductionEntryModal: React.FC = () => {
                     {machineLabel}
                   </h3>
                   {!isMobile && (
-                    <Tag color="#10b981" style={{ fontWeight: 700, margin: 0 }}>
+                    <Tag color="success" style={{ fontWeight: 600, margin: 0 }}>
                       {shiftLabel}
                     </Tag>
                   )}
@@ -146,14 +132,10 @@ export const ProductionEntryModal: React.FC = () => {
                       lineHeight: 1.2,
                     }}
                   >
-                    <span style={{ color: '#10b981', fontWeight: 700 }}>{shiftLabel}</span>
+                    <span style={{ color: token.colorSuccessText, fontWeight: 600 }}>{shiftLabel}</span>
                     {dateLabel ? ` • ${dateLabel}` : ''}
                   </div>
-                ) : (
-                  <span className="entry-window-subtitle">
-                    Daily Book Entry • Shift Production & Downtime Logging
-                  </span>
-                )}
+                ) : null}
               </div>
             </div>
 
@@ -201,11 +183,10 @@ export const ProductionEntryModal: React.FC = () => {
                     gap: 4,
                     padding: '4px 12px',
                     borderRadius: 16,
-                    backgroundColor: '#ea580c',
-                    color: '#ffffff',
-                    fontWeight: 800,
+                    backgroundColor: token.colorPrimary,
+                    color: token.colorTextLightSolid,
+                    fontWeight: 700,
                     fontSize: 11.5,
-                    boxShadow: '0 2px 8px rgba(234, 88, 12, 0.45)',
                     userSelect: 'none',
                   }}
                 >
@@ -225,9 +206,6 @@ export const ProductionEntryModal: React.FC = () => {
                   disabled={isRefreshing}
                   aria-label="Refresh Form"
                   style={{
-                    background: 'rgba(56, 189, 248, 0.16)',
-                    borderColor: '#38bdf8',
-                    color: '#38bdf8',
                     cursor: isRefreshing ? 'wait' : 'pointer',
                     fontWeight: 600,
                     padding: isMobile ? '4px 7px' : '5px 12px',
@@ -264,21 +242,8 @@ export const ProductionEntryModal: React.FC = () => {
                   className="entry-window-ctrl-btn"
                   onClick={minimize}
                   aria-label="Minimize Window"
-                  style={{
-                    background: token.colorFillAlter,
-                    border: `1.5px solid ${token.colorBorder}`,
-                    color: token.colorText,
-                    width: isMobile ? 28 : 34,
-                    height: isMobile ? 28 : 34,
-                    borderRadius: 6,
-                    fontSize: isMobile ? 13 : 15,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                  }}
                 >
-                  <MinusOutlined style={{ fontSize: isMobile ? 13 : 16, strokeWidth: 2, color: token.colorText }} />
+                  <span aria-hidden="true">{'\u2014'}</span>
                 </button>
               </Tooltip>
 
@@ -290,25 +255,8 @@ export const ProductionEntryModal: React.FC = () => {
                     className="entry-window-ctrl-btn"
                     onClick={toggleMaximize}
                     aria-label="Toggle Fullscreen"
-                    style={{
-                      background: token.colorFillAlter,
-                      border: `1.5px solid ${token.colorBorder}`,
-                      color: token.colorText,
-                      width: 34,
-                      height: 34,
-                      borderRadius: 6,
-                      fontSize: 15,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      cursor: 'pointer',
-                    }}
                   >
-                    {isMaximized ? (
-                      <FullscreenExitOutlined style={{ fontSize: 15, color: token.colorText }} />
-                    ) : (
-                      <FullscreenOutlined style={{ fontSize: 15, color: token.colorText }} />
-                    )}
+                    <span aria-hidden="true">{isMaximized ? '\u2921' : '\u2922'}</span>
                   </button>
                 </Tooltip>
               )}
@@ -320,22 +268,8 @@ export const ProductionEntryModal: React.FC = () => {
                   className="entry-window-ctrl-btn btn-close"
                   onClick={handleCloseClick}
                   aria-label="Close Window"
-                  style={{
-                    background: '#ef4444',
-                    border: '1.5px solid #dc2626',
-                    color: '#ffffff',
-                    width: isMobile ? 28 : 34,
-                    height: isMobile ? 28 : 34,
-                    borderRadius: 6,
-                    fontSize: isMobile ? 13 : 15,
-                    fontWeight: 'bold',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                  }}
                 >
-                  <CloseOutlined style={{ fontSize: isMobile ? 13 : 15, fontWeight: 'bold', color: '#ffffff' }} />
+                  <span aria-hidden="true">{'\u2715'}</span>
                 </button>
               </Tooltip>
             </div>
@@ -352,6 +286,7 @@ export const ProductionEntryModal: React.FC = () => {
               onCloseModal={closeEntry}
             />
           </div>
+          </div>
         </div>
       </div>
 
@@ -365,11 +300,11 @@ export const ProductionEntryModal: React.FC = () => {
               width: 32,
               height: 32,
               borderRadius: '50%',
-              background: 'rgba(245, 158, 11, 0.15)',
+              background: token.colorWarningBg,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#f59e0b',
+              color: token.colorWarning,
             }}>
               <ExclamationCircleFilled style={{ fontSize: 18 }} />
             </div>
@@ -382,7 +317,7 @@ export const ProductionEntryModal: React.FC = () => {
         zIndex={100000}
       >
         <div style={{ padding: '8px 0 12px' }}>
-          <p style={{ fontSize: 13.5, color: 'var(--theme-text, #334155)', lineHeight: 1.6, marginBottom: 20 }}>
+          <p style={{ fontSize: 13.5, color: token.colorText, lineHeight: 1.6, marginBottom: 20 }}>
             You have unsaved production data for <strong>{machineLabel}</strong> ({shiftLabel}).
             Would you like to keep this in the background as a draft or discard your changes?
           </p>
@@ -399,15 +334,12 @@ export const ProductionEntryModal: React.FC = () => {
               style={{
                 height: 42,
                 borderRadius: 8,
-                background: 'var(--theme-accent, #10b981)',
-                borderColor: 'var(--theme-accent, #10b981)',
                 fontWeight: 700,
                 fontSize: 13.5,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: 8,
-                boxShadow: '0 4px 12px rgba(16, 185, 129, 0.25)',
               }}
             >
               Minimize & Keep as Draft (Save Progress)
