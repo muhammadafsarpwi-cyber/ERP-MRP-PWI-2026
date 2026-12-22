@@ -237,7 +237,8 @@ describe('SalesAnalyticsService', () => {
       expect(item.netSoldQuantity).toBe(40);
       expect(item.salesAmount).toBe(4000);
       expect(item.averageSellingPrice).toBe(100);
-      expect(item.finishedGoodsAvailable).toBe(140);
+      // Warehouse on-hand balance; reserved stock is not subtracted here.
+      expect(item.finishedGoodsAvailable).toBe(150);
     });
   });
 

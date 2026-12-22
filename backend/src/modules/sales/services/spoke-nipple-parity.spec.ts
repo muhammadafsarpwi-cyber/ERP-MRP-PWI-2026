@@ -385,6 +385,23 @@ describe('Spoke / Nipple cross-module parity', () => {
         expect(spy).toHaveBeenCalledTimes(1);
       });
 
+      it('nipple alerts never write order statuses, and leave the sync to the dashboard', async () => {
+        const update = (service as any).orderRepo.update as jest.Mock;
+        const compute = jest.spyOn(service as any, 'computeSalesDashboard');
+        jest.spyOn(service, 'getOrderFulfillmentAnalysis').mockResolvedValue([
+          { orderId: 'so-done', fulfillmentPercentage: 100, status: 'Delivered' },
+        ] as any);
+        update.mockClear();
+
+        await service.getNippleImportAlerts(COMPANY_ID);
+        expect(update).not.toHaveBeenCalled();
+
+        await service.getSalesDashboard(COMPANY_ID, { period: 'all' } as any);
+        expect(compute).toHaveBeenCalledTimes(1);
+        expect(update).toHaveBeenCalledTimes(1);
+        expect(update).toHaveBeenCalledWith({ id: 'so-done' }, { status: 'Delivered' });
+      });
+
       it('recomputes after a sales/inventory mutation invalidates the response cache', async () => {
         const { ResponseCacheService } = await import('../../../common/cache/response-cache.service');
         const spy = jest.spyOn(service as any, 'computeSalesDashboard');

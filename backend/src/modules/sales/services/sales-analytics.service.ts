@@ -135,6 +135,8 @@ export class SalesAnalyticsService implements OnModuleDestroy {
    * manual no-cache refresh), so it is never staler than the response cache.
    */
   private readonly dashboardMemo = new Map<string, { expiresAt: number; promise: Promise<any> }>();
+  /** Fully delivered order ids found by a computation, until getSalesDashboard writes their status. */
+  private readonly completedOrderIds = new WeakMap<object, string[]>();
   private readonly unsubscribeInvalidation = cacheInvalidationBus.subscribe((tags) => {
     if (tags === 'ALL' || tags.some((t) => DASHBOARD_MEMO_TAGS.includes(t))) {
       this.dashboardMemo.clear();
@@ -268,6 +270,23 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     filter?: SalesAnalyticsFilterDto,
     allowedDivisionIds?: DivisionAccess,
   ): ReturnType<SalesAnalyticsService['computeSalesDashboard']> {
+    const dashboard = await this.loadSalesDashboard(companyId, filter, allowedDivisionIds);
+
+    // Sync database status to 'Delivered' for 100% completed orders, once per computation
+    const orderIds = this.completedOrderIds.get(dashboard) ?? [];
+    this.completedOrderIds.delete(dashboard);
+    for (const id of orderIds) {
+      await this.orderRepo.update({ id }, { status: 'Delivered' }).catch(() => {});
+    }
+    return dashboard;
+  }
+
+  /** The dashboard figures through the shared memo. Read-only: never writes to the database. */
+  private async loadSalesDashboard(
+    companyId: string,
+    filter?: SalesAnalyticsFilterDto,
+    allowedDivisionIds?: DivisionAccess,
+  ): ReturnType<SalesAnalyticsService['computeSalesDashboard']> {
     const scopeKey = Array.isArray(allowedDivisionIds)
       ? allowedDivisionIds.slice().sort().join(',')
       : String(allowedDivisionIds ?? 'ALL');
@@ -325,12 +344,9 @@ export class SalesAnalyticsService implements OnModuleDestroy {
     const ordersInProduction = fulfillmentAnalysis.filter(o => (o.producedQuantity > 0 && o.fulfillmentPercentage < 100) || o.status === 'Processing').length;
     const pendingDelivery = fulfillmentAnalysis.filter(o => o.remainingDeliveryQuantity > 0 && o.status !== 'Cancelled').length;
 
-    // Sync database status to 'Delivered' for 100% completed orders so DB and UI stay permanently in sync
-    for (const f of fulfillmentAnalysis) {
-      if (f.fulfillmentPercentage >= 100 && f.status === 'Delivered') {
-        await this.orderRepo.update({ id: f.orderId }, { status: 'Delivered' }).catch(() => {});
-      }
-    }
+    const completedOrderIds = fulfillmentAnalysis
+      .filter((f) => f.fulfillmentPercentage >= 100 && f.status === 'Delivered')
+      .map((f) => f.orderId);
 
     // 2. Invoices query — invoices have no division of their own; they inherit
     // the billing order's, so the scope is applied through a join to that order.
@@ -865,7 +881,7 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       };
     }).sort((a, b) => String(a.itemCode || '').localeCompare(String(b.itemCode || '')));
 
-    return {
+    const result = {
       kpis: {
         totalSalesOrders,
         openOrders,
@@ -906,6 +922,8 @@ export class SalesAnalyticsService implements OnModuleDestroy {
       },
       nippleAnalytics,
     };
+    this.completedOrderIds.set(result, completedOrderIds);
+    return result;
   }
 
   /**
@@ -2916,9 +2934,10 @@ export class SalesAnalyticsService implements OnModuleDestroy {
 
   /**
    * 10. PROACTIVE NIPPLE IMPORT REORDER ALERTS (4-Month Lead-Time Coverage)
+   * Runs whenever a page showing the alert opens, so it must stay read-only.
    */
   async getNippleImportAlerts(companyId: string, allowedDivisionIds?: DivisionAccess) {
-    const dashboard = await this.getSalesDashboard(
+    const dashboard = await this.loadSalesDashboard(
       companyId,
       { period: SalesAnalyticsPeriod.ALL },
       allowedDivisionIds,
