@@ -1,11 +1,12 @@
-import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
-import type { ProductionTrendDay, DashboardFilters } from '../../services/dashboardService';
-import dashboardService from '../../services/dashboardService';
+import React, { useState, useMemo, useEffect } from 'react';
+import type { ProductionTrendDay } from '../../services/dashboardService';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
 import { EmptyState, SectionCard, SkeletonChart } from './dashboardShared';
 import { fmtInt, fmtPct, PillTrack, ReportActions, toneClass, type ReportScope } from './dashboardHomeUi';
 import { isStoreDepartment, percentOf, type ProductionUnit } from './productionUnits';
-import TargetActualChart, { TrendLegend, trendPoints, trendUnits } from './TargetActualChart';
+import TargetActualChart, {
+  averageOutput, TrendLegend, trendDepartments, trendPoints, trendUnits, useTrendView,
+} from './TargetActualChart';
 
 interface DepartmentTrendChartProps {
   trend: ProductionTrendDay[];
@@ -13,7 +14,6 @@ interface DepartmentTrendChartProps {
   loading?: boolean;
   selectedDate?: string | null;
   onSelectDate?: (date: string) => void;
-  filters?: DashboardFilters;
   reportScope: ReportScope;
 }
 
@@ -23,16 +23,11 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
   loading = false,
   selectedDate,
   onSelectDate,
-  filters,
   reportScope,
 }) => {
   // Selected department ID ('ALL' or department UUID)
   const [selectedDeptId, setSelectedDeptId] = useState<string>('ALL');
   const [pickedUnit, setPickedUnit] = useState<ProductionUnit>();
-
-  // Local cache of department trends: { [deptId]: ProductionTrendDay[] }
-  const [deptTrendCache, setDeptTrendCache] = useState<Record<string, ProductionTrendDay[]>>({});
-  const [deptLoading, setDeptLoading] = useState(false);
 
   // Canonical floor departments sorted in shop-floor sequence
   const floorDeptList = useMemo(() => {
@@ -51,83 +46,51 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
     return floorDeptList.find((d) => d.id === selectedDeptId) || null;
   }, [selectedDeptId, floorDeptList]);
 
-  const filtersRef = useRef(filters);
-  filtersRef.current = filters;
-  /** Bumped when filters change, so a late answer for the old filters is dropped. */
-  const cacheVersionRef = useRef(0);
-
-  const fetchDeptTrend = useCallback(async (deptId: string) => {
-    if (deptId === 'ALL') return;
-    const version = cacheVersionRef.current;
-    setDeptLoading(true);
-    try {
-      const activeFilters = filtersRef.current;
-      const res = await dashboardService.getProductionTrend(31, {
-        ...activeFilters,
-        departmentId: deptId,
-      });
-      if (version === cacheVersionRef.current && res.success && res.data) {
-        setDeptTrendCache((prev) => ({ ...prev, [deptId]: res.data }));
-      }
-    } catch (err) {
-      console.error('Failed to fetch department trend:', err);
-    } finally {
-      if (version === cacheVersionRef.current) setDeptLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (selectedDeptId !== 'ALL' && !deptTrendCache[selectedDeptId]) {
-      void fetchDeptTrend(selectedDeptId);
-    }
-  }, [selectedDeptId, deptTrendCache, fetchDeptTrend]);
-
-  useEffect(() => {
-    cacheVersionRef.current += 1;
-    setDeptLoading(false);
-    setDeptTrendCache({});
-  }, [filters?.divisionId, filters?.dateFrom, filters?.dateTo, filters?.sectionId, filters?.shiftId, filters?.machineId]);
-
   // The chosen department can disappear when the division changes.
   useEffect(() => {
     if (selectedDeptId !== 'ALL' && floorDeptList.length > 0 && !currentDept) setSelectedDeptId('ALL');
   }, [selectedDeptId, floorDeptList, currentDept]);
 
-  const activeTrendData: ProductionTrendDay[] = useMemo(() => {
-    if (selectedDeptId === 'ALL') return trend;
-    return deptTrendCache[selectedDeptId] || [];
-  }, [selectedDeptId, trend, deptTrendCache]);
-
-  const units = useMemo(() => trendUnits(activeTrendData), [activeTrendData]);
+  // Every department comes from the same response as the total, so a pill never needs its own request.
+  const units = useMemo(() => trendUnits(trend, currentDept), [trend, currentDept]);
   const unit = pickedUnit && units.includes(pickedUnit) ? pickedUnit : units[0];
-  const points = useMemo(() => trendPoints(activeTrendData, unit), [activeTrendData, unit]);
+  const view = useTrendView(trend, unit, currentDept);
+  const { points, departments: shownDepartments, visible } = view;
   const actual = points.reduce((sum, p) => sum + p.actual, 0);
   const target = points.reduce((sum, p) => sum + p.target, 0);
   const pct = percentOf(actual, target);
+  const average = averageOutput(points);
   const scopeName = currentDept?.name ?? 'All Departments';
+  const partly = visible.length < shownDepartments.length;
 
   const buildReport = () => ({
     tabTitle: 'Production Trend',
     summary: [`Department: ${scopeName}`],
-    sections: units.map((u) => ({
-      title: `Daily output in ${u}`,
-      columns: [
-        { title: 'Date' },
-        { title: `Target (${u})`, format: 'qty' as const, total: 'sum' as const },
-        { title: `Actual (${u})`, format: 'qty' as const, total: 'sum' as const },
-        { title: 'Achievement', format: 'pct' as const },
-      ],
-      rows: trendPoints(activeTrendData, u).map((p) => [
-        p.date, p.target, p.actual, p.target > 0 ? percentOf(p.actual, p.target) : '',
-      ]),
-    })),
+    sections: units.map((u) => {
+      const depts = trendDepartments(trend, u, currentDept);
+      const split = depts.length > 1 ? depts : [];
+      return {
+        title: `Daily output in ${u}`,
+        columns: [
+          { title: 'Date' },
+          ...split.map((d) => ({ title: `${d.name} (${u})`, format: 'qty' as const, total: 'sum' as const })),
+          { title: `Target (${u})`, format: 'qty' as const, total: 'sum' as const },
+          { title: `Actual (${u})`, format: 'qty' as const, total: 'sum' as const },
+          { title: 'Achievement', format: 'pct' as const },
+        ],
+        rows: trendPoints(trend, u, depts).map((p) => [
+          p.date, ...split.map((d) => p.segments.find((x) => x.id === d.id)?.actual ?? 0),
+          p.target, p.actual, p.target > 0 ? percentOf(p.actual, p.target) : '',
+        ]),
+      };
+    }),
   });
 
   return (
     <SectionCard
       className="dh-moment"
       title="Target vs Actual Production"
-      subtitle={scopeName}
+      subtitle={partly ? `${visible.length} of ${shownDepartments.length} departments` : scopeName}
       extra={<ReportActions build={buildReport} scope={reportScope} disabled={units.length === 0} />}
     >
       <div className="dh-toolbar">
@@ -142,23 +105,27 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
         )}
       </div>
 
-      {(loading && trend.length === 0) || deptLoading ? (
-        <SkeletonChart height={376} />
+      {loading && trend.length === 0 ? (
+        <SkeletonChart height={416} />
       ) : !unit ? (
-        <EmptyState title="No output recorded in this period" desc="Choose another department or a wider date range" />
+        <EmptyState
+          title={currentDept ? `${currentDept.name} has no output in this period` : 'No output recorded in this period'}
+          desc="Choose another department or a wider date range"
+        />
       ) : (
         <>
           <div className="dh-moment__head">
             <span className="dh-figure dh-figure--hero">{fmtInt(actual)} <small>{unit}</small></span>
             <span className="dh-muted">
               {target > 0 && <><strong className={toneClass(pct)}>{fmtPct(pct)}</strong> of {fmtInt(target)} {unit} target</>}
+              {average !== null && <>{target > 0 && ' · '}Average {fmtInt(average)} {unit} a day</>}
             </span>
-            <TrendLegend />
+            <TrendLegend view={view} />
           </div>
           <TargetActualChart
-            points={points}
+            view={view}
             unit={unit}
-            height={320}
+            height={360}
             label={`Production Trend in ${unit}, target against actual, ${scopeName}`}
             selectedDate={selectedDate}
             onSelectDate={onSelectDate}

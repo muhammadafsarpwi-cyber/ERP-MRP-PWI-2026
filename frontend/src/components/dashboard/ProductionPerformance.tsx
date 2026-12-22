@@ -6,7 +6,7 @@ import {
   fmtFigure, fmtInt, fmtPct, PillTrack, ReportActions, ThinBar, toneClass, type ReportScope,
 } from './dashboardHomeUi';
 import { percentOf, productionRows, type ProductionUnit } from './productionUnits';
-import TargetActualChart, { TrendLegend, trendPoints, trendUnits } from './TargetActualChart';
+import TargetActualChart, { TrendLegend, trendUnits, useTrendView } from './TargetActualChart';
 import type { ProductionSummary, ProductionTrendDay } from '../../services/dashboardService';
 
 interface ProductionPerformanceProps {
@@ -31,6 +31,7 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
   const rows = useMemo(() => productionRows(data, divisionId, divisionCode), [data, divisionId, divisionCode]);
   const units = useMemo(() => trendUnits(trend), [trend]);
   const unit = pickedUnit && units.includes(pickedUnit) ? pickedUnit : units[0];
+  const trendView = useTrendView(trend, unit);
   const maxScrap = Math.max(0, ...rows.map((r) => r.rejectedKg + r.cuttingKg));
 
   const buildReport = () => ({
@@ -86,11 +87,11 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
       ) : view === 'trend' ? (
         unit ? (
           <>
-            <TrendLegend />
+            <TrendLegend view={trendView} />
             <TargetActualChart
-              points={trendPoints(trend, unit)}
+              view={trendView}
               unit={unit}
-              height={232}
+              height={304}
               label={`Production Trend in ${unit}, target against actual`}
               selectedDate={selectedDate}
             />

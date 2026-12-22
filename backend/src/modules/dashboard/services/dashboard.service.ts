@@ -103,6 +103,19 @@ export interface ExecutiveKpis {
   purchaseOrders: { open: number; overdue: number; onTime: number; onTimePct: number };
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** One department's output on one day, in one physical unit (GRS folded into PCS). */
+export interface ProductionTrendDepartment {
+  departmentId: string;
+  name: string;
+  code: string | null;
+  unit: 'PCS' | 'M' | 'KG';
+  target: number;
+  actual: number;
+  entries: number;
+}
+
 /** Folds a UOM code into its canonical unit: GRS / DOZ → PCS, KM → MTR. */
 export function normalizeExecutiveUom(code?: string | null): { unit: string; factor: number } {
   const c = String(code ?? '').toUpperCase().trim();
@@ -1409,8 +1422,14 @@ export class DashboardService {
 
     let filterWheres = '';
     if (filters?.departmentId) {
-      filterWheres += ` AND pe.department_id = $${paramIdx++}`;
-      params.push(filters.departmentId);
+      const department = filters.departmentId.trim();
+      if (UUID_PATTERN.test(department)) {
+        filterWheres += ` AND pe.department_id = $${paramIdx++}`;
+      } else {
+        // A department name or code also works, whatever its letter case.
+        filterWheres += ` AND UPPER($${paramIdx++}) IN (UPPER(TRIM(depTrend.name)), UPPER(TRIM(depTrend.department_code)))`;
+      }
+      params.push(department);
     }
     if (filters?.shiftId) {
       filterWheres += ` AND pe.shift_id = $${paramIdx++}`;
@@ -1442,6 +1461,8 @@ export class DashboardService {
         SELECT 
           pe.entry_date,
           pe.department_id,
+          depTrend.name AS department_name,
+          depTrend.department_code,
           pe.shift_id,
           -- Physical unit class: quantities are stored in each entry's own UOM,
           -- so the trend keeps PCS / M / KG apart instead of adding meters to pieces.
@@ -1476,10 +1497,28 @@ export class DashboardService {
           AND (pe.company_id = $1 OR pe.company_id IS NULL)
           ${dateWhere}
           ${filterWheres}
-        GROUP BY pe.entry_date, pe.department_id, pe.shift_id, depTrend.name, uom_class
+        GROUP BY pe.entry_date, pe.department_id, pe.shift_id, depTrend.name, depTrend.department_code, uom_class
+      ),
+      -- The same rows per department, so one department and the total can never disagree.
+      daily_departments AS (
+        SELECT entry_date, JSON_AGG(JSON_BUILD_OBJECT(
+          'departmentId', department_id, 'name', department_name, 'code', department_code, 'unit', uom_class,
+          'target', target_qty, 'actual', actual_qty, 'entries', entry_count
+        )) AS departments
+        FROM (
+          SELECT entry_date, department_id, department_name, department_code, uom_class,
+            ROUND(SUM(target_qty)::numeric, 2) AS target_qty,
+            ROUND(SUM(actual_qty)::numeric, 2) AS actual_qty,
+            SUM(entry_count) AS entry_count
+          FROM daily_dept_shift
+          WHERE uom_class <> 'OTHER'
+          GROUP BY entry_date, department_id, department_name, department_code, uom_class
+        ) per_department
+        GROUP BY entry_date
       )
       SELECT 
-        TO_CHAR(entry_date, 'YYYY-MM-DD') AS date,
+        TO_CHAR(dds.entry_date, 'YYYY-MM-DD') AS date,
+        (SELECT dd.departments FROM daily_departments dd WHERE dd.entry_date = dds.entry_date) AS departments,
         SUM(entry_count) AS "entryCount",
         COALESCE(SUM(target_qty), 0) AS target,
         COALESCE(SUM(actual_qty), 0) AS actual,
@@ -1494,9 +1533,9 @@ export class DashboardService {
         COALESCE(SUM(CASE WHEN uom_class = 'M' THEN actual_qty END), 0) AS "actualM",
         COALESCE(SUM(CASE WHEN uom_class = 'KG' THEN target_qty END), 0) AS "targetKg",
         COALESCE(SUM(CASE WHEN uom_class = 'KG' THEN actual_qty END), 0) AS "actualKg"
-      FROM daily_dept_shift
-      GROUP BY entry_date
-      ORDER BY entry_date ASC
+      FROM daily_dept_shift dds
+      GROUP BY dds.entry_date
+      ORDER BY dds.entry_date ASC
     `;
 
     const entries = await this.entryRepo.query(sql, params);
@@ -1518,6 +1557,7 @@ export class DashboardService {
         M: { target: Math.round(Number(e.targetM || 0) * 100) / 100, actual: Math.round(Number(e.actualM || 0) * 100) / 100 },
         KG: { target: Math.round(Number(e.targetKg || 0) * 100) / 100, actual: Math.round(Number(e.actualKg || 0) * 100) / 100 },
       },
+      byDepartment: (e.departments ?? []) as ProductionTrendDepartment[],
     }));
   }
 
