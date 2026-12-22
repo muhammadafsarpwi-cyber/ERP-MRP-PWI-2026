@@ -111,6 +111,20 @@ const distinct = (values: Array<string | null | undefined>): string[] =>
 const overtimeOf = (e: ProductionEntry): number =>
   num(e.overtimeHours) || num(String(e.remarks ?? '').match(/OT:\s*(\d+(?:\.\d+)?)\s*h/i)?.[1]);
 
+const PACKING_SHIFT_HOURS = 8;
+
+/**
+ * Hand packing works an 8 hour shift plus its recorded overtime. The "+OT" shift
+ * codes plan 12 hours, which already counts 4 hours of overtime nobody recorded,
+ * so a normal packing day read as 12 hours running.
+ */
+export function withPackingShiftHours<T extends ProductionEntry>(entry: T): T {
+  const shift = entry.shift as { plannedHours?: unknown } | null | undefined;
+  if (!/^HAND-PACK/i.test(String(entry.machineNo ?? '')) || num(shift?.plannedHours) < 12) return entry;
+  // The shift object can be shared between entries, so it is replaced, not changed.
+  return Object.assign(entry, { shift: { ...shift, plannedHours: PACKING_SHIFT_HOURS } });
+}
+
 /** Batches of one packing shift, oldest first, as a single Daily Production Entry. */
 export function consolidatePackingBatches(batches: ProductionEntry[]): ProductionEntry {
   if (batches.length < 2) return batches[0];

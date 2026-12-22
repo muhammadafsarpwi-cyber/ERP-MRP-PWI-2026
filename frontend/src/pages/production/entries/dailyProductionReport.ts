@@ -220,6 +220,7 @@ export interface ReportNestedSource {
   /** Spoke Packing batches only: what was packed and in which batch. */
   packingModeLabel?: string | null;
   batchNo?: string | null;
+  cartons?: number | string | null;
 }
 
 /**
@@ -238,6 +239,10 @@ export interface ReportNestedLine {
   item: string;
   /** Product name without the packing mode, for totals pooled by item. */
   productName?: string;
+  /** Packing mode and batch, for Spoke Packing batches. */
+  packing?: string;
+  /** Cartons packed, for Spoke Packing batches. */
+  cartons?: number | null;
   /** Line 2 of the Item cell — the nested Item / WIP code. */
   itemCode: string;
   /** GOOD production pieces recorded against THIS nested line. */
@@ -520,6 +525,8 @@ export interface ReportLine {
   /** Line 2 of the Shift cell — `6:00 AM - 2:00 PM`, or `-` when unknown. */
   shiftTime: string;
   shiftKind: ShiftKind;
+  /** Cartons packed. Spoke Packing only; Control Cable packs in coils. */
+  cartons?: number | null;
   /** Overtime hours (canonical `overtime_hours` → legacy remarks fallback). */
   ot: number;
   rejection: number;
@@ -1067,6 +1074,8 @@ function buildNestedLines(row: ReportRowSource, parentUom: string): ReportNested
       lineNumber: toNum(n.lineNumber),
       item: [name || code || '—', packing && `(${packing})`].filter(Boolean).join(' '),
       productName: name || code || '—',
+      packing,
+      cartons: n.cartons == null ? null : toNum(n.cartons),
       /* Two clean lines, matching the parent cell: a code equal to the name
        * is dropped rather than printed twice. */
       itemCode: code && code !== (name || code) ? code : '',
@@ -1079,6 +1088,14 @@ function buildNestedLines(row: ReportRowSource, parentUom: string): ReportNested
       uom,
     };
   });
+}
+
+/** Cartons of the packing batches, else the figure written on the batch, else pieces / 1,440. */
+function cartonsOf(row: ReportRowSource, pieces: number, nested: ReportNestedLine[]): number {
+  if (nested.length > 0 && nested.every((n) => n.cartons != null)) {
+    return round2(nested.reduce((sum, n) => sum + (n.cartons ?? 0), 0));
+  }
+  return toNum(/\bCartons:\s*([\d.]+)/i.exec(row.remarks ?? '')?.[1]) || round2(pieces / PIECES_PER_CARTON);
 }
 
 export function buildDailyProductionReport(
@@ -1103,6 +1120,12 @@ export function buildDailyProductionReport(
     const rejection = isPieceUom && rawRejection >= 1 ? Math.round(rawRejection) : rawRejection;
     const processScrapKg = Math.max(0, toNum(row.processScrapKg));
     const nested = buildNestedLines(row, uom);
+    const handPacking = isHandPackingRow(row);
+    const spokePacking = handPacking && /spoke/i.test(departmentName);
+    // The API counts cartons per line only when it merges several batches.
+    if (spokePacking && nested.length >= MULTI_ITEM_THRESHOLD) {
+      nested.forEach((n) => { n.cartons = n.cartons ?? round2(n.actual / PIECES_PER_CARTON); });
+    }
 
     /* --- WEIGHT (KG) -------------------------------------------------
      * A multi-item document's pieces come from SEVERAL parts, each with its
@@ -1153,7 +1176,6 @@ export function buildDailyProductionReport(
     const prorata = proRataTarget(row.targetQuantity, running, masterRateOf(row));
     const achievement = prorata.target > 0 ? round2((actual / prorata.target) * 100) : null;
 
-    const handPacking = isHandPackingRow(row);
     const shiftParts = shiftLabelParts(row.shift, { handPacking });
     const shiftKind = classifyShift(row.shift);
 
@@ -1178,6 +1200,7 @@ export function buildDailyProductionReport(
       shift: shiftParts?.name ?? '—',
       shiftTime: shiftParts?.window || '-',
       shiftKind: handPacking && shiftParts?.name === 'General Shift' ? 'DAY' : shiftKind,
+      cartons: spokePacking ? cartonsOf(row, actual, nested) : null,
       rejection,
       rejectionKg: rejectionKgRounded,
       rejectionPct: rejectionPercent(rejectionKgRounded, actualKgRounded),
@@ -2483,10 +2506,73 @@ export interface WhatsAppReportOptions {
   includeRuntime?: boolean;
 }
 
+const PIECES_PER_CARTON = 1440;
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+const isPieces = (uom: string): boolean => /^(PCS|PC|PIECES)$/i.test(uom);
+const quantityText = (value: number, uom: string): string => `${formatNumber(value, isPieces(uom) ? 0 : 2)} ${uom}`.trim();
+
+/** `57 / 125 CTN · 82,080 / 180,000 PCS (45.6%) ▼`, one line per unit: units are never added together. */
+function outputLines(lines: ReportLine[]): string[] {
+  const byUom = new Map<string, ReportLine[]>();
+  for (const line of lines) {
+    const uom = (line.uom || 'PCS').toUpperCase();
+    byUom.set(uom, [...(byUom.get(uom) ?? []), line]);
+  }
+  return [...byUom].map(([uom, group]) => {
+    const actual = group.reduce((sum, l) => sum + l.actual, 0);
+    const target = group.reduce((sum, l) => sum + l.target, 0);
+    const cartons = group.every((l) => l.cartons != null) ? group.reduce((sum, l) => sum + (l.cartons ?? 0), 0) : null;
+    const amount = (done: number, plan: number, unit: string) =>
+      (plan > 0 ? `${quantityText(done, unit).replace(` ${unit}`, '')} / ${quantityText(plan, unit)}` : quantityText(done, unit));
+    const parts = [
+      cartons != null ? amount(cartons, target / PIECES_PER_CARTON, 'CTN') : '',
+      amount(actual, target, uom),
+    ].filter(Boolean).join(' · ');
+    if (!(target > 0)) return `*${parts}*`;
+    const pct = round2((actual / target) * 100);
+    return `*${parts} (${formatNumber(pct, 1)}%)* ${pct >= ACHIEVEMENT_THRESHOLD ? '▲' : '▼'}`;
+  });
+}
+
+/** Weight, rejection, process scrap and overtime. Empty figures are left out. */
+function detailLines(lines: ReportLine[]): string[] {
+  const sum = (pick: (l: ReportLine) => number | null | undefined) => lines.reduce((total, l) => total + (pick(l) ?? 0), 0);
+  const kg = sum((l) => l.actualKg);
+  const rejectionKg = sum((l) => l.rejectionKg);
+  const scrapKg = sum((l) => l.processScrapKg);
+  const ot = sum((l) => l.ot);
+  const uoms = new Set(lines.map((l) => (l.uom || 'PCS').toUpperCase()));
+  const uom = uoms.size === 1 ? [...uoms][0] : '';
+  const rejection = [
+    uom && uom !== 'KG' && sum((l) => l.rejection) > 0 ? quantityText(sum((l) => l.rejection), uom) : '',
+    rejectionKg > 0 ? `${formatNumber(rejectionKg, 2)} KG (${rejectionPctLabel(rejectionPercent(rejectionKg, kg))})` : '',
+  ].filter(Boolean).join(' · ');
+  return [
+    kg > 0 && uom !== 'KG' ? `Weight: ${formatNumber(kg, 2)} KG` : '',
+    rejection ? `Rejection: ${rejection}` : '',
+    scrapKg > 0 ? `Process scrap: ${formatNumber(scrapKg, 2)} KG` : '',
+    ot > 0 ? `Overtime: ${formatNumber(ot, 2)}h` : '',
+  ].filter(Boolean);
+}
+
+/** One produced item: name, then its code and packing, then its quantities. */
+function itemLines(
+  item: { name: string; notes: string[]; cartons?: number | null; quantity: string; kg: string },
+  index: number,
+): string[] {
+  return [
+    `${index + 1}. *${item.name}*`,
+    item.notes.length > 0 ? `    _${item.notes.join(' · ')}_` : '',
+    `    ${[item.cartons != null ? quantityText(item.cartons, 'CTN') : '', item.quantity, item.kg].filter(Boolean).join(' · ')}`,
+  ].filter(Boolean);
+}
+
 /**
- * Builds a beautifully formatted, emojis-rich WhatsApp message matching the
- * Daily Production Report print layout and executive summary.
- * Grouped by Department, machine-ascending order, department totals and grand total.
+ * Daily Production Report as a WhatsApp message, laid out for a phone screen.
+ *
+ * Every figure is stated once: the department summary appears only when it
+ * covers more than one entry, and the grand total only when it covers more
+ * than one department.
  */
 export function buildDailyProductionWhatsApp(
   model: DailyProductionReport,
@@ -2495,137 +2581,100 @@ export function buildDailyProductionWhatsApp(
   const mode = options?.mode || 'full';
   const includeItems = options?.includeItems !== false;
   const includeRuntime = options?.includeRuntime !== false;
-  const out: string[] = [];
+  const allLines = model.sections.flatMap((s) => s.lines);
+  const manyDates = new Set(allLines.map((l) => l.date)).size > 1;
+  const single = allLines.length === 1;
+  const blocks: string[][] = [];
 
-  // 1. Header Banner
-  out.push(`🏭 *${getCompanyName()}*`);
-  out.push(`📊 *DAILY PRODUCTION REPORT — ${model.divisionName.toUpperCase()}*`);
-  out.push(`📅 *${model.dateLabel}*${model.shiftLabel ? ` | *Shift:* ${model.shiftLabel}` : ''}`);
-  out.push(`⚡ *Audited:* ${model.grand.machines} Machines · ${model.grand.entries} Entries · ${model.sections.length} Depts`);
-  out.push('━━━━━━━━━━━━━━━━━━━━');
-
-  // 2. Executive Department Summary (mirrors print layout page 1)
-  if (mode === 'full' || mode === 'executive') {
-    out.push('');
-    out.push('📋 *EXECUTIVE DEPARTMENT SUMMARY*');
-    out.push('────────────────────');
-
+  if (mode === 'executive' || (mode === 'full' && !single)) {
+    blocks.push(['*EXECUTIVE DEPARTMENT SUMMARY*']);
     const kpis = executiveKpis(model);
-    for (const kpi of kpis) {
-      const toneArrow = kpi.tone === 'up' ? '▲' : '▼';
-      out.push(`🏢 *${kpi.name}*`);
-      out.push(`• *Target:* ${kpi.target} | *Actual:* ${kpi.actual} (*${kpi.achievement}* ${toneArrow})`);
-      out.push(`• *Rejection/Scrap:* ${kpi.rejectionKg} (${kpi.rejectionPct})`);
-
-      if (includeItems && kpi.items && kpi.items.length > 0) {
-        out.push('  *Item-wise Output:*');
-        for (const item of kpi.items) {
-          const scrapText = item.hasScrap ? ` (Scrap ${item.scrapPcs} Pcs / ${item.scrapKg} KG)` : '';
-          out.push(`  ▫️ *${item.code}*: ${item.actualPcs} Pcs / ${item.actualKg} KG${scrapText}`);
-          if (item.name && item.name !== item.code) {
-            out.push(`    _${item.name}_`);
-          }
-        }
-      }
-      out.push('────────────────────');
-    }
-  }
-
-  // 3. Machine-Wise Production Breakdown (machine number wise output as requested)
-  if (mode === 'full' || mode === 'machine') {
-    out.push('');
-    out.push('⚙️ *MACHINE-WISE PRODUCTION BREAKDOWN*');
-    out.push('━━━━━━━━━━━━━━━━━━━━');
-
-    for (const section of model.sections) {
-      out.push('');
-      out.push(`🏢 *DEPARTMENT: ${section.name.toUpperCase()}*`);
-      out.push('────────────────────');
-
+    model.sections.forEach((section, s) => {
+      const uoms = buildSectionItemUomMap(section, resolveSectionPrimaryUom(section));
+      const cartons = new Map<string, number>();
       for (const line of section.lines) {
-        const achText = line.achievement != null ? `${round2(line.achievement)}%` : '—';
-        const toneArrow = line.achievement != null && line.achievement >= ACHIEVEMENT_THRESHOLD ? '▲' : '▼';
-
-        if (isMultiItemLine(line)) {
-          const nested = nestedLinesOf(line);
-          out.push(`⚙️ *Machine:* *${line.machine}*`);
-          out.push(`• *Operator:* ${line.operator} | *Shift:* ${shiftText(line)}`);
-          out.push(`• *Items Produced (${nested.length} parts):*`);
-          nested.forEach((sub, idx) => {
-            out.push(`  ${idx + 1}. *${sub.itemCode || sub.item}*: ${formatNumber(sub.actual, 0)} ${line.uom} (${sub.actualKg != null ? `${formatNumber(sub.actualKg, 2)} KG` : '—'})`);
-            if (sub.item && sub.item !== sub.itemCode) {
-              out.push(`     _${sub.item}_`);
-            }
-          });
-          out.push(`• *Target:* ${formatNumber(line.target, 0)} | *Total Actual:* ${formatNumber(line.actual, 0)} ${line.uom} (*${achText}* ${toneArrow})`);
-          if (line.rejectionKg || line.rejection) {
-            out.push(`• *Scrap/Rejection:* ${formatNumber(line.rejectionKg ?? 0, 2)} KG (${formatNumber(line.rejection, 0)} Pcs)`);
-          }
-          if (line.ot > 0) {
-            out.push(`• *OT:* ${line.ot}h`);
-          }
-          if (includeRuntime && line.runtime) {
-            out.push(`• *Runtime:* ${line.runtime}`);
-          }
-          out.push('┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄');
-          continue;
+        for (const part of isMultiItemLine(line) ? nestedLinesOf(line) : [line]) {
+          const code = part.itemCode || part.item;
+          if (part.cartons != null) cartons.set(code, (cartons.get(code) ?? 0) + part.cartons);
         }
-
-        out.push(`⚙️ *Machine:* *${line.machine}*`);
-        out.push(`• *Operator:* ${line.operator} | *Shift:* ${shiftText(line)}`);
-        out.push(`• *Item:* *${line.itemCode || line.item}*${line.item && line.itemCode ? ` — _${line.item}_` : ''}`);
-        out.push(`• *Target:* ${formatNumber(line.target, 0)} | *Actual:* ${formatNumber(line.actual, 0)} ${line.uom} (*${achText}* ${toneArrow})`);
-        out.push(`• *Weight:* ${line.actualKg != null ? `${formatNumber(line.actualKg, 2)} KG` : '—'}${line.ot > 0 ? ` | *OT:* ${line.ot}h` : ''}`);
-        if (line.rejectionKg || line.rejection) {
-          out.push(`• *Scrap/Rejection:* ${formatNumber(line.rejectionKg ?? 0, 2)} KG (${formatNumber(line.rejection, 0)} Pcs)`);
-        }
-        if (includeRuntime && line.runtime) {
-          out.push(`• *Runtime:* ${line.runtime}`);
-        }
-        out.push('┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄');
       }
+      blocks.push([
+        `*${section.name.toUpperCase()}*`,
+        ...outputLines(section.lines),
+        ...detailLines(section.lines),
+      ]);
+      if (!includeItems || kpis[s].items.length === 0) return;
+      blocks.push(kpis[s].items.flatMap((item, i) => {
+        const uom = uoms.get(item.code) || 'PCS';
+        return [
+          ...itemLines({
+            name: item.name || item.code,
+            notes: item.name && item.name !== item.code ? [item.code] : [],
+            cartons: cartons.get(item.code),
+            quantity: `${item.actualPcs} ${uom}`,
+            kg: uom === 'KG' ? '' : `${item.actualKg} KG`,
+          }, i),
+          item.hasScrap ? `    Rejection: ${uom === 'KG' ? '' : `${item.scrapPcs} ${uom} · `}${item.scrapKg} KG` : '',
+        ].filter(Boolean);
+      }));
+    });
+  }
 
-      // Department Total
-      const sTarget = reportTotalText(section.totals, 'target');
-      const sActual = reportTotalText(section.totals, 'actual');
-      const sAch = reportTotalText(section.totals, 'achievement');
-      const sTone = achievementTone(section.totals.achievement) === 'up' ? '▲' : '▼';
-      const sKg = formatNumber(section.totals.actualKg, 2);
-      const sRejKg = formatNumber(section.totals.rejectionKg, 2);
+  if (mode === 'full' || mode === 'machine') {
+    if (!single) blocks.push(['*MACHINE-WISE PRODUCTION BREAKDOWN*']);
+    for (const section of model.sections) {
+      if (!single) blocks.push([`*${section.name.toUpperCase()}*`, '────────────────────']);
+      for (const line of section.lines) {
+        const shift = shiftText(line);
+        const itemName = isMultiItemLine(line) || line.item === '—' ? '' : line.item;
+        blocks.push([
+          single ? `*${section.name.toUpperCase()} · ${line.machine}*` : `*${line.machine}*`,
+          // The header already names the shift when the whole report has one.
+          [manyDates && line.date ? dayjs(line.date).format('DD MMM YYYY') : '',
+            model.shiftLabel === `Shift: ${shift}` || shift === '—' ? '' : shift].filter(Boolean).join(' · '),
+          line.operator && line.operator !== '—' ? `Operator: ${line.operator}` : '',
+          itemName ? `Item: ${itemName}${line.itemCode ? ` _${line.itemCode}_` : ''}` : '',
+          ...outputLines([line]),
+          ...detailLines([line]),
+          includeRuntime && line.runtime && line.runtime !== '—' ? `Runtime: ${line.runtime}` : '',
+        ].filter(Boolean));
 
-      out.push(`📊 *${section.name.toUpperCase()} TOTAL:*`);
-      out.push(`• Target: *${sTarget}* | Actual: *${sActual}* (*${sAch}* ${sTone})`);
-      out.push(`• Weight: *${sKg} KG* | Scrap: *${sRejKg} KG* (${rejectionPctLabel(section.totals.rejectionPct)})`);
-      out.push('────────────────────');
+        if (isMultiItemLine(line) && includeItems) {
+          const parts = nestedLinesOf(line);
+          blocks.push([`*Items (${parts.length})*`, ...parts.flatMap((sub, i) => itemLines({
+            name: sub.productName || sub.item,
+            notes: [sub.itemCode, sub.packing ?? ''].filter(Boolean),
+            cartons: sub.cartons,
+            quantity: quantityText(sub.actual, (sub.uom || line.uom || 'PCS').toUpperCase()),
+            kg: sub.actualKg != null && (sub.uom || line.uom || '').toUpperCase() !== 'KG' ? `${formatNumber(sub.actualKg, 2)} KG` : '',
+          }, i))]);
+        }
+      }
+      // In the full report the summary at the top already holds this total.
+      if (mode === 'machine' && section.lines.length > 1) {
+        blocks.push([`*${section.name.toUpperCase()} TOTAL*`, ...outputLines(section.lines), ...detailLines(section.lines)]);
+      }
     }
   }
 
-  // 4. Grand Total Summary
-  out.push('');
-  out.push('━━━━━━━━━━━━━━━━━━━━');
-  out.push('🏆 *GRAND TOTAL SUMMARY*');
-  out.push('━━━━━━━━━━━━━━━━━━━━');
-  out.push(`• *Total Departments:* ${model.sections.length}`);
-  out.push(`• *Active Machines:* ${model.grand.machines}`);
-  out.push(`• *Total Target:* *${reportTotalText(model.grand, 'target')}*`);
-  out.push(`• *Total Actual Output:* *${reportTotalText(model.grand, 'actual')}*`);
-  out.push(`• *Overall Achievement:* *${reportTotalText(model.grand, 'achievement')}* ${achievementTone(model.grand.achievement) === 'up' ? '▲' : '▼'}`);
-  out.push(`• *Total Produced Weight:* *${formatNumber(model.grand.actualKg, 2)} KG*`);
-  out.push(`• *Total Scrap / Rejection:* *${formatNumber(model.grand.rejectionKg, 2)} KG* (${rejectionPctLabel(model.grand.rejectionPct)})`);
-  if (model.grand.ot > 0) {
-    out.push(`• *Total Overtime:* *${model.grand.ot.toFixed(1)} hrs*`);
+  if (model.sections.length > 1) {
+    blocks.push([
+      '━━━━━━━━━━━━━━━━━━━━',
+      '*GRAND TOTAL SUMMARY*',
+      `${plural(model.sections.length, 'department')} · ${plural(model.grand.machines, 'machine')}`,
+      ...outputLines(allLines),
+      ...detailLines(allLines),
+    ]);
   }
-  out.push('━━━━━━━━━━━━━━━━━━━━');
-  out.push(`_Report generated via PWI ERP System • ${model.generatedLabel}_`);
 
-  const bodyLines = out.slice(5, -2).join('\n');
   return renderWhatsAppTemplate('[PROD-FULL]', {
     company: getCompanyName(),
     division: model.divisionName.toUpperCase(),
     date: model.dateLabel,
-    shift_suffix: model.shiftLabel ? ` | *Shift:* ${model.shiftLabel}` : '',
-    audited: `${model.grand.machines} Machines · ${model.grand.entries} Entries · ${model.sections.length} Depts`,
-    report_body: bodyLines,
+    shift_suffix: model.shiftLabel ? `\n*Shift:* ${model.shiftLabel.replace(/^Shift:\s*/, '')}` : '',
+    audited: [plural(model.grand.machines, 'machine'), plural(model.grand.entries, 'entry').replace('entrys', 'entries'),
+      plural(model.sections.length, 'department')].join(' · '),
+    report_body: blocks.map((b) => b.join('\n')).join('\n\n'),
     generated_label: model.generatedLabel,
   });
 }

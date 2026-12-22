@@ -1,16 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import {
-  Modal,
-  Button,
-  Input,
-  Radio,
-  Space,
-  Tag,
-  Tooltip,
-  message,
-  Switch,
-  Divider,
-} from 'antd';
+import { Button, Input, Radio, Space, Switch, message, theme } from 'antd';
 import {
   WhatsAppOutlined,
   CopyOutlined,
@@ -19,6 +8,8 @@ import {
   DownloadOutlined,
   GlobalOutlined,
 } from '@ant-design/icons';
+import { DraggableResizableModal } from '../../../components/shared';
+import '../../../components/procurement/EngineeringSheetForm.css';
 import {
   DailyProductionReport,
   WhatsAppReportMode,
@@ -35,11 +26,21 @@ export interface DailyProductionWhatsAppModalProps {
   reportModel: DailyProductionReport | null;
 }
 
+/** WhatsApp shows *text* as bold and _text_ as italic; the preview does the same. */
+function whatsAppPreview(text: string): React.ReactNode[] {
+  return text.split(/(\*[^*\n]+\*|(?<![A-Za-z0-9])_[^_\n]+_(?![A-Za-z0-9]))/g).map((part, i) => {
+    if (/^\*[^*]+\*$/.test(part)) return <strong key={i}>{part.slice(1, -1)}</strong>;
+    if (/^_[^_]+_$/.test(part)) return <em key={i}>{part.slice(1, -1)}</em>;
+    return part;
+  });
+}
+
 export const DailyProductionWhatsAppModal: React.FC<DailyProductionWhatsAppModalProps> = ({
   open,
   onClose,
   reportModel,
 }) => {
+  const { token } = theme.useToken();
   const settingsVersion = useWhatsAppSettingsVersion();
   const [reportMode, setReportMode] = useState<WhatsAppReportMode>('full');
   const [phone, setPhone] = useState('');
@@ -104,181 +105,128 @@ export const DailyProductionWhatsAppModal: React.FC<DailyProductionWhatsAppModal
 
   if (!reportModel) return null;
 
+  const label: React.CSSProperties = {
+    display: 'block', marginBottom: token.marginXS, fontSize: token.fontSizeSM, fontWeight: 600, color: token.colorTextSecondary,
+  };
+  const scopes: Array<{ value: WhatsAppReportMode; name: string; help: string }> = [
+    { value: 'full', name: 'Full report', help: 'Department summary and every machine' },
+    { value: 'executive', name: 'Executive summary', help: 'Department totals only' },
+    { value: 'machine', name: 'Machine-wise', help: 'Every machine with its totals' },
+  ];
+  const machines = reportModel.grand.machines;
+
   return (
-    <Modal
+    <DraggableResizableModal
       open={open}
       onCancel={onClose}
-      width={780}
+      width={880}
+      height={760}
+      destroyOnHidden
+      minimizedTitle="Share Daily Production Report"
+      wrapClassName="engineering-sheet-window"
+      styles={{ wrapper: {
+        '--sheet-frame-fill': token.colorFillSecondary,
+        '--sheet-frame-border': token.colorBorder,
+        '--sheet-frame-surface': token.colorBgContainer,
+        '--sheet-frame-shadow': token.boxShadow,
+        '--sheet-inner-shadow': token.boxShadowSecondary,
+      } as React.CSSProperties }}
       title={
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div
-            style={{
-              background: '#dcfce7',
-              color: '#25D366',
-              width: 40,
-              height: 40,
-              borderRadius: '50%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: 22,
-              boxShadow: '0 2px 6px rgba(37,211,102,0.25)',
-            }}
-          >
-            <WhatsAppOutlined />
+        <div className="sheet-title" style={{ lineHeight: 1.35, fontVariantNumeric: 'tabular-nums' }}>
+          <div style={{ fontSize: token.fontSizeLG, fontWeight: 700, color: token.colorTextHeading }}>
+            <WhatsAppOutlined style={{ marginInlineEnd: token.marginXS, color: token.colorSuccess }} />
+            Share Daily Production Report via WhatsApp
           </div>
-          <div>
-            <div style={{ fontWeight: 800, fontSize: 16, color: '#065f46' }}>
-              Share Daily Production Report via WhatsApp
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--theme-text-muted, #64748b)', fontWeight: 400 }}>
-              {reportModel.divisionName} • {reportModel.dateLabel} • {reportModel.grand.machines} Machines
-            </div>
+          <div style={{ fontSize: token.fontSizeSM, fontWeight: 400, color: token.colorTextSecondary }}>
+            {reportModel.divisionName}, {reportModel.dateLabel.replace(/^Date:\s*/, '')}, {machines} machine{machines === 1 ? '' : 's'}
           </div>
         </div>
       }
       footer={[
-        <Button key="close" onClick={onClose} style={{ borderRadius: 6 }}>
-          Close
-        </Button>,
-        <Button
-          key="download"
-          icon={<DownloadOutlined />}
-          onClick={handleDownloadTxt}
-          style={{ borderRadius: 6 }}
-        >
-          Download .txt
-        </Button>,
+        <Button key="close" onClick={onClose}>Close</Button>,
+        <Button key="download" icon={<DownloadOutlined />} onClick={handleDownloadTxt}>Download .txt</Button>,
         <Button
           key="copy"
-          icon={copied ? <CheckOutlined style={{ color: '#10b981' }} /> : <CopyOutlined />}
+          icon={copied ? <CheckOutlined style={{ color: token.colorSuccess }} /> : <CopyOutlined />}
           onClick={handleCopy}
-          style={{ fontWeight: 600, borderRadius: 6 }}
         >
-          {copied ? 'Copied!' : 'Copy to Clipboard'}
+          {copied ? 'Copied' : 'Copy to Clipboard'}
         </Button>,
-        <Button
-          key="wa-web"
-          icon={<GlobalOutlined />}
-          onClick={handleOpenWhatsAppWeb}
-          style={{ borderRadius: 6, fontWeight: 600 }}
-          title="Open in WhatsApp Web"
-        >
-          WhatsApp Web
-        </Button>,
-        <Button
-          key="send"
-          type="primary"
-          icon={<SendOutlined />}
-          onClick={handleOpenWhatsApp}
-          style={{
-            background: '#25D366',
-            borderColor: '#25D366',
-            fontWeight: 700,
-            borderRadius: 6,
-            boxShadow: '0 2px 6px rgba(37,211,102,0.4)',
-          }}
-        >
-          Send via WhatsApp
-        </Button>,
+        <Button key="wa-web" icon={<GlobalOutlined />} onClick={handleOpenWhatsAppWeb}>WhatsApp Web</Button>,
+        <Button key="send" type="primary" icon={<SendOutlined />} onClick={handleOpenWhatsApp}>Send via WhatsApp</Button>,
       ]}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 6 }}>
-        {/* Report Scope Selector */}
-        <div style={{ background: 'var(--theme-surface-subtle, #f8fafc)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--theme-border, #e2e8f0)' }}>
-          <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 8, color: 'var(--theme-text, #1e293b)' }}>
-            Report Format & Scope:
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: token.marginLG }}>
+        <div style={{ flex: '1 1 300px', display: 'flex', flexDirection: 'column', gap: token.marginLG }}>
+          <div>
+            <span style={label}>Report format</span>
+            <Radio.Group value={reportMode} onChange={(e) => setReportMode(e.target.value)}>
+              <Space direction="vertical" size={token.marginSM}>
+                {scopes.map((scope) => (
+                  <Radio key={scope.value} value={scope.value}>
+                    <span style={{ fontWeight: 600 }}>{scope.name}</span>
+                    <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>{scope.help}</div>
+                  </Radio>
+                ))}
+              </Space>
+            </Radio.Group>
           </div>
-          <Radio.Group
-            value={reportMode}
-            onChange={(e) => setReportMode(e.target.value)}
-            style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}
-          >
-            <Radio value="full">
-              <strong>Full Report</strong> (Executive Summary + Machine Breakdown + Totals)
-            </Radio>
-            <Radio value="executive">
-              <strong>Executive Summary Only</strong> (Department Summary Only)
-            </Radio>
-            <Radio value="machine">
-              <strong>Machine-Wise Only</strong> (Detailed Machine Breakdown)
-            </Radio>
-          </Radio.Group>
-
-          <Divider style={{ margin: '10px 0 8px' }} />
-
-          <Space size={18} wrap direction="horizontal">
-            <span style={{ fontSize: 12 }}>
-              <Switch
-                size="small"
-                checked={includeRuntime}
-                onChange={setIncludeRuntime}
-                style={{ marginRight: 6 }}
-              />
-              Show Machine Runtime & Downtime
-            </span>
-            <span style={{ fontSize: 12 }}>
-              <Switch
-                size="small"
-                checked={includeItems}
-                onChange={setIncludeItems}
-                style={{ marginRight: 6 }}
-              />
-              Show Item-wise Output Breakdown
-            </span>
-          </Space>
-        </div>
-
-        {/* Optional Recipient Phone Number */}
-        <div>
-          <label style={{ display: 'block', fontWeight: 700, fontSize: 12.5, marginBottom: 4, color: 'var(--theme-text, #334155)' }}>
-            Recipient WhatsApp Number (Optional: Enter phone number or leave blank)
-          </label>
-          <Input
-            placeholder="e.g. 923001234567 (with country code, no + or spaces) or leave blank"
-            value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            prefix={<WhatsAppOutlined style={{ color: '#25D366' }} />}
-            allowClear
-            style={{ borderRadius: 6 }}
-          />
-          <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', marginTop: 4 }}>
-            💡 If left blank, WhatsApp will automatically prompt you to select any contact or group.
-          </div>
-        </div>
-
-        {/* Live Formatted Message Preview */}
-        <div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <span style={{ fontWeight: 700, fontSize: 12.5, color: 'var(--theme-text, #334155)' }}>
-              Live WhatsApp Message Preview
-            </span>
-            <Space size={6}>
-              <Tag color="cyan">{formattedText.length} characters</Tag>
-              <Tag color="success">Ready to Send</Tag>
+          <div>
+            <span style={label}>Include</span>
+            <Space direction="vertical" size={token.marginSM}>
+              <label>
+                <Switch size="small" checked={includeItems} onChange={setIncludeItems} style={{ marginInlineEnd: token.marginXS }} />
+                Items produced
+              </label>
+              <label>
+                <Switch size="small" checked={includeRuntime} onChange={setIncludeRuntime} style={{ marginInlineEnd: token.marginXS }} />
+                Machine runtime and downtime
+              </label>
             </Space>
           </div>
-          <div
-            style={{
-              background: '#0b141a',
-              color: '#e9edef',
-              padding: '14px 16px',
-              borderRadius: 8,
-              maxHeight: 340,
-              overflowY: 'auto',
-              fontFamily: 'Consolas, Monaco, "Courier New", monospace',
-              fontSize: 12,
-              lineHeight: 1.6,
-              whiteSpace: 'pre-wrap',
-              border: '1px solid #1f2c34',
-              boxShadow: 'inset 0 1px 3px rgba(0,0,0,0.5)',
-            }}
-          >
-            {formattedText}
+          <div>
+            <label htmlFor="daily-report-whatsapp-number" style={label}>WhatsApp number (optional)</label>
+            <Input
+              id="daily-report-whatsapp-number"
+              placeholder="923001234567"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              allowClear
+            />
+            <div style={{ marginTop: token.marginXXS, fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
+              Include the country code. Leave blank to choose a contact or group in WhatsApp.
+            </div>
+          </div>
+        </div>
+
+        <div style={{ flex: '1 1 380px', minWidth: 0 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontVariantNumeric: 'tabular-nums' }}>
+            <span style={label}>Message preview</span>
+            <span style={{ ...label, fontWeight: 400 }}>{formattedText.length.toLocaleString('en-US')} characters</span>
+          </div>
+          {/* Phone width, so lines wrap here as they will in the chat. */}
+          <div style={{ padding: token.paddingSM, borderRadius: token.borderRadiusLG, background: token.colorFillTertiary }}>
+            <div
+              style={{
+                maxWidth: 380,
+                marginInlineStart: 'auto',
+                padding: token.paddingSM,
+                borderRadius: token.borderRadiusLG,
+                background: token.colorSuccessBg,
+                color: token.colorText,
+                fontSize: token.fontSize,
+                lineHeight: 1.5,
+                whiteSpace: 'pre-wrap',
+                overflowWrap: 'anywhere',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {whatsAppPreview(formattedText)}
+            </div>
           </div>
         </div>
       </div>
-    </Modal>
+    </DraggableResizableModal>
   );
 };
 

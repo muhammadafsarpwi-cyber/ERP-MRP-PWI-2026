@@ -1,5 +1,5 @@
 import { AreaBreakdownMachine, getMachineBreakdownState, listMachinesUnderBreakdown, MachineBreakdownState } from '../../maintenance/services/machine-breakdown.util';
-import { consolidatePackingBatches, PACKING_DOCUMENT_KEY_SQL, SPOKE_PACKING_BATCH_SQL } from './packing-consolidation.util';
+import { consolidatePackingBatches, PACKING_DOCUMENT_KEY_SQL, SPOKE_PACKING_BATCH_SQL, withPackingShiftHours } from './packing-consolidation.util';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { exactPackingSocPatterns, isCustomerPackingSoc, packingSoc, packingSocOptions, requirePackingSoc } from './production-open-stock.service';
 import { normalizeSoc as normalizePackingSoc, toGrs } from '../../sales/services/sales-delivery-packing-gate';
@@ -888,6 +888,7 @@ export class ProductionEntryService {
   }
 
   private async hydrateListEntries(data: ProductionEntry[], companyId: string): Promise<void> {
+    data.forEach(withPackingShiftHours);
     await populateAuditNames(this.entryRepo.manager.connection, data);
     await this.hydrateMasterTargetRates(data);
     await this.hydrateNestedItems(data);
@@ -1381,7 +1382,8 @@ export class ProductionEntryService {
                 pe.target_quantity, pe.actual_quantity, pe.scrap_quantity,
                 COALESCE(pe.process_scrap_kg, 0) AS process_scrap_kg,
                 pe.running_hours, pe.downtime_hours,
-                COALESCE(NULLIF(sh.planned_hours, 0), pe.running_hours + pe.downtime_hours) AS planned_hours,
+                CASE WHEN ${SPOKE_PACKING_BATCH_SQL} AND sh.planned_hours >= 12 THEN 8 + GREATEST(${OVERTIME_SUM_SQL}, 0)
+                     ELSE COALESCE(NULLIF(sh.planned_hours, 0), pe.running_hours + pe.downtime_hours) END AS planned_hours,
                 ${SPOKE_PACKING_BATCH_SQL} AS is_packing,
                 ${PACKING_DOCUMENT_KEY_SQL} AS document_key
            FROM production_entries pe

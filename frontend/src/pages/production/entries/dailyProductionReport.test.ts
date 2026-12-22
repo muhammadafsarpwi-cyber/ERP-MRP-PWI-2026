@@ -1433,41 +1433,49 @@ describe('Daily Production Report — WhatsApp message export', () => {
     expect(waText).toContain('MACHINE-WISE PRODUCTION BREAKDOWN');
     expect(waText).toContain('ST-01');
     expect(waText).toContain('SW-01');
-    expect(waText).toContain('STRAIGHTENER TOTAL');
-    expect(waText).toContain('SWAGGING TOTAL');
 
     // Grand total check
     expect(waText).toContain('GRAND TOTAL SUMMARY');
-    expect(waText).toContain('Total Target:');
-    expect(waText).toContain('Total Actual Output:');
+    expect(waText).toContain('2,750 / 3,000 PCS (91.7%)* ▲');
+    expect(waText).not.toContain('▲ ▲');
   });
 
-  it('supports executive-only mode', () => {
-    const rows = [
-      makeRow({ department: { name: 'Straightener' }, machineNo: 'ST-01', actualQuantity: 500 }),
-    ];
-    const m = buildDailyProductionReport(rows, opts());
-    const waText = buildDailyProductionWhatsApp(m, { mode: 'executive' });
+  const twoMachines = () => buildDailyProductionReport([
+    makeRow({ department: { name: 'Straightener' }, machineNo: 'ST-01', actualQuantity: 500 }),
+    makeRow({ department: { name: 'Straightener' }, machineNo: 'ST-02', actualQuantity: 400 }),
+  ], opts());
 
+  it('supports executive-only mode', () => {
+    const waText = buildDailyProductionWhatsApp(twoMachines(), { mode: 'executive' });
     expect(waText).toContain('EXECUTIVE DEPARTMENT SUMMARY');
     expect(waText).not.toContain('MACHINE-WISE PRODUCTION BREAKDOWN');
-    expect(waText).toContain('GRAND TOTAL SUMMARY');
+    expect(waText).not.toContain('GRAND TOTAL SUMMARY'); // one department: its summary is the total
   });
 
   it('supports machine-only mode', () => {
-    const rows = [
-      makeRow({ department: { name: 'Straightener' }, machineNo: 'ST-01', actualQuantity: 500 }),
-    ];
-    const m = buildDailyProductionReport(rows, opts());
-    const waText = buildDailyProductionWhatsApp(m, { mode: 'machine' });
-
+    const waText = buildDailyProductionWhatsApp(twoMachines(), { mode: 'machine' });
     expect(waText).not.toContain('EXECUTIVE DEPARTMENT SUMMARY');
     expect(waText).toContain('MACHINE-WISE PRODUCTION BREAKDOWN');
     expect(waText).toContain('ST-01');
-    expect(waText).toContain('GRAND TOTAL SUMMARY');
+    expect(waText).toContain('STRAIGHTENER TOTAL');
+  });
+
+  it('states a single packing entry once, with cartons beside pieces', () => {
+    const batch = (cartons: number, packingModeLabel: string) => ({
+      itemCode: 'SPI-FG-SPK-006', itemName: 'Spoke 300X17', uomCode: 'PCS', actualQuantity: cartons * 1440,
+      weightPerPiece: 0.0146, cartons, packingModeLabel, batchNo: 'PKG-2026-0001',
+    });
+    const waText = buildDailyProductionWhatsApp(buildDailyProductionReport([makeRow({
+      department: { name: 'Spoke Packing' }, machine: null, machineNo: 'HAND-PACK', uom: { code: 'PCS' },
+      shift: { name: 'General Shift (D)', plannedHours: 8 }, runningHours: 8, downtimeHours: 0,
+      targetQuantity: 180000, actualQuantity: 82080,
+      nestedItems: [batch(18, 'Without Nipple'), batch(25, 'Only Inner Packing'), batch(14, 'Only Outer Packing')],
+    })], opts()));
+    expect(waText.split('57 / 125 CTN · 82,080 / 180,000 PCS (45.6%)')).toHaveLength(2);
+    expect(waText).toContain('18 CTN · 25,920 PCS');
+    expect(waText).not.toContain('SUMMARY');
   });
 });
-
 
 describe('buildDirectorSummaryWhatsApp', () => {
   it('formats executive department summary cleanly for Directors', () => {
