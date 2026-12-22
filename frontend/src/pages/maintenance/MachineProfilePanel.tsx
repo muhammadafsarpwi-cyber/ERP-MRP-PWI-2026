@@ -4,6 +4,7 @@ import { ToolOutlined, WarningOutlined, CheckCircleOutlined, ClockCircleOutlined
 import apiService from '../../services/api';
 import { StatusBadge } from '../../components/shared';
 import { label } from './jobCards.types';
+import { formatHoursMinutes } from './machineShiftPlan';
 
 const { Text } = Typography;
 
@@ -20,16 +21,7 @@ type MachineStats = {
   recentCards: Record<string, any>[];
 };
 
-const formatDuration = (minutes: number): string => {
-  if (!minutes || minutes <= 0) return '—';
-  if (minutes < 60) return `${minutes}m`;
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  if (h < 24) return m > 0 ? `${h}h ${m}m` : `${h}h`;
-  const d = Math.floor(h / 24);
-  const rh = h % 24;
-  return rh > 0 ? `${d}d ${rh}h` : `${d}d`;
-};
+const formatDuration = (minutes: number): string => (!minutes || minutes <= 0 ? '—' : formatHoursMinutes(minutes));
 
 export const MachineProfilePanel: React.FC<{ machineId: string; compact?: boolean }> = ({ machineId, compact }) => {
   const [stats, setStats] = useState<MachineStats | null>(null);

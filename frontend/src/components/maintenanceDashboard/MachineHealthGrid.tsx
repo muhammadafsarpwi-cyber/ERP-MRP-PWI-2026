@@ -129,8 +129,8 @@ export function MachineHealthGrid({ machines, open, watchlist, inspect }: {
                     <span className="md-label">Availability</span>
                     <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{avail == null ? '—' : `${fmt(avail, 1)}%`}</strong>
                   </div>
-                  <Tooltip title={avail == null ? 'No running hours on record for this machine.'
-                    : `Uptime ${fmt(avail, 1)}% · Breakdown downtime ${fmt(m.downtime, 1)} h`}>
+                  <Tooltip title={avail == null ? 'No planned hours in this period for this machine.'
+                    : `Uptime ${fmt(avail, 1)}% · ${fmt(m.lost, 1)} h lost of ${fmt(m.hours, 0)} planned h · Breakdown downtime ${fmt(m.downtime, 1)} clock h`}>
                     <div className="md-mh-bar" aria-hidden>
                       {avail != null && <>
                         <span style={{ width: `${Math.max(0, Math.min(100, avail))}%`, background: t.colorSuccess }} />
@@ -138,6 +138,7 @@ export function MachineHealthGrid({ machines, open, watchlist, inspect }: {
                       </>}
                     </div>
                   </Tooltip>
+                  {m.plan && <small className="md-clip">{m.plan}</small>}
                 </div>
                 <div className="md-mh-metrics">
                   <div><span className="md-label">MTTR</span><strong>{hours(m.mttr)}</strong></div>

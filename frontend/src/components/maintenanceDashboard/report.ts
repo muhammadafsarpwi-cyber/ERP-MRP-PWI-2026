@@ -20,7 +20,7 @@ function sheets(s: Summary): Sheet[] {
     rows: [
       ['MTTR (Mean Time To Repair)', round(s.mttr), 'h', `${s.repairs} finished breakdown repairs`],
       ['MTBF (Mean Time Between Failures)', round(s.mtbf), 'h', `${s.breakdowns} breakdowns · ${s.machineCount} machines`],
-      ['Fleet Availability', round(s.availability), '%', `${fmt(s.downtimeHours)} h downtime of ${fmt(s.fleetHours)} h`],
+      ['Fleet Availability', round(s.availability), '%', `${fmt(s.lostHours)} h lost of ${fmt(s.fleetHours)} planned h`],
       ['Open / Active Job Cards', s.open.total, 'Job cards', `Reported ${s.open.reported} · Started ${s.open.started} · Pending Review ${s.open.review}`],
       ['PM Schedule Compliance', round(s.pm.compliance), '%', `On-Time ${s.pm.onTime} · Late ${s.pm.late} · Overdue ${s.pm.overdue}`],
       ['Maintenance Cost', round(s.cost.total), 'PKR', `Spare parts PKR ${fmt(s.cost.parts)}`],
@@ -49,8 +49,8 @@ function sheets(s: Summary): Sheet[] {
       rows: s.queue.map(q => [q.jobCardNo, q.machine, q.priority, q.status.replace(/_/g, ' '), q.type, round(q.ageHours)]), totals: [] },
     { name: 'PM Watchlist', columns: ['Machine', 'PM Plan', 'Scheduled Date', 'Status', 'Days'],
       rows: s.watchlist.map(w => [w.machine, w.plan, w.date, w.status, w.days]), totals: [] },
-    { name: 'Monthly MTTR & MTBF', columns: ['Month', 'Breakdowns', 'Repairs', 'MTTR (h)', 'MTBF (h)', 'Downtime (h)', 'Availability %'],
-      rows: s.trend.map(r => [r.month, r.breakdowns, r.repairs, round(r.mttr), round(r.mtbf), round(r.downtime), round(r.availability)]),
+    { name: 'Monthly MTTR & MTBF', columns: ['Month', 'Breakdowns', 'Repairs', 'MTTR (h)', 'MTBF (h)', 'Downtime (h)', 'Planned Hours Lost', 'Availability %'],
+      rows: s.trend.map(r => [r.month, r.breakdowns, r.repairs, round(r.mttr), round(r.mtbf), round(r.downtime), round(r.lost), round(r.availability)]),
       totals: [] },
     matrixSheet('Department Reliability', s.departments, true),
     matrixSheet('Machine Reliability', s.reliability, false),
@@ -62,16 +62,16 @@ function sheets(s: Summary): Sheet[] {
 
 function matrixSheet(name: string, rows: ReliabilityRow[], departments: boolean): Sheet {
   const body: Cell[][] = rows.map(r => [
-    ...(departments ? [r.name, r.machines ?? 0] : [r.code || '—', r.name, r.department]),
-    r.breakdowns, round(r.downtime), round(r.mttr), round(r.mtbf), round(r.availability), round(r.partsCost),
+    ...(departments ? [r.name, r.machines ?? 0] : [r.code || '—', r.name, r.department, r.plan?.replace('Plan: ', '') ?? '—']),
+    r.breakdowns, round(r.downtime), round(r.hours), round(r.lost), round(r.mttr), round(r.mtbf), round(r.availability), round(r.partsCost),
   ]);
-  const lead = departments ? 2 : 3;
+  const lead = departments ? 2 : 4;
   return {
     name,
-    columns: [...(departments ? ['Department', 'Machines'] : ['Machine Code', 'Machine', 'Department']),
-      'Breakdowns', 'Total Downtime (h)', 'MTTR (h)', 'MTBF (h)', 'Availability %', 'Spare Parts Cost (PKR)'],
+    columns: [...(departments ? ['Department', 'Machines'] : ['Machine Code', 'Machine', 'Department', 'Shift Plan']),
+      'Breakdowns', 'Total Downtime (h)', 'Planned Hours', 'Planned Hours Lost', 'MTTR (h)', 'MTBF (h)', 'Availability %', 'Spare Parts Cost (PKR)'],
     rows: body,
-    totals: [['Total', ...Array(lead - 1).fill(''), sum(body, lead), round(sum(body, lead + 1)), '', '', '', round(sum(body, lead + 5))]],
+    totals: [['Total', ...Array(lead - 1).fill(''), sum(body, lead), round(sum(body, lead + 1)), round(sum(body, lead + 2)), round(sum(body, lead + 3)), '', '', '', round(sum(body, lead + 7))]],
   };
 }
 

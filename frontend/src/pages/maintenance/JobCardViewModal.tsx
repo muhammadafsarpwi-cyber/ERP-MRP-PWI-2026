@@ -13,6 +13,7 @@ import { StatusBadge } from '../../components/shared';
 import { JobCard, JOB_CARD_BASE, label, errorText, rowsOf } from './jobCards.types';
 import { jobCardTechnicianName, partUnitText } from './jobCardFrame';
 import './maintTheme.css';
+import { ShiftPlanHint } from './machineShiftPlan';
 import { TimeMetricsPanel, JobCardTimeMetrics } from './JobCardTimeBreakdown';
 import { fetchJobCardCost, formatRs, sourceTag, JobCardCostSummary } from './jobCardCost';
 
@@ -250,7 +251,9 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
 
           {/* Time Breakdown */}
           <div style={{ marginBottom: 14 }}>
-            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--theme-text)', marginBottom: 6 }}>Time Breakdown</div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--theme-text)', marginBottom: 6, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+              Time Breakdown <ShiftPlanHint machineId={card.machineId} />
+            </div>
             <TimeMetricsPanel metrics={(card as any).timeMetrics as JobCardTimeMetrics | undefined} />
           </div>
 

@@ -73,6 +73,7 @@ import './maintTheme.css';
 import { maintenanceCache } from './maintenanceCache';
 import { usePermission } from '../../hooks/usePermission';
 import { askReason } from '../../utils/askReason';
+import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { useModalDock } from '../../components/shared/GlobalModalWindows';
 import { confirmJobCardCost } from './jobCardCost';
 import { isMaintenanceMaterialItem } from '../../utils/storeItemScope';
@@ -108,6 +109,7 @@ import {
   type StoreStock,
 } from './jobCardPartSources';
 
+const formatDuration = (minutes: number): string => (minutes < 1 ? '< 1m' : formatHoursMinutes(minutes));
 const uName = (u: any) => (u && (u.displayName || u.fullName || u.firstName || u.email || u.userName)) || '—';
 const companyName = (c: any) => (c && (c.legalName || c.tradeName || c.companyCode || c.name)) || 'Company unavailable';
 const techLabel = (r: any) => jobCardTechnicianName(r);
@@ -824,17 +826,6 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     }
   }, [itemsList]);
 
-  // Duration Formatter Helper
-  const formatDuration = useCallback((minutes: number): string => {
-    if (minutes < 1) return '< 1m';
-    if (minutes < 60) return `${minutes}m`;
-    const hrs = Math.floor(minutes / 60);
-    const mins = minutes % 60;
-    if (hrs < 24) return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
-    const days = Math.floor(hrs / 24);
-    const remHrs = hrs % 24;
-    return remHrs > 0 ? `${days}d ${remHrs}h` : `${days}d`;
-  }, []);
 
   // ── 4-Component Timing Calculation ──────────────────────────────────────
   const timingMetrics = useMemo(() => {
@@ -1978,7 +1969,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     const start = new Date(activeCard.startedAt).getTime();
     const diffMins = Math.max(0, Math.round((nowTick - start) / 60000));
     return formatDuration(diffMins);
-  }, [activeCard?.startedAt, nowTick, formatDuration]);
+  }, [activeCard?.startedAt, nowTick]);
 
   // Enhanced 7-Stage Lifecycle Stepper with dynamic bold styling & colors
   const sevenSteps = useMemo(() => {
@@ -2220,7 +2211,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         status: s6,
       },
     ];
-  }, [activeCard, cardTechnicians, currentStatus, formatDuration, timingMetrics, liveWorkingDuration]);
+  }, [activeCard, cardTechnicians, currentStatus, timingMetrics, liveWorkingDuration]);
 
   const activeStepIndex = useMemo(() => {
     const cur = currentStatus;
@@ -3138,6 +3129,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           <div style={{ marginTop: 8 }}>
                             <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: 'var(--theme-text-muted)', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
                               <ClockCircleOutlined style={{ color: 'var(--maint-info-fg)' }} /> Lifecycle Timing Breakdown (6 Key Metrics)
+                              <ShiftPlanHint machineId={activeCard?.machineId} style={{ marginInlineStart: 'auto' }} />
                             </div>
                             <div className="erp-jc-timing-grid" style={{ marginBottom: 0 }}>
                               <div className="erp-jc-timing-box erp-jc-timing-box--wait">
@@ -3673,6 +3665,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                               <div style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)' }}>
                                 Ticket Logged: {activeCard?.requestedAt ? dayjs(activeCard.requestedAt).format('DD MMM YYYY, hh:mm A') : '—'}
                               </div>
+                              <ShiftPlanHint machineId={activeCard?.machineId} />
                             </div>
                           </div>
                           {timingMetrics.waitMinutes >= 120 ? (
@@ -3837,6 +3830,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                   {currentMode === 'close' && (
                     <>
                       {/* 4-Component Timing Breakdown Strip */}
+                      <ShiftPlanHint machineId={activeCard?.machineId} style={{ marginBottom: 8 }} />
                       <div className="erp-jc-timing-grid">
                         <div className="erp-jc-timing-box erp-jc-timing-box--wait">
                           <div className="erp-jc-timing-box-header" style={{ color: 'var(--maint-info-fg)' }}>
@@ -4132,6 +4126,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                       })()}
 
                       {/* 6-Component Timing Breakdown Strip */}
+                      <ShiftPlanHint machineId={activeCard?.machineId} style={{ marginBottom: 8 }} />
                       <div className="erp-jc-timing-grid">
                         <div className="erp-jc-timing-box erp-jc-timing-box--wait">
                           <div className="erp-jc-timing-box-header" style={{ color: 'var(--maint-info-fg)' }}>
@@ -5182,6 +5177,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                     {/* Live Timing Breakdown */}
                     <div className="erp-jc-ticket-row">
                       <div className="erp-jc-ticket-label">LIFECYCLE TIMINGS BREAKDOWN</div>
+                      <ShiftPlanHint machineId={activeCard?.machineId} style={{ marginBottom: 6 }} />
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                         <div style={{ background: 'var(--theme-surface-alt, #0f172a)', padding: '6px 8px', borderRadius: 6, border: '1px solid var(--theme-border, #1e293b)' }}>
                           <div style={{ fontSize: 10, color: 'var(--theme-text-muted, #94a3b8)' }}>1. Response Wait</div>

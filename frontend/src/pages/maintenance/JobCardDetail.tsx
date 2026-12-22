@@ -12,6 +12,7 @@ import { JOB_CARD_BASE, JOB_CARD_FLOW, NEXT_ACTION_LABEL, STATUS_DESCRIPTION,
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
 import { JobCardField, JobCardSheetBody, isExternalTechnicianRow, jobCardTechnicianName } from './jobCardFrame';
 import { MachineProfilePanel } from './MachineProfilePanel';
+import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { SparePartsPanel } from './SparePartsPanel';
 import { confirmJobCardCost } from './jobCardCost';
 
@@ -38,8 +39,7 @@ const durText = (from?: string, toMs?: number) => {
   if (Number.isNaN(f) || toMs === undefined || toMs === null || toMs < f) return '—';
   const mins = Math.round((toMs - f) / 60000);
   if (mins < 1) return '<1m';
-  const d = Math.floor(mins / 1440); const h = Math.floor((mins % 1440) / 60); const m = mins % 60;
-  return [d ? `${d}d` : '', h ? `${h}h` : '', m ? `${m}m` : ''].filter(Boolean).join(' ') || `${mins}m`;
+  return formatHoursMinutes(mins);
 };
 
 const HEADER_EP: Record<string, string> = {
@@ -426,15 +426,7 @@ export const JobCardDetail: React.FC = () => {
                 let dur = '';
                 if (startTs !== null && endTs !== null && endTs >= startTs) {
                   const mins = Math.round((endTs - startTs) / 60000);
-                  if (mins >= 1) {
-                    const d = Math.floor(mins / 1440); const rem = mins % 1440;
-                    const hh = Math.floor(rem / 60); const mm = rem % 60;
-                    const parts: string[] = [];
-                    if (d > 0) parts.push(`${d}d`);
-                    if (hh > 0) parts.push(`${hh}h`);
-                    if (mm > 0) parts.push(`${mm}m`);
-                    dur = parts.join(' ') || `${mins}m`;
-                  } else { dur = `${mins}m`; }
+                  dur = formatHoursMinutes(mins);
                 }
                 return {
                   color: h.toStatus === 'REJECTED' || h.toStatus === 'CANCELLED' ? 'red' : h.toStatus === 'APPROVED' ? 'green' : 'blue',
@@ -603,7 +595,7 @@ export const JobCardDetail: React.FC = () => {
     >
       <JobCardSheetBody>
         <Form className="jc-form-grid" form={completeForm} layout="vertical" onFinish={submitComplete}>
-          <Card size="small" title="Time Summary" style={{ marginBottom: 16 }}>
+          <Card size="small" title="Time Summary" extra={<ShiftPlanHint machineId={card.machineId} />} style={{ marginBottom: 16 }}>
             <Descriptions size="small" column={{ xs: 1, sm: 2 }}>
               <Descriptions.Item label="Opened">{fmtDt(card.requestedAt || card.createdAt)}</Descriptions.Item>
               <Descriptions.Item label="Started">{fmtDt(card.startedAt)}</Descriptions.Item>
@@ -663,7 +655,7 @@ export const JobCardDetail: React.FC = () => {
           <div style={{ marginTop: 8 }}><Typography.Text type="secondary">Complaint: </Typography.Text>{card.complaint}</div>
           <div style={{ marginTop: 4 }}><Typography.Text type="secondary">Assigned Technician(s): </Typography.Text>{technicianRows.length ? technicianRows.map((t: any) => <Tag key={t.id} style={{ marginInlineEnd: 4 }}>{techLabel(t)}</Tag>) : '—'}</div>
         </Card>
-        <Card size="small" title="Time Summary" style={{ marginBottom: 16 }}>
+        <Card size="small" title="Time Summary" extra={<ShiftPlanHint machineId={card.machineId} />} style={{ marginBottom: 16 }}>
           <Descriptions size="small" column={{ xs: 1, sm: 2 }}>
             <Descriptions.Item label="Opened">{fmtDt(card.requestedAt || card.createdAt)}</Descriptions.Item>
             <Descriptions.Item label="Started">{fmtDt(card.startedAt)}</Descriptions.Item>

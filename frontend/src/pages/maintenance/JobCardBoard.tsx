@@ -7,6 +7,7 @@ import {
 import type { JobCard } from './jobCards.types';
 import { label } from './jobCards.types';
 import { isExternalTechnicianRow, jobCardTechnicianName } from './jobCardFrame';
+import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 
 export type JobCardViewMode = 'table' | 'cards' | 'board';
 
@@ -24,15 +25,7 @@ export type BoardAction = { label: string; mode: 'start' | 'complete' | 'review'
 const ms = (v?: string | null) => { if (!v) return null; const n = new Date(v).getTime(); return Number.isFinite(n) ? n : null; };
 const DONE = new Set(['PENDING_VERIFICATION', 'VERIFIED', 'COMPLETED', 'CLOSED', 'APPROVED']);
 
-function duration(minutes: number) {
-  const m = Math.max(0, Math.round(minutes));
-  if (m < 1) return '< 1m';
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
-  const d = Math.floor(h / 24);
-  return h % 24 ? `${d}d ${h % 24}h` : `${d}d`;
-}
+const duration = (minutes: number) => (minutes < 0.5 ? '< 1m' : formatHoursMinutes(minutes));
 
 /** Elapsed: reported to finished (or now). Working: logged active work, else started to finished (or now). */
 function cardTimes(c: JobCard, now: number) {
@@ -122,7 +115,7 @@ export function JobCardBoardStyles() {
       .jcb-tech{padding:1px 8px;border-radius:12px;font-size:${t.fontSizeSM}px;background:${t.colorFillTertiary};color:${t.colorText};white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
       .jcb-tech.is-external{background:${t.colorWarningBg};color:${t.colorWarningText};border:1px solid ${t.colorWarningBorder}}
       .jcb-times{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px 10px;border-radius:10px;background:${t.colorFillAlter}}
-      .jcb-times strong{display:block;font-size:${t.fontSize}px;font-weight:700;color:${t.colorText}}
+      .jcb-times strong{display:block;font-variant-numeric:tabular-nums;font-size:${t.fontSize}px;font-weight:700;color:${t.colorText}}
       .jcb-actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;border-top:1px solid ${t.colorBorderSecondary};padding-top:10px}
       @media(max-width:1300px){.jcb-board{grid-template-columns:repeat(4,minmax(260px,1fr))}}
       @media(max-width:640px){.jcb-board{grid-template-columns:repeat(4,minmax(85vw,1fr));scroll-snap-type:x mandatory}.jcb-col{scroll-snap-align:start}.jcb-list{max-height:none}}
@@ -201,6 +194,7 @@ export function JobCardBoard({ rows, counts, actionFor, onView, machineOf }: {
                     <div className="jcb-times">
                       <div><span className="jcb-label">Elapsed</span><strong>{times.elapsed == null ? '—' : duration(times.elapsed)}</strong></div>
                       <div><span className="jcb-label">Working</span><strong>{times.working == null ? 'Not started' : duration(times.working)}</strong></div>
+                      <ShiftPlanHint machineId={card.machineId} style={{ gridColumn: '1 / -1' }} />
                     </div>
                     <div className="jcb-actions">
                       <Button size="small" icon={<EyeOutlined />} onClick={() => onView(card)}>View</Button>

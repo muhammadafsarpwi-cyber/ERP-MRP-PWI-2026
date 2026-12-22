@@ -24,6 +24,7 @@ import { usePermission } from '../../hooks/usePermission';
 import { askReason } from '../../utils/askReason';
 import { confirmJobCardCost } from './jobCardCost';
 import { TimeMetricsInline } from './JobCardTimeBreakdown';
+import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { JobCardViewModal } from './JobCardViewModal';
 import {
   JOB_CARD_BASE, JOB_CARD_STATUSES, JOB_CARD_PRIORITIES, MAINTENANCE_TYPES,
@@ -167,18 +168,16 @@ const technicianNames = (r: JobCard) => {
   }).join(', ') : '';
 };
 
-export const formatDuration = (minutes: number): string => {
-  if (minutes < 1) return '< 1m';
-  if (minutes < 60) return `${minutes}m`;
-  const hrs = Math.floor(minutes / 60);
-  const mins = minutes % 60;
-  if (hrs < 24) return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
-  const days = Math.floor(hrs / 24);
-  const remHrs = hrs % 24;
-  return remHrs > 0 ? `${days}d ${remHrs}h` : `${days}d`;
-};
+const formatDuration = (minutes: number): string => (minutes < 1 ? '< 1m' : formatHoursMinutes(minutes));
 
-const JobCardDowntimeCell: React.FC<{ card: JobCard }> = ({ card }) => {
+const JobCardDowntimeCell: React.FC<{ card: JobCard }> = ({ card }) => (
+  <>
+    <JobCardDowntime card={card} />
+    <ShiftPlanHint machineId={card.machineId} style={{ marginTop: 2 }} />
+  </>
+);
+
+const JobCardDowntime: React.FC<{ card: JobCard }> = ({ card }) => {
   const reqTime = card.requestedAt ? new Date(card.requestedAt).getTime() : null;
   const startTime = card.startedAt ? new Date(card.startedAt).getTime() : null;
   const endTime = (card.completedAt || card.closedAt) ? new Date(card.completedAt || card.closedAt).getTime() : null;

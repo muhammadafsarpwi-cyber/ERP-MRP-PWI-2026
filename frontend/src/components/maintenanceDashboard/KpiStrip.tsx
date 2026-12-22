@@ -28,19 +28,19 @@ export function KpiStrip({ summary: s }: { summary: Summary }) {
     {
       key: 'availability', label: 'Fleet Availability %', value: s.availability == null ? '—' : fmt(s.availability, 1),
       unit: s.availability == null ? undefined : '%', icon: <ToolOutlined />, accent: t.green6, health: grade(s.availability, 95, 85),
-      hint: 'Calendar hours of active machines less breakdown downtime, as a share of calendar hours. Healthy at 95% or more; At Risk under 85%.',
-      note: `${fmt(s.downtimeHours, 1)} h downtime of ${fmt(s.fleetHours, 0)} h`,
+      hint: 'Planned hours of active machines (each on its own Machine Targets shift plan) less planned hours lost to breakdowns, as a share of planned hours. Healthy at 95% or more; At Risk under 85%.',
+      note: `${fmt(s.lostHours, 1)} h lost of ${fmt(s.fleetHours, 0)} planned h`,
     },
     {
       key: 'mttr', label: 'MTTR · Avg Repair Time', value: hours(s.mttr), unit: s.mttr == null ? undefined : 'h',
       icon: <FieldTimeOutlined />, accent: t.colorPrimary, health: grade(s.mttr, 4, 8, true),
-      hint: 'Average hours from breakdown report to repair, over completed and closed breakdown job cards. Healthy at 4 h or less; At Risk above 8 h.',
+      hint: 'Average clock hours from breakdown report to repair, over completed and closed breakdown job cards. Healthy at 4 h or less; At Risk above 8 h.',
       note: s.repairs ? `${fmt(s.repairs, 0)} completed / closed repair${s.repairs === 1 ? '' : 's'}` : 'No completed breakdown repairs',
     },
     {
       key: 'mtbf', label: 'MTBF · Reliability Interval', value: hours(s.mtbf), unit: s.mtbf == null ? undefined : 'h',
-      icon: <DashboardOutlined />, accent: t.cyan6, health: grade(s.mtbf, 168, 72),
-      hint: 'Machine running hours (calendar hours less breakdown downtime) per breakdown. Healthy at one week (168 h) or more; At Risk under 72 h.',
+      icon: <DashboardOutlined />, accent: t.cyan6, health: grade(s.mtbf, 7 * s.dailyHours, 3 * s.dailyHours),
+      hint: `Planned running hours (Machine Targets shift plan less hours lost to breakdowns) per breakdown. Healthy at 7 planned days (${fmt(7 * s.dailyHours, 0)} h) or more; At Risk under 3 (${fmt(3 * s.dailyHours, 0)} h).`,
       note: s.breakdowns ? `${fmt(s.breakdowns, 0)} breakdown${s.breakdowns === 1 ? '' : 's'} · ${fmt(s.machineCount, 0)} machines` : 'No breakdowns in the period',
     },
     {

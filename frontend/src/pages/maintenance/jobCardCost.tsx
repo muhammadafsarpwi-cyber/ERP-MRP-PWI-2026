@@ -2,6 +2,7 @@ import React from 'react';
 import { Modal, Tag, Typography } from 'antd';
 import apiService from '../../services/api';
 import { JOB_CARD_BASE, errorText } from './jobCards.types';
+import { formatHoursMinutes } from './machineShiftPlan';
 
 /** One spare part / material line on a job card, as costed by the server. */
 export interface JobCardCostLine {
@@ -37,14 +38,7 @@ export interface JobCardCostConfirmation {
 export const formatRs = (n: number | string | null | undefined): string =>
   `Rs ${Number(n || 0).toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-export const formatMinutes = (m: number | null | undefined): string => {
-  const v = Math.max(0, Math.round(Number(m || 0)));
-  if (v < 60) return `${v}m`;
-  const d = Math.floor(v / 1440);
-  const h = Math.floor((v % 1440) / 60);
-  const mm = v % 60;
-  return d > 0 ? `${d}d ${h}h${mm ? ` ${mm}m` : ''}` : `${h}h${mm ? ` ${mm}m` : ''}`;
-};
+export const formatMinutes = formatHoursMinutes;
 
 export const sourceTag = (source?: string | null) => {
   const src = String(source || '').toUpperCase();
