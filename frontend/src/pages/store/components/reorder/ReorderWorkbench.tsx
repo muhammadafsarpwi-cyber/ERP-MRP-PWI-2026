@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, Button, Card, Empty, InputNumber, Space, Table, Tag, Tooltip, theme } from 'antd';
+import { Alert, App, Button, Card, Dropdown, Empty, InputNumber, Space, Table, Tag, Tooltip, theme } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
-  ApartmentOutlined, FileAddOutlined, FileExcelOutlined, FilePdfOutlined, PrinterOutlined, ReloadOutlined, ShopOutlined,
+  ApartmentOutlined, DownOutlined, FileAddOutlined, FileExcelOutlined, FilePdfOutlined, PrinterOutlined, ReloadOutlined, ShopOutlined,
   StockOutlined, TeamOutlined, UserOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -10,10 +10,12 @@ import { useNavigate } from 'react-router-dom';
 import PageHeader from '../../../../components/shared/PageHeader';
 import { usePermission } from '../../../../hooks/usePermission';
 import apiService from '../../../../services/api';
+import { tabSessionCache } from '../../../../services/tabSessionCache';
+import { useUserStore } from '../../../../store/userStore';
+import type { StoreRequisitionDraft } from '../../../procurement/PurchaseRequisitionManagement';
 import StoreFilterBar, { type StoreFilterValues } from '../StoreFilterBar';
 import PartyBadges from './PartyBadges';
 import PillSwitch from './PillSwitch';
-import ReorderRequisitionSheet, { type ReorderSelection } from './ReorderRequisitionSheet';
 import StockLevelBar from './StockLevelBar';
 import {
   describeOpenOrder, errorText, fetchParties, fetchWorkbench, formatQty, formatTotals, partyLabel, totalsByUnit, UNLINKED,
@@ -25,15 +27,19 @@ type View = 'TO_ORDER' | 'ON_ORDER' | 'ALL';
 interface StoreOption { id: string; storeCode: string; storeName: string; divisionId?: string | null; status?: string }
 interface DivisionOption { id: string; name: string }
 
+/** Selections and typed quantities of the other stores, kept while a requisition form is open. */
+interface PendingOrder { keys: React.Key[]; edited: Record<string, number | null> }
+const PENDING_KEY = '/store/low-stock';
+
 const inView = (row: ReorderRow, view: View) => view === 'ALL'
   || (view === 'ON_ORDER' ? row.openOrders.length > 0 : row.openOrders.length === 0 && !row.hold);
 
 export default function ReorderWorkbench({ viewSwitch }: { viewSwitch?: React.ReactNode }) {
   const { token } = theme.useToken();
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const navigate = useNavigate();
   const { can } = usePermission();
-  const canCreate = can('procurement.requisition.create');
+  const canCreate = can('procurement.requisition.create') && can('procurement.requisition.view');
 
   const [rows, setRows] = useState<ReorderRow[]>([]);
   const [itemsWithoutLevel, setItemsWithoutLevel] = useState(0);
@@ -42,10 +48,11 @@ export default function ReorderWorkbench({ viewSwitch }: { viewSwitch?: React.Re
   const [filters, setFilters] = useState<StoreFilterValues>({});
   const [search, setSearch] = useState('');
   const [view, setView] = useState<View>('TO_ORDER');
-  const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
+  const [pending] = useState(() => tabSessionCache.get<PendingOrder>(PENDING_KEY));
+  useEffect(() => { tabSessionCache.remove(PENDING_KEY); }, []);
+  const [selectedKeys, setSelectedKeys] = useState<React.Key[]>(pending?.keys ?? []);
   /** Edited order quantities. A row that is not here uses its suggested quantity. */
-  const [edited, setEdited] = useState<Record<string, number | null>>({});
-  const [selection, setSelection] = useState<ReorderSelection[] | null>(null);
+  const [edited, setEdited] = useState<Record<string, number | null>>(pending?.edited ?? {});
 
   const [stores, setStores] = useState<StoreOption[]>([]);
   const [divisions, setDivisions] = useState<DivisionOption[]>([]);
@@ -101,6 +108,58 @@ export default function ReorderWorkbench({ viewSwitch }: { viewSwitch?: React.Re
   const selected = useMemo(
     () => rows.filter((r) => selectedKeys.includes(r.key) && quantityOf(r) > 0), [rows, selectedKeys, quantityOf],
   );
+  /** A requisition covers one store, so items of several stores open one form each. */
+  const selectedStores = useMemo(() => {
+    const groups = new Map<string, ReorderRow[]>();
+    for (const row of selected) groups.set(row.storeId, [...(groups.get(row.storeId) || []), row]);
+    return Array.from(groups.values());
+  }, [selected]);
+
+  /** Opens the Create Purchase Requisition form filled with one store's rows. */
+  const openRequisition = async (list: ReorderRow[]) => {
+    const [store] = list;
+    const ordered = list.filter((r) => r.openOrders.length > 0);
+    if (ordered.length && !await modal.confirm({
+      title: ordered.length === 1 ? '1 item is already on order' : `${ordered.length} items are already on order`,
+      content: <ul style={{ margin: 0, paddingInlineStart: 20, maxHeight: 280, overflowY: 'auto' }}>
+        {ordered.map((r) => <li key={r.key}>{r.itemName}: {r.openOrders.map(describeOpenOrder).join(', ')}</li>)}
+      </ul>,
+      okText: 'Order More',
+      cancelText: 'Go Back',
+    })) return;
+
+    // A customer shared by every item goes on the requisition itself, where it can still be changed.
+    const mixedCustomers = new Set(list.map((r) => r.linkedCustomer?.id)).size > 1;
+    const draft: StoreRequisitionDraft = {
+      companyId: useUserStore.getState().user?.defaultCompanyId || '',
+      title: `Store Reorder - ${store.storeName}`,
+      description: `Stock at or below the reorder level in ${store.storeName}.`,
+      department: store.departmentName || undefined,
+      division: store.divisionId
+        ? { id: store.divisionId, code: store.divisionCode || '', name: store.divisionName || 'Division' } : undefined,
+      warehouse: store.warehouseId ? {
+        id: store.warehouseId, warehouseCode: store.warehouseCode || '', name: store.warehouseName || store.storeName,
+        divisionId: store.divisionId || undefined,
+      } : undefined,
+      lines: list.map((row) => ({
+        itemId: row.itemId, itemCode: row.itemCode, itemName: row.itemName, uomId: row.uomId, uomCode: row.uomCode,
+        quantity: quantityOf(row),
+        // An inactive supplier cannot be suggested, so that item stays open for quotation.
+        supplier: parties.suppliers.find((s) => s.id === row.preferredSupplier?.id),
+        customer: row.linkedCustomer || undefined,
+        notes: [
+          `Available ${formatQty(row.available)} ${row.uomCode}, reorder level ${formatQty(row.reorderLevel)}, target ${formatQty(row.targetStock)}.`,
+          mixedCustomers && row.linkedCustomer && `For customer ${partyLabel(row.linkedCustomer)}.`,
+        ].filter(Boolean).join(' '),
+      })),
+    };
+    const moved = new Set<React.Key>(list.map((r) => r.key));
+    tabSessionCache.set(PENDING_KEY, {
+      keys: selectedKeys.filter((key) => !moved.has(key)),
+      edited: Object.fromEntries(Object.entries(edited).filter(([key]) => !moved.has(key))),
+    });
+    navigate('/procurement/requisitions', { state: { storeRequisitionDraft: draft } });
+  };
   const orderTotals = (list: ReorderRow[]) =>
     formatTotals(totalsByUnit(list.map((r) => ({ quantity: quantityOf(r), uomCode: r.uomCode }))));
 
@@ -286,10 +345,19 @@ export default function ReorderWorkbench({ viewSwitch }: { viewSwitch?: React.Re
                     ? <><strong style={{ color: token.colorText }}>{selected.length} selected</strong> · {orderTotals(selected)}</>
                     : 'Select items to order'}
                 </span>
-                <Button type="primary" icon={<FileAddOutlined />} disabled={!selected.length || loading || !partiesReady}
-                  onClick={() => setSelection(selected.map((row) => ({ row, quantity: quantityOf(row) })))}>
-                  Generate Purchase Requisition (PR)
-                </Button>
+                <Dropdown trigger={['click']} disabled={selectedStores.length < 2 || loading || !partiesReady} menu={{ items: [{
+                  key: 'stores', type: 'group', label: 'Each store needs its own requisition',
+                  children: selectedStores.map((list) => ({
+                    key: list[0].storeId, icon: <ShopOutlined />,
+                    label: `${list[0].storeName} (${list.length} ${list.length === 1 ? 'item' : 'items'})`,
+                    onClick: () => void openRequisition(list),
+                  })),
+                }] }}>
+                  <Button type="primary" icon={<FileAddOutlined />} disabled={!selected.length || loading || !partiesReady}
+                    onClick={selectedStores.length === 1 ? () => void openRequisition(selectedStores[0]) : undefined}>
+                    Generate Purchase Requisition (PR){selectedStores.length > 1 && <DownOutlined />}
+                  </Button>
+                </Dropdown>
               </Space>}
             </div>
             <Table<ReorderRow>
@@ -316,20 +384,6 @@ export default function ReorderWorkbench({ viewSwitch }: { viewSwitch?: React.Re
           </Card>
         </div>
       </div>
-
-      <ReorderRequisitionSheet
-        selection={selection}
-        suppliers={parties.suppliers}
-        onClose={() => setSelection(null)}
-        onCreated={() => {
-          // Quantities typed for the other rows stay.
-          const ordered = new Set(selection?.map((s) => s.row.key));
-          setEdited((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !ordered.has(key))));
-          setSelectedKeys([]);
-          setSelection(null);
-          void load();
-        }}
-      />
     </div>
   );
 }

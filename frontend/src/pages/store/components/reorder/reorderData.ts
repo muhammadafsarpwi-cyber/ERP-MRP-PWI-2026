@@ -16,12 +16,18 @@ export interface ReorderRow {
   storeId: string;
   storeCode: string;
   storeName: string;
+  departmentName: string | null;
+  warehouseId: string | null;
+  warehouseCode: string | null;
+  warehouseName: string | null;
   divisionId: string | null;
+  divisionCode: string | null;
   divisionName: string | null;
   itemId: string;
   itemCode: string;
   itemName: string;
   itemType: string;
+  uomId: string;
   uomCode: string;
   onHand: number;
   reserved: number;
@@ -40,7 +46,6 @@ export interface ReorderRow {
 
 export interface ItemLink { itemId: string; preferredSupplier: Party | null; linkedCustomer: Party | null }
 export interface Parties { suppliers: Party[]; customers: Party[] }
-export interface CreatedRequisition { id: string; requisitionCode: string; status: string; storeName: string; lineCount: number }
 
 /** Filter value for items without a preferred supplier or linked customer. */
 export const UNLINKED = 'NONE';
@@ -79,7 +84,7 @@ export async function fetchWorkbench(params: Record<string, string | undefined>)
 }
 
 export async function fetchParties(): Promise<Parties> {
-  const res = await apiService.get<{ data: Parties }>(`${BASE}/parties`);
+  const res = await apiService.get<{ data: Parties }>(`${BASE}/parties`, undefined, { silent: true });
   return { suppliers: res?.data?.suppliers || [], customers: res?.data?.customers || [] };
 }
 
@@ -93,16 +98,5 @@ export async function saveItemLinks(
   itemId: string, links: { preferredSupplierId?: string | null; linkedCustomerId?: string | null },
 ): Promise<ItemLink> {
   const res = await apiService.put<{ data: ItemLink }>(`${BASE}/item-links/${itemId}`, links);
-  return res.data;
-}
-
-export async function createRequisitions(payload: {
-  requiredDate: string;
-  requestType: string;
-  submit: boolean;
-  notes?: string;
-  lines: Array<{ storeId: string; itemId: string; quantity: number; supplierId?: string; acknowledgeOpenOrders?: boolean }>;
-}): Promise<CreatedRequisition[]> {
-  const res = await apiService.post<{ data: CreatedRequisition[] }>(`${BASE}/requisitions`, payload);
   return res.data;
 }

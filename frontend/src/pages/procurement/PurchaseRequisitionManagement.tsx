@@ -30,11 +30,15 @@ import { useUserStore } from '../../store/userStore';
 import { DraggableResizableModal } from '../../components/shared';
 import PageHeader from '../../components/shared/PageHeader';
 import { printHtmlContent } from '../../utils/printTemplates';
+import { escapeHtml } from '../../utils/customerStatementExport';
 import PurchaseRequisitionItems, { repriceForCurrency, type RequisitionLine } from './PurchaseRequisitionItems';
 import { plannerImportNote } from './plannerImportDraft';
 import type { PlannerImportDraft, PlannerProcurementRouteState } from './plannerImportDraft';
+import { fetchParties, partyLabel, type Parties, type Party } from '../store/components/reorder/reorderData';
 
-export type StoreRequisitionDraft = Pick<PlannerImportDraft, 'companyId' | 'title' | 'lines'>
+export type StoreRequisitionDraft = Pick<PlannerImportDraft, 'companyId' | 'title'>
+  & { lines: Array<PlannerImportDraft['lines'][number] & { supplier?: Party; customer?: Party; notes?: string }> }
+  & { description?: string; department?: string }
   & Partial<Pick<PlannerImportDraft, 'division' | 'requiredDate'>>
   & { warehouse?: Omit<PlannerImportDraft['warehouse'], 'divisionId'> & { divisionId?: string } };
 
@@ -138,11 +142,26 @@ const statusColorMap: Record<string, string> = {
 };
 
 /**
- * User notes without the [Division] [Store] [Origin] tags that saving puts in front of them.
+ * User notes without the [Division] [Store] [Origin] [Customer] tags that saving puts in front of them.
  * The [Planner] tag stays, because an edit could not rebuild it.
  */
 const withoutNoteTags = (notes?: string | null) =>
-  (notes || '').replace(/\[(?:Division|Store|Origin):\s*[^\]]+\][^\S\n]*/gi, '').trim();
+  (notes || '').replace(/\[(?:Division|Store|Origin|Customer):\s*[^\]]+\][^\S\n]*/gi, '').trim();
+
+/** The linked customer has no column of its own, so it is saved as a note tag like the division and store. */
+const customerTag = (c: Party) => `[Customer: ${c.code} - ${c.name.replace(/\[/g, '(').replace(/\]/g, ')')}]`;
+const customerFromNotes = (notes?: string | null): Party | undefined => {
+  const match = String(notes || '').match(/\[Customer:\s*([^\]]+?) - ([^\]]+)\]/i);
+  return match ? { id: match[1], code: match[1], name: match[2].trim() } : undefined;
+};
+
+/** The one party that every line names, or undefined when the lines differ or some have none. */
+const sharedParty = (parties: Array<Party | undefined>): Party | undefined =>
+  parties.every((p) => p && p.id === parties[0]?.id) ? parties[0] : undefined;
+
+/** A saved party stays selectable when it is no longer in the active list. */
+const withParty = (list: Party[], saved: Party | undefined, key: 'id' | 'code') =>
+  saved && !list.some((p) => p[key] === saved[key]) ? [saved, ...list] : list;
 
 const PurchaseRequisitionManagement: React.FC = () => {
   const { token } = theme.useToken();
@@ -175,6 +194,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
     requestType: string;
     purchaseType: string;
     preferredSupplier?: string;
+    linkedCustomer?: string;
     currencyCode: string;
     lines: Array<{
       lineNumber: number;
@@ -231,6 +251,11 @@ const PurchaseRequisitionManagement: React.FC = () => {
   const [adjustSupplierId, setAdjustSupplierId] = useState<string | undefined>(undefined);
   const [adjustNotes, setAdjustNotes] = useState<string>('');
   const [suppliersList, setSuppliersList] = useState<any[]>([]);
+  const [parties, setParties] = useState<Parties>({ suppliers: [], customers: [] });
+  /** Supplier and customer that the open form was filled with. */
+  const [formParties, setFormParties] = useState<{ supplier?: Party; customer?: Party }>({});
+  const formSuppliers = React.useMemo(() => withParty(parties.suppliers, formParties.supplier, 'id'), [parties, formParties]);
+  const formCustomers = React.useMemo(() => withParty(parties.customers, formParties.customer, 'code'), [parties, formParties]);
 
   // Master lists
   const [divisions, setDivisions] = useState<DivisionOption[]>(DEFAULT_DIVISIONS);
@@ -376,6 +401,9 @@ const PurchaseRequisitionManagement: React.FC = () => {
     }
   }, []);
 
+  // Names for the form's supplier and customer pickers. Both are optional, so a failure leaves them empty.
+  useEffect(() => { fetchParties().then(setParties).catch(() => undefined); }, []);
+
   const fetchSystemPrs = useCallback(async () => {
     setSystemLoading(true);
     try {
@@ -468,11 +496,32 @@ const PurchaseRequisitionManagement: React.FC = () => {
     return `PR-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
   }, [total, data.length]);
 
+  /**
+   * Replaces the provisional code with the next free PR-YYYY-NNNN number. The
+   * count of listed requisitions is not enough: it changes with the filters.
+   */
+  const numberRequisition = useCallback(async (provisional: string) => {
+    const prefix = `PR-${new Date().getFullYear()}-`;
+    try {
+      const res = await apiService.get<{ data: PurchaseRequisition[] }>(
+        '/procurement/requisitions', { page: 1, limit: 100, search: prefix }, { silent: true },
+      );
+      const used = (res.data || []).map((pr) => pr.requisitionCode.startsWith(prefix) ? pr.requisitionCode.slice(prefix.length) : '')
+        .filter((rest) => /^\d{4}$/.test(rest)).map(Number);
+      // Keep a code the user has typed, and the code of another form opened meanwhile.
+      if (form.getFieldValue('requisitionCode') !== provisional) return;
+      form.setFieldValue('requisitionCode', prefix + String(Math.max(0, ...used) + 1).padStart(4, '0'));
+    } catch { /* the provisional code stays */ }
+  }, [form]);
+
   const handleCreate = useCallback((draft?: RequisitionDraft) => {
     setEditingItem(null);
     setRequisitionDraft(draft);
     form.resetFields();
     const autoCode = draft ? `PR-${dayjs().format('YYYY-MMDD-HHmmss-SSS')}` : generateRequisitionCode();
+    const supplier = sharedParty(draft?.lines.map((l) => 'supplier' in l ? l.supplier : undefined) ?? []);
+    const customer = sharedParty(draft?.lines.map((l) => 'customer' in l ? l.customer : undefined) ?? []);
+    setFormParties({ supplier, customer });
     const userCompanyId = draft?.companyId || companyId || useUserStore.getState().user?.defaultCompanyId || '';
     form.setFieldsValue({
       companyId: userCompanyId,
@@ -486,11 +535,16 @@ const PurchaseRequisitionManagement: React.FC = () => {
         divisionId: draft.division?.id,
         warehouseId: draft.warehouse?.id,
         title: draft.title,
+        description: draft.description,
+        department: draft.department,
+        preferredSupplierId: supplier?.id,
+        customerCode: customer?.code,
         expectedEta: draft.planner && draft.requiredDate ? dayjs(draft.requiredDate) : undefined,
       }),
     });
-    setLineItems(draft?.lines.map((line, index) => ({
+    setLineItems(draft?.lines.map(({ supplier: lineSupplier, customer: _customer, notes, ...line }, index) => ({
       ...line,
+      saved: { itemId: line.itemId, supplierId: lineSupplier?.id, notes },
       id: `planner-line-${index + 1}`,
       rate: 0,
       discountPercent: 0,
@@ -498,7 +552,8 @@ const PurchaseRequisitionManagement: React.FC = () => {
       lineTotal: 0,
     })) ?? []);
     setModalVisible(true);
-  }, [companyId, form, generateRequisitionCode]);
+    if (!draft?.planner) void numberRequisition(autoCode);
+  }, [companyId, form, generateRequisitionCode, numberRequisition]);
 
   const showRequisition = useCallback((code: string) => {
     setActiveTab('STANDARD');
@@ -521,6 +576,8 @@ const PurchaseRequisitionManagement: React.FC = () => {
   const handleEdit = async (record: PurchaseRequisition) => {
     setRequisitionDraft(undefined);
     setEditingItem(record);
+    form.resetFields();
+    setFormParties({});
     try {
       const res = await apiService.get<any>(`/procurement/requisitions/${record.id}`);
       const pr = res?.data || record;
@@ -528,11 +585,18 @@ const PurchaseRequisitionManagement: React.FC = () => {
       const divisionName = String(pr.notes || '').match(/\[Division:\s*([^\]]+)\]/i)?.[1].trim().toLowerCase();
       const lineStores = new Set<string>((pr.lines || []).map((l: any) => l.warehouseId));
       const [lineStore] = lineStores;
+      const supplier = sharedParty((pr.lines || []).map((l: any) => l.supplierId ? {
+        id: l.supplierId, code: l.supplier?.supplierCode || '—', name: l.supplier?.name || 'Saved supplier',
+      } : undefined));
+      const customer = customerFromNotes(pr.notes);
+      setFormParties({ supplier, customer });
       form.setFieldsValue({
         ...pr,
         divisionId: pr.divisionId || formDivisions.find((d) => d.name.toLowerCase() === divisionName)?.id,
         warehouseId: pr.warehouseId || (lineStores.size === 1 && formWarehouses.some((w) => w.id === lineStore) ? lineStore : undefined),
         notes: withoutNoteTags(pr.notes),
+        preferredSupplierId: supplier?.id,
+        customerCode: customer?.code,
         requestedDeliveryDate: pr.requestedDeliveryDate ? dayjs(pr.requestedDeliveryDate) : undefined,
         expectedEtd: pr.expectedEtd ? dayjs(pr.expectedEtd) : undefined,
         expectedEta: pr.expectedEta ? dayjs(pr.expectedEta) : undefined,
@@ -553,7 +617,9 @@ const PurchaseRequisitionManagement: React.FC = () => {
         })));
       }
     } catch {
-      form.setFieldsValue({ ...record, notes: withoutNoteTags(record.notes) });
+      const customer = customerFromNotes(record.notes);
+      setFormParties({ customer });
+      form.setFieldsValue({ ...record, notes: withoutNoteTags(record.notes), customerCode: customer?.code });
     }
     setModalVisible(true);
   };
@@ -603,6 +669,8 @@ const PurchaseRequisitionManagement: React.FC = () => {
       if (selectedDiv) metaParts.push(`[Division: ${selectedDiv.name}]`);
       if (selectedWh) metaParts.push(`[Store: ${selectedWh.warehouseCode} - ${selectedWh.name}]`);
       if (values.purchaseType) metaParts.push(`[Origin: ${values.purchaseType}]`);
+      const linkedCustomer = formCustomers.find((c) => c.code === values.customerCode);
+      if (linkedCustomer) metaParts.push(customerTag(linkedCustomer));
       if (requisitionDraft?.planner) metaParts.push(plannerImportNote(requisitionDraft.planner));
 
       const prefix = metaParts.join(' ');
@@ -642,6 +710,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
           estimatedUnitPrice: Number(l.rate || 0),
           warehouseId: targetWarehouseId,
           ...(l.saved?.itemId === l.itemId && { supplierId: l.saved?.supplierId, notes: l.saved?.notes }),
+          ...(values.preferredSupplierId && { supplierId: values.preferredSupplierId }),
           justification: l.itemName || l.itemCode || undefined,
           requiredDate: values.requestedDeliveryDate ? dayjs(values.requestedDeliveryDate).format('YYYY-MM-DD') : undefined,
         })),
@@ -661,13 +730,10 @@ const PurchaseRequisitionManagement: React.FC = () => {
         };
       });
       const totalEstimatedAmount = summaryLines.reduce((sum, r) => sum + r.lineTotal, 0);
-      const preferredSupId = values.preferredSupplierId || values.supplierId;
-      const preferredSupObj = preferredSupId
-        ? suppliersList.find((s: any) => s.id === preferredSupId)
-        : undefined;
-      const preferredSupplier = preferredSupObj
-        ? `${preferredSupObj.supplierCode ? `[${preferredSupObj.supplierCode}] ` : ''}${preferredSupObj.name || preferredSupObj.companyName || ''}`.trim()
-        : undefined;
+      const preferredSupObj = formSuppliers.find((p) => p.id === values.preferredSupplierId);
+      const suppliedLines = payload.lines.filter((l: any) => l.supplierId).length;
+      const preferredSupplier = preferredSupObj ? partyLabel(preferredSupObj)
+        : suppliedLines ? `Set on ${suppliedLines} of ${validLines.length} items` : undefined;
 
       setPendingConfirmPr({
         isEdit: Boolean(editingItem),
@@ -681,6 +747,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
         requestType: values.requestType || 'STANDARD',
         purchaseType: values.purchaseType || 'LOCAL',
         preferredSupplier,
+        linkedCustomer: linkedCustomer && partyLabel(linkedCustomer),
         currencyCode,
         lines: summaryLines,
         totalEstimatedAmount,
@@ -779,7 +846,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
   };
 
   const parsePrMeta = useCallback((item: any) => {
-    if (!item) return { division: '—', store: '—', origin: 'LOCAL', cleanNotes: '' };
+    if (!item) return { division: '—', store: '—', origin: 'LOCAL', customer: undefined, cleanNotes: '' };
     const rawNotes = item.notes || '';
     const divMatch = rawNotes.match(/\[Division:\s*([^\]]+)\]/i);
     const storeMatch = rawNotes.match(/\[Store:\s*([^\]]+)\]/i);
@@ -793,7 +860,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
       .replace(/\[Planner: (?:PE Liner|Nipple)\]/g, '')
       .trim();
 
-    return { division, store, origin, cleanNotes };
+    return { division, store, origin, customer: customerFromNotes(rawNotes), cleanNotes };
   }, [divisions, warehouses]);
 
   const handlePrintRequisition = (pr: any) => {
@@ -885,6 +952,12 @@ const PurchaseRequisitionManagement: React.FC = () => {
             </tr>
           </tbody>
         </table>
+
+        ${meta.customer ? `
+          <div style="margin-top: 10px; font-size: 10.5px;">
+            <strong>Linked Customer:</strong> ${escapeHtml(partyLabel(meta.customer))}
+          </div>
+        ` : ''}
 
         ${meta.cleanNotes ? `
           <div style="margin-top: 10px; font-size: 10.5px; border-left: 3px solid #cbd5e1; padding-left: 8px;">
@@ -1587,6 +1660,11 @@ const PurchaseRequisitionManagement: React.FC = () => {
           onCurrency={(currency) => setLineItems((current) => repriceForCurrency(current, currency))}
           onDivisionChange={() => setLineItems([])}
           lineCount={lineItems.length}
+          suppliers={formSuppliers.map((s) => ({ value: s.id, label: partyLabel(s) }))}
+          customers={formCustomers.map((c) => ({ value: c.code, label: partyLabel(c) }))}
+          suppliedLineCount={lineItems.filter((l) => l.saved?.supplierId && l.saved.itemId === l.itemId).length}
+          onSupplierClear={() => setLineItems((current) => current.map((l) =>
+            l.saved ? { ...l, saved: { ...l.saved, supplierId: undefined } } : l))}
         >
           {modalVisible && (
             <PurchaseRequisitionItems
@@ -1816,6 +1894,10 @@ const PurchaseRequisitionManagement: React.FC = () => {
                         <span style={{ width: 150, color: token.colorTextSecondary, fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Target Store / WH:</span>
                         <span style={{ color: token.colorText, fontSize: 13, fontWeight: 500 }}>{meta.store}</span>
                       </div>
+                      {meta.customer && <div style={{ display: 'flex', alignItems: 'center' }}>
+                        <span style={{ width: 150, color: token.colorTextSecondary, fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Linked Customer:</span>
+                        <span style={{ color: token.colorText, fontSize: 13, fontWeight: 500 }}>{partyLabel(meta.customer)}</span>
+                      </div>}
                       <div style={{ display: 'flex', alignItems: 'center' }}>
                         <span style={{ width: 150, color: token.colorTextSecondary, fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Project Code:</span>
                         <span style={{ color: token.colorText, fontSize: 13, fontFamily: 'monospace' }}>{viewingItem.projectCode || '—'}</span>
@@ -2349,8 +2431,14 @@ const PurchaseRequisitionManagement: React.FC = () => {
               )}
               {pendingConfirmPr.preferredSupplier && (
                 <div>
-                  <span style={{ color: token.colorTextSecondary }}>Preferred Supplier: </span>
+                  <span style={{ color: token.colorTextSecondary }}>Suggested Supplier: </span>
                   <strong>{pendingConfirmPr.preferredSupplier}</strong>
+                </div>
+              )}
+              {pendingConfirmPr.linkedCustomer && (
+                <div>
+                  <span style={{ color: token.colorTextSecondary }}>Linked Customer: </span>
+                  <strong>{pendingConfirmPr.linkedCustomer}</strong>
                 </div>
               )}
             </div>

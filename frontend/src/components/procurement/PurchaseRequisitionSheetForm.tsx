@@ -20,6 +20,8 @@ export function PurchaseRequisitionSheetTitle({ form, editing }: { form: FormIns
   </div>;
 }
 
+interface PartyOption { value: string; label: string }
+
 interface Props {
   form: FormInstance;
   divisions: { id: string; code?: string; name: string }[];
@@ -29,14 +31,22 @@ interface Props {
   onCurrency: (currency?: string) => void;
   lineCount: number;
   onDivisionChange: () => void;
+  suppliers: PartyOption[];
+  /** The value is the customer code, which is what the requisition saves. */
+  customers: PartyOption[];
+  /** Items that carry their own suggested supplier. */
+  suppliedLineCount: number;
+  /** Called when the suggested supplier is removed. */
+  onSupplierClear: () => void;
   /** The requisition items. */
   children: React.ReactNode;
 }
 
-export function PurchaseRequisitionSheetForm({ form, divisions, warehouses, departments, onCurrency, lineCount, onDivisionChange, children }: Props) {
+export function PurchaseRequisitionSheetForm({ form, divisions, warehouses, departments, onCurrency, lineCount, onDivisionChange, suppliers, customers, suppliedLineCount, onSupplierClear, children }: Props) {
   const { token } = theme.useToken();
   const divisionId = Form.useWatch('divisionId', form);
   const origin = Form.useWatch('purchaseType', form);
+  const supplierId = Form.useWatch('preferredSupplierId', form);
   const label = (w: Props['warehouses'][number]) => [w.warehouseCode, w.name].filter(Boolean).join(' · ');
 
   const changeDivision = (next?: string) => {
@@ -97,6 +107,17 @@ export function PurchaseRequisitionSheetForm({ form, divisions, warehouses, depa
           <Select allowClear showSearch optionFilterProp="label" placeholder="Select a department" options={departments} />
         </Form.Item>
         <Form.Item name="requestedDeliveryDate" label="Delivery date">{date}</Form.Item>
+        <Form.Item name="preferredSupplierId" label="Suggested Supplier"
+          extra={supplierId ? 'Applies to every item in this requisition.'
+            : suppliedLineCount ? `${suppliedLineCount} of ${lineCount} items keep their own suggested supplier. Choosing one here replaces them.`
+              : 'Leave blank to collect quotations from several suppliers.'}>
+          <Select allowClear showSearch optionFilterProp="label" placeholder="Open for quotation" options={suppliers}
+            notFoundContent="No active suppliers found" onClear={onSupplierClear} />
+        </Form.Item>
+        <Form.Item name="customerCode" label="Linked Customer" extra="Only when the items are for one customer.">
+          <Select allowClear showSearch optionFilterProp="label" placeholder="No customer" options={customers}
+            notFoundContent="No active customers found" />
+        </Form.Item>
       </div>
 
       {origin === 'IMPORT' && <>
