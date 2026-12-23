@@ -239,34 +239,60 @@ html[data-theme='light'] .pwi-login {
   border: 0;
 }
 
-/* The logo is black line art, so its badge stays light in both modes. The badge
-   is a raised disc in a recessed channel, closed by one steel ring. */
-.pwi-login-plate {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  margin: 5px;
-  border-radius: 50%;
-  background: radial-gradient(
-    circle at 32% 26%,
-    var(--pl-white) 45%,
-    color-mix(in srgb, var(--pl-accent) 20%, var(--pl-white))
-  );
-  box-shadow:
-    inset -1px -1px 3px color-mix(in srgb, var(--pl-black) 22%, transparent),
-    0 0 0 4px var(--pl-soft),
-    0 0 0 5px color-mix(in srgb, var(--pl-accent) 45%, var(--pl-line)),
-    5px 5px 12px 3px var(--pl-shade),
-    -4px -4px 10px 3px var(--pl-glint);
+/* The PWI gear. Its resting state is the finished logo; the animations only
+   hold parts back at the start, so without motion it simply appears complete. */
+.pwi-login-brand .pwi-login-emblem {
+  width: 112px;
+  height: 100px;
+  fill: var(--pl-ink);
 }
 
-.pwi-login-plate .erp-brand-mark {
-  width: 46px;
-  height: 46px;
-  margin: 0;
-  object-fit: contain;
+.pwi-login-emblem-line {
+  fill: none;
+  stroke: var(--pl-ink);
+  stroke-width: 3;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  animation: pwi-login-emblem-draw 1.1s cubic-bezier(0.45, 0, 0.25, 1) backwards;
+}
+
+.pwi-login-emblem-fill {
+  animation: pwi-login-emblem-appear 0.45s ease-out 0.95s backwards;
+}
+
+/* The lettering keeps the logo's serif face. */
+.pwi-login-emblem text {
+  font-family: 'Times New Roman', Times, serif;
+}
+
+.pwi-login-emblem-pwi {
+  font-size: 60px;
+  animation: pwi-login-emblem-appear 0.4s ease-out 1.15s backwards;
+}
+
+.pwi-login-emblem-name {
+  font-size: 42px;
+  letter-spacing: 7px;
+}
+
+.pwi-login-emblem-sweep {
+  fill: none;
+  stroke: var(--pl-white);
+  stroke-width: 60;
+  stroke-dasharray: 1;
+  animation: pwi-login-emblem-draw 0.9s cubic-bezier(0.45, 0, 0.25, 1) 1.3s backwards;
+}
+
+@keyframes pwi-login-emblem-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+@keyframes pwi-login-emblem-appear {
+  from {
+    opacity: 0;
+  }
 }
 
 .pwi-login .pwi-login-company {
@@ -315,9 +341,9 @@ html[data-theme='light'] .pwi-login {
 .pwi-login-art {
   position: absolute;
   z-index: -1;
-  top: 112px;
+  top: 148px;
   right: 24px;
-  width: min(620px, 54vh, 84%);
+  width: min(600px, 51vh, 84%);
   aspect-ratio: 1;
   -webkit-mask-image: linear-gradient(to bottom, black 82%, transparent);
   mask-image: linear-gradient(to bottom, black 82%, transparent);
@@ -762,6 +788,10 @@ html[data-theme='light'] .pwi-login {
   .pwi-login .pwi-login-brand {
     gap: 12px;
   }
+  .pwi-login-brand .pwi-login-emblem {
+    width: 81px;
+    height: 72px;
+  }
   .pwi-login .pwi-login-company {
     font-size: 16px;
     line-height: 20px;
@@ -783,6 +813,7 @@ html[data-theme='light'] .pwi-login {
 
 @media (prefers-reduced-motion: reduce) {
   .pwi-login-user,
+  .pwi-login-emblem *,
   .pwi-login-wires .is-light,
   .pwi-login-slide-track > .is-running {
     animation: none;

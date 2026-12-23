@@ -15,7 +15,6 @@ import ThemeToggle from '../../components/auth/ThemeToggle';
 import UserAvatar from '../../components/layout/UserAvatar';
 import InstallAppHeaderButton from '../../components/pwa/InstallAppHeaderButton';
 import ClassicalMusicControl from '../../components/shared/ClassicalMusicControl';
-import { useCompanyWelcomeConfig } from '../../store/companyWelcomeStore';
 import { useUserStore } from '../../store/userStore';
 import { accentInk, ensureMinContrast, mixHex } from '../../theme/colorUtils';
 import { getFirstPermittedRoute } from '../../components/layout/navigationConfig';
@@ -371,6 +370,64 @@ const InnerWire = React.memo(() => (
 ));
 InnerWire.displayName = 'InnerWire';
 
+/**
+ * Gear outline of the PWI logo, centered on 0,0. Like the logo, its teeth start
+ * large at the lower left and shrink clockwise until they meet the first one.
+ */
+const GEAR_OUTLINE = (() => {
+  const teeth = 32;
+  const firstAngle = 128;
+  const points: string[] = [];
+  const add = (radius: number, degrees: number) => {
+    const { x, y } = polar(radius, (degrees * Math.PI) / 180);
+    points.push(`${x} ${y}`);
+  };
+  let angle = firstAngle;
+  range(teeth).forEach((i) => {
+    // The last tooth takes what is left, so the outline always closes.
+    const pitch = i === teeth - 1 ? firstAngle + 360 - angle : 22.2 * 0.95 ** i;
+    const half = pitch / 2;
+    const depth = 5 + pitch * 1.75;
+    const root = 164 - depth;
+    const roundness = Math.min((half * Math.PI * root) / 360, depth * 0.6);
+    range(5).forEach((k) => add(164, angle + (half * k) / 4));
+    range(9).forEach((k) => {
+      const turn = (Math.PI * k) / 8;
+      add(root + roundness * (1 - Math.sin(turn)), angle + half + (half * (1 - Math.cos(turn))) / 2);
+    });
+    angle += pitch;
+  });
+  return `M${points.join('L')}Z`;
+})();
+const GEAR_HUB = 'M68 0A68 68 0 1 0 -68 0A68 68 0 1 0 68 0Z';
+
+/** The PWI logo, drawn once on load: teeth, then the solid gear and PWI, then the company name. */
+const GearEmblem = React.memo(() => (
+  <svg className="erp-brand-mark pwi-login-emblem" viewBox="-222 -222 444 396" aria-hidden="true">
+    <defs>
+      {/* Longer than the name on both sides, so no letter falls off the end. */}
+      <path id="pwi-emblem-arc" d="M-167.3 60.9A178 178 0 1 1 167.3 60.9" />
+      <mask id="pwi-emblem-reveal" maskUnits="userSpaceOnUse" x="-222" y="-222" width="444" height="396">
+        <path className="pwi-login-emblem-sweep" d="M-180.4 65.7A192 192 0 1 1 180.4 65.7" pathLength={1} />
+      </mask>
+    </defs>
+    <path className="pwi-login-emblem-fill" d={`${GEAR_OUTLINE}${GEAR_HUB}`} fillRule="evenodd" />
+    <path className="pwi-login-emblem-line" d={GEAR_OUTLINE} pathLength={1} />
+    <path className="pwi-login-emblem-line" d={GEAR_HUB} pathLength={1} />
+    <text className="pwi-login-emblem-pwi" y="20" textAnchor="middle">
+      PWI
+    </text>
+    <g mask="url(#pwi-emblem-reveal)">
+      <text className="pwi-login-emblem-name" textAnchor="middle">
+        <textPath href="#pwi-emblem-arc" startOffset="50%">
+          Pakistan Wire Industries
+        </textPath>
+      </text>
+    </g>
+  </svg>
+));
+GearEmblem.displayName = 'GearEmblem';
+
 /** Drawn wires crossing the whole page; a light travels along every other one. */
 const WIRE_PATHS = range(6).map(
   (i) => `M-40 ${120 + i * 130} C 420 ${40 + i * 150}, 900 ${260 + i * 110}, 1640 ${60 + i * 140}`,
@@ -527,7 +584,6 @@ const LoginScreen: React.FC = () => {
   const [capsLockActive, setCapsLockActive] = useState(false);
   const [systemTime, setSystemTime] = useState('');
   const [serverOnline, setServerOnline] = useState<boolean | null>(null);
-  const { config } = useCompanyWelcomeConfig();
 
   const { token } = theme.useToken();
   const [form] = Form.useForm<LoginFormValues>();
@@ -831,7 +887,6 @@ const LoginScreen: React.FC = () => {
   const cooldownSeconds = Math.ceil((cooldownUntil - Date.now()) / 1000);
   const showQuickShift = passkeySupport.supported && enrollments.length > 0;
   const busy = loading || passkeyBusy !== null;
-  const logoSrc = config.logoUrl || `${process.env.PUBLIC_URL || ''}/logo.png?v=9`;
   const serverStatus =
     serverOnline === null ? 'Checking server' : serverOnline ? 'Server online' : 'Server not responding';
 
@@ -871,9 +926,7 @@ const LoginScreen: React.FC = () => {
 
       <aside className="pwi-login-brand-panel" aria-label="Pakistan Wire Industries (Pvt.) Ltd">
         <div className="erp-auth-panel-brand pwi-login-brand" data-testid="login-organization">
-          <span className="pwi-login-plate">
-            <img className="erp-brand-mark" src={logoSrc} alt="" />
-          </span>
+          <GearEmblem />
           <div>
             <p className="pwi-login-company">Pakistan Wire Industries (Pvt.) Ltd</p>
             <p className="pwi-login-scope" data-testid="login-core-tagline">
