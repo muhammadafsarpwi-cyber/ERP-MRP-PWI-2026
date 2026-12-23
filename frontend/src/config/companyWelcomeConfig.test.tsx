@@ -61,6 +61,7 @@ describe('Centralized Company & Department-Synchronized Background System', () =
       ['Spiral Department', 'spiral_winding'],
       ['PVC Department', 'pvc_extrusion'],
       ['Packing Department', 'packing_dispatch'],
+      ['Cutting & Packing', 'packing_dispatch'],
       ['Dispatch Department', 'global_earth'],
     ]);
 

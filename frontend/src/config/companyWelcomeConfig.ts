@@ -523,6 +523,12 @@ export const DEFAULT_DIVISION_LIFECYCLES: DivisionLifecycleConfig[] = [
       },
       {
         id: 'ccd-6',
+        name: 'Cutting & Packing',
+        sceneKey: 'packing_dispatch',
+        backgroundUrl: SCENE_PRESET_MAP.packing_dispatch.imageUrl,
+      },
+      {
+        id: 'ccd-7',
         name: 'Dispatch Department',
         sceneKey: 'global_earth',
         backgroundUrl: SCENE_PRESET_MAP.global_earth.imageUrl,
