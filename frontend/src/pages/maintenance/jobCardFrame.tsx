@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Form, Modal, theme } from 'antd';
+import { Form, theme } from 'antd';
 import dayjs from 'dayjs';
+import { CloseFormDialog } from '../../components/procurement/SheetCloseGuard';
 import './jobCardSheet.css';
 
 /** Role of a job card technician row that holds a typed name (external mechanic) instead of a master link. */
@@ -179,7 +180,6 @@ export function JobCardSheetBody({ children }: React.PropsWithChildren) {
  * otherwise it closes at once. Render `guard` next to the form window.
  */
 export function useCloseFormGuard(open: boolean, onDiscard: () => void, enabled = true) {
-  const { token } = theme.useToken();
   const [asking, setAsking] = useState(false);
   // A save that closes the form while the question is open also clears it.
   useEffect(() => { if (!open) setAsking(false); }, [open]);
@@ -189,28 +189,8 @@ export function useCloseFormGuard(open: boolean, onDiscard: () => void, enabled 
     else onDiscard();
   }, [enabled, onDiscard]);
 
-  const keepEditing = () => setAsking(false);
-  const guard = (
-    <Modal
-      title="Close Form"
-      open={open && asking}
-      onCancel={keepEditing}
-      centered
-      width={420}
-      wrapClassName="erp-draggable-modal-wrap jc-close-guard"
-      zIndex={2600}
-      footer={[
-        <Button key="keep" autoFocus onClick={keepEditing}>Keep Editing</Button>,
-        <Button key="discard" type="primary" danger onClick={() => { setAsking(false); onDiscard(); }}>
-          Discard &amp; Close
-        </Button>,
-      ]}
-    >
-      <span style={{ color: token.colorTextSecondary }}>
-        Are you sure you want to close this form? Any unsaved entries will be lost.
-      </span>
-    </Modal>
-  );
+  const guard = <CloseFormDialog open={open && asking} onKeep={() => setAsking(false)}
+    onDiscard={() => { setAsking(false); onDiscard(); }} />;
   return { requestClose, guard };
 }
 

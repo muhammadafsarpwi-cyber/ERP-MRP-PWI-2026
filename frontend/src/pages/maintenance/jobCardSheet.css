@@ -4,11 +4,6 @@
   z-index: 1250 !important;
 }
 
-.erp-draggable-modal-wrap.jc-close-guard {
-  pointer-events: auto;
-  z-index: 2600 !important;
-}
-
 .erp-jc-modal-wrap.erp-jc-bezel.erp-jc-mobile-view .ant-modal-content {
   box-sizing: border-box;
   padding: 11px !important;
