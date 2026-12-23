@@ -14,15 +14,19 @@ import { pretty, VoucherDetails, VoucherItems } from './StoreVoucherDetails';
 import { amount, loadVouchers, pktDay, quantities, summarize, usable, valueOf,
   type Header, type Kind, type StoreRef, type Voucher } from './storeVoucherData';
 
+import { ALL_DIVISIONS, useStoreDivision } from './useStoreDivision';
 import { grnColumns, grnReport, GrnSpotlights, unposted } from './StoreGrnRegister';
 
 type Summary = ReturnType<typeof summarize>[number];
 const noStores: StoreRef[] = [];
 const noDepartments: { id: string; name: string }[] = [];
+const noDivisions: { id: string; name: string }[] = [];
 type Filters = { store?: string; party?: string; division?: string; condition?: string; dates?: [Dayjs, Dayjs]; search?: string };
 type Props<T extends Header> = {
   kind: Kind; endpoint: string; headers: T[]; loading: boolean; refresh: () => void;
   stores?: StoreRef[]; departments?: { id: string; name: string }[];
+  /** Material Returns filter by these. Receipts filter by the division names on their own rows. */
+  divisions?: { id: string; divisionCode?: string; name: string }[];
   create: React.ReactNode; actions: (record: T) => React.ReactNode;
 };
 
@@ -59,6 +63,8 @@ function ReturnMetrics({ rows }: { rows: Voucher[] }) {
   </Row>;
 }
 
+const shown = (value: string | number) => typeof value === 'number' ? formatSin(value) : value;
+
 function ReportButtons({ report, disabled }: { report: VoucherReport; disabled: boolean }) {
   const { message } = App.useApp();
   function run(mode: 'excel' | 'pdf' | 'print') {
@@ -71,12 +77,15 @@ function ReportButtons({ report, disabled }: { report: VoucherReport; disabled: 
     <Button icon={<PrinterOutlined />} disabled={disabled} onClick={() => run('print')}>Print View</Button>
     <Button icon={<WhatsAppOutlined />} title="Share on WhatsApp" aria-label="Share on WhatsApp" disabled={disabled}
       onClick={() => shareStoreReportWhatsApp({ title: report.title, filters: [report.filters], rows: report.body,
-        columns: [], whatsappLine: cells => cells.join(' · '), summary: [report.totals.filter(v => v !== '').join(' · ')] })} />
+        columns: [], whatsappLine: cells => cells.map(shown).join(' · '),
+        // Each total carries its column name, and unlike units stay side by side.
+        summary: report.totals.flatMap((v, i) => !i || v === '' ? [] : [
+          String(v).endsWith(' vouchers') ? 'Total: ' + v : 'Total ' + report.headers[i] + ': ' + shown(v)]) })} />
   </Space>;
 }
 
 export default function StoreVoucherRegister<T extends Header>({ kind, endpoint, headers, loading, refresh,
-  stores = noStores, departments = noDepartments, create, actions }: Props<T>) {
+  stores = noStores, departments = noDepartments, divisions = noDivisions, create, actions }: Props<T>) {
   const { token } = theme.useToken();
   const { can, isLoaded } = usePermission();
   const costs = can('inventory.reports.view');
@@ -96,6 +105,8 @@ export default function StoreVoucherRegister<T extends Header>({ kind, endpoint,
   const [selected, setSelected] = useState<string>();
   const [draft, setDraft] = useState<Filters>({});
   const [filters, setFilters] = useState<Filters>({});
+  const { only, options: divisionOptions, resolve } = useStoreDivision(divisions);
+  const divisionId = receipt ? undefined : resolve(filters.division);
   useEffect(() => {
     if (!isLoaded || loading) return;
     const request = new AbortController();
@@ -114,12 +125,12 @@ export default function StoreVoucherRegister<T extends Header>({ kind, endpoint,
     const [from, to] = filters.dates?.map(day => day.format('YYYY-MM-DD')) || [];
     const search = filters.search?.trim().toLowerCase();
     return data.filter(r => (!filters.store || r.store === filters.store)
-      && (!filters.party || r.party === filters.party) && (!filters.division || r.division === filters.division)
+      && (!filters.party || r.party === filters.party) && (receipt ? !filters.division || r.division === filters.division : !divisionId || r.divisionId === divisionId)
       && (!filters.condition || r.lines.some(l => l.condition === filters.condition))
       && (!from || (r.date >= from && r.date <= to))
       && (!search || [r.number, r.grn?.code, r.grn?.delivery, r.reference, r.party, r.store, r.notes, r.reason, ...r.lines.flatMap(l => [l.code, l.name])]
         .join(' ').toLowerCase().includes(search)));
-  }, [data, filters]);
+  }, [data, filters, receipt, divisionId]);
   const byStatus = (s: string) => s === 'ALL' ? base : base.filter(r =>
     receipt && s === 'DRAFT' ? unposted(r) : r.status === s);
   const rows = byStatus(status);
@@ -127,7 +138,8 @@ export default function StoreVoucherRegister<T extends Header>({ kind, endpoint,
   const selectedRow = data.find(r => r.id === selected);
   const missing = failed || data.some(r => r.missing);
   const filterText = [receipt && status === 'DRAFT' ? 'Draft / Unposted' : pretty(status) + ' status', filters.store && 'Store: ' + filters.store,
-    filters.party && partyLabel + ': ' + filters.party, filters.division && 'Division: ' + filters.division,
+    filters.party && partyLabel + ': ' + filters.party, receipt ? filters.division && 'Division: ' + filters.division
+      : 'Division: ' + (divisionOptions.find(o => o.value === divisionId)?.label ?? 'All Divisions'),
     filters.condition && 'Vouchers containing: ' + pretty(filters.condition),
     filters.search && 'Search: ' + filters.search,
     filters.dates?.map(day => day.format('YYYY-MM-DD')).join(' to ') || 'All dates'].filter(Boolean).join(' · ');
@@ -200,6 +212,10 @@ export default function StoreVoucherRegister<T extends Header>({ kind, endpoint,
       gap: token.marginLG, fontVariantNumeric: 'tabular-nums' }}>
       {receipt && <GrnSpotlights rows={base} busy={busy} />}
       <Space wrap>
+        {!receipt && <Select showSearch optionFilterProp="label" aria-label="Division" style={{ width: 214 }}
+          popupMatchSelectWidth={false} disabled={!!only} value={resolve(draft.division) ?? ALL_DIVISIONS}
+          options={only ? divisionOptions : [{ value: ALL_DIVISIONS, label: 'All Divisions' }, ...divisionOptions]}
+          onChange={division => setDraft({ ...draft, division })} />}
         {select('store', 'Store', data.map(r => r.store))}
         {select('party', partyLabel, data.map(r => r.party))}
         {receipt ? select('division', 'Division', data.map(r => r.division))
@@ -209,7 +225,8 @@ export default function StoreVoucherRegister<T extends Header>({ kind, endpoint,
         <Input allowClear placeholder="Search vouchers or items" style={{ width: 204 }} value={draft.search || ''}
           onChange={event => setDraft({ ...draft, search: event.target.value })} onPressEnter={() => setFilters(draft)} />
         <Button type="primary" onClick={() => setFilters(draft)}>Apply Filters</Button>
-        <Button onClick={() => { setDraft({}); setFilters({}); setStatus('ALL'); }}>Clear</Button>
+        <Button onClick={() => { const cleared = receipt ? {} : { division: ALL_DIVISIONS };
+          setDraft(cleared); setFilters(cleared); setStatus('ALL'); }}>Clear</Button>
       </Space>
       {!receipt && <ReturnMetrics rows={base} />}
       {missing ? <Alert type="warning" showIcon message="Some voucher details could not be loaded. Totals are incomplete. Refresh to retry." />

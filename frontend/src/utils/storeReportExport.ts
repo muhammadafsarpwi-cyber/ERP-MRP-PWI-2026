@@ -2,6 +2,7 @@ import dayjs from 'dayjs';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { printTableList } from './printTemplates';
+import { sinTimestamp } from './storeIssueExport';
 import { getCompanyName, buildWhatsAppShareUrl, renderWhatsAppTemplate } from './whatsappTemplateRenderer';
 
 /**
@@ -62,7 +63,7 @@ export function buildStoreReportPdf<T>(spec: StoreExportSpec<T>): jsPDF {
   doc.text(spec.title, 10, 19);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
-  doc.text(`Generated: ${dayjs().format('DD-MMM-YYYY HH:mm')}   Records: ${spec.rows.length}`, width - 10, 12, { align: 'right' });
+  doc.text(`Generated: ${sinTimestamp()}   Records: ${spec.rows.length}`, width - 10, 12, { align: 'right' });
   let y = 24;
   if (spec.filters?.length) {
     const lines = doc.splitTextToSize(spec.filters.join('   |   '), width - 20);
@@ -100,7 +101,7 @@ export function buildStoreReportWhatsAppText<T>(spec: StoreExportSpec<T>): strin
   const text = renderWhatsAppTemplate('[STORE-LIST]', {
     company: getCompanyName().toUpperCase(),
     title: spec.title,
-    date: dayjs().format('DD-MMM-YYYY HH:mm'),
+    date: sinTimestamp(),
     filters: spec.filters?.length ? spec.filters.join(' | ') : '',
     summary: spec.summary?.length ? spec.summary.map((s) => `• ${s}`).join('\n') : '',
     rows: [...(rows.length ? rows : ['No records.']), ...more].join('\n'),

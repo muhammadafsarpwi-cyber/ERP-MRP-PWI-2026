@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException, InternalServerErrorException, HttpException, Inject, Optional, forwardRef, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, EntityManager, IsNull } from 'typeorm';
+import { Repository, EntityManager, In, IsNull } from 'typeorm';
 import { Store } from '../entities/store.entity';
 import { StoreItem } from '../entities/store-item.entity';
 import { MaterialRequest } from '../entities/material-request.entity';
@@ -444,6 +444,7 @@ export class StoreService implements OnModuleInit {
         const itemDetails = await this.storeRepo.manager.query(
           `SELECT i.id, i.item_code, i.name, i.item_type, i.is_store_item, i.storage_location,
                   i.minimum_stock_level, i.reorder_level, i.maximum_stock_level,
+                  i.base_uom_id,
                   i.grams_per_meter, i.weight_per_meter,
                   u.code as uom_code, u.name as uom_name, ic.name as category_name, ic.category_code,
                   it.name AS item_type_name, it.code AS item_type_code
@@ -498,7 +499,7 @@ export class StoreService implements OnModuleInit {
               categoryName: d.category_name,
               ...sinConversionFields(d),
               toolTrackingEligible: sinItemEligible(d),
-              uomCode: d.uom_code,
+              baseUomId: d.base_uom_id, uomCode: d.uom_code,
               uomName: d.uom_name,
             }
           : null,
@@ -537,7 +538,7 @@ export class StoreService implements OnModuleInit {
             categoryName: d.category_name,
             ...sinConversionFields(d),
             toolTrackingEligible: sinItemEligible(d),
-            uomCode: d.uom_code,
+            baseUomId: d.base_uom_id, uomCode: d.uom_code,
             uomName: d.uom_name,
           },
           onHandStock: b ? b.onHand : 0,
@@ -3500,6 +3501,7 @@ export class StoreService implements OnModuleInit {
       limit?: number | string;
       page?: number | string;
       allDates?: boolean | string;
+      includeLines?: boolean | string;
     },
     allowedDivisionIds?: DivisionAccess,
   ) {
@@ -3547,7 +3549,22 @@ export class StoreService implements OnModuleInit {
       (qb as any).skip((safePage - 1) * safeLimit);
     }
 
-    return qb.getMany();
+    const returns = await qb.getMany();
+    // The register needs every line. One query here replaces a detail request per return.
+    if (returns.length > 0 && (query?.includeLines === true || query?.includeLines === 'true')) {
+      const lines = await this.materialReturnLineRepo.find({
+        where: { returnId: In(returns.map((r) => r.id)) },
+        order: { lineNumber: 'ASC' },
+      });
+      const byReturn = new Map<string, MaterialReturnLine[]>();
+      for (const line of lines) {
+        const list = byReturn.get(line.returnId);
+        if (list) list.push(line);
+        else byReturn.set(line.returnId, [line]);
+      }
+      for (const r of returns) r.lines = byReturn.get(r.id) ?? [];
+    }
+    return returns;
   }
 
   async findMaterialReturnById(id: string, companyId?: string, allowedDivisionIds?: DivisionAccess) {
@@ -3572,8 +3589,13 @@ export class StoreService implements OnModuleInit {
         null,
       );
     }
+    // Division scope hides records without a division, so fall back to the store's own.
+    const divisionId = dto.divisionId
+      || (await this.storeRepo.findOne({ where: { id: dto.storeId } }))?.divisionId
+      || null;
     const returnRecord = this.materialReturnRepo.create({
       ...dto,
+      divisionId,
       lines: undefined,
       createdBy: userId,
     });

@@ -1,6 +1,6 @@
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
 import { ProcurementSheetFrame } from '../../components/procurement/ProcurementSheet';
-import { SheetGuide, nameCode, useSheetDivisions } from '../../components/sales/SheetGuide';
+import { SheetGuide, nameCode } from '../../components/sales/SheetGuide';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import { useDivisionFilter } from '../../hooks/useDivisionFilter';
 import { StoreSheetTitle } from './components/StoreEntrySheet';
@@ -17,6 +17,7 @@ import StoreVoucherRegister from './components/StoreVoucherRegister';
 import MaterialReceiptManagement from './MaterialReceiptManagement';
 import { allPages } from './components/storeVoucherData';
 import { ConfirmAndSuccessModal, type ConfirmAndSuccessPhase } from '../../components/shared';
+import { useStoreDivision } from './components/useStoreDivision';
 import StoreLineItemsEditor, { StoreLineItem } from './components/StoreLineItemsEditor';
 
 interface MaterialReturn {
@@ -52,10 +53,11 @@ const StoreReturns: React.FC = () => {
 
   const [data, setData] = useState<MaterialReturn[]>([]);
   const [loading, setLoading] = useState(false);
+  const [lookupsReady, setLookupsReady] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [form] = Form.useForm();
   const { divisions, ready } = useDivisionFilter();
-  const { only: onlyDivision, options: divisionOptions } = useSheetDivisions(divisions);
+  const { only: onlyDivision, options: divisionOptions, start: startDivision } = useStoreDivision(divisions);
   const [entryDivision, setEntryDivision] = useState<string>();
 
   const [lineItems, setLineItems] = useState<StoreLineItem[]>([]);
@@ -65,26 +67,30 @@ const StoreReturns: React.FC = () => {
   const [selectedReturnStoreId, setSelectedReturnStoreId] = useState<string | undefined>(undefined);
 
   useEffect(() => {
-    (async () => {
+    const loadStores = async () => {
       try {
         const s = await apiService.get<StoreOption[]>('/store/stores');
         const arr: StoreOption[] = Array.isArray(s) ? s : [];
         setStores(arr);
         setStoreMap(Object.fromEntries(arr.map((st) => [st.id, `${st.storeCode} — ${st.storeName}`])));
       } catch { /* ignore */ }
+    };
+    const loadDepartments = async () => {
       try {
         const d = await apiService.get<{ data: Array<{ id: string; name: string }> }>('/departments', { limit: 500 });
         setDepartments(d.data || []);
       } catch {
         console.warn('[StoreReturns] Failed to load departments');
       }
-    })();
+    };
+    // The register restarts its own loading when these change, so it waits for both.
+    void Promise.all([loadStores(), loadDepartments()]).finally(() => setLookupsReady(true));
   }, []);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await allPages<MaterialReturn>('/store/material-returns', { allDates: true });
+      const response = await allPages<MaterialReturn>('/store/material-returns', { allDates: true, includeLines: true });
       setData(response);
     } catch {
       message.error('Failed to load material returns');
@@ -98,7 +104,7 @@ const StoreReturns: React.FC = () => {
   }, [fetchData]);
 
   const handleCreate = () => {
-    setEntryDivision(onlyDivision);
+    setEntryDivision(startDivision);
     form.resetFields();
     form.setFieldsValue({ returnDate: dayjs(), conditionCode: 'GOOD' });
     setSelectedReturnStoreId(undefined);
@@ -162,6 +168,7 @@ const StoreReturns: React.FC = () => {
         returnNumber: values.returnNumber,
         returnDate: values.returnDate ? values.returnDate.format('YYYY-MM-DD') : undefined,
         storeId: values.storeId,
+        divisionId: entryDivision || stores.find((s) => s.id === values.storeId)?.divisionId || undefined,
         departmentId: values.departmentId || undefined,
         conditionCode: values.conditionCode,
         reason: values.reason,
@@ -310,7 +317,7 @@ const StoreReturns: React.FC = () => {
   return (
     <div>
       <StoreVoucherRegister kind="return" endpoint="/store/material-returns" headers={data}
-        stores={stores} departments={departments} loading={loading} refresh={fetchData} actions={actions}
+        stores={stores} departments={departments} divisions={divisions} loading={loading || !lookupsReady || !ready} refresh={fetchData} actions={actions}
         create={<Space wrap>
           {canCreate && <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>Create Material Return</Button>}
           {canViewReceipts && <Button onClick={() => setShowReceipts(true)}>Goods Receipts</Button>}
@@ -373,7 +380,7 @@ const StoreReturns: React.FC = () => {
                 }))}
               />
             </Form.Item>
-            <Form.Item name="reason" label="Reason / Purpose" className="sheet-required">
+            <Form.Item name="reason" label="Reason / Purpose">
               <Input placeholder="Reason for return" />
             </Form.Item>
             <Form.Item name="remarks" label="Remarks">

@@ -7,6 +7,8 @@
  * mutation occurs (create/update/post/cancel/delete) or the user clicks Refresh.
  */
 
+import { useUserStore } from '../../store/userStore';
+
 interface CacheEntry<T> {
   value: T;
   expiresAt: number;
@@ -19,6 +21,8 @@ const DEFAULT_HISTORY_TTL_MS = 60_000;
 class StoreIssuesClientCache {
   private readonly store = new Map<string, CacheEntry<any>>();
   private readonly inFlight = new Map<string, Promise<any>>();
+  /** Raised by invalidateAll so a request started earlier cannot refill the cache. */
+  private generation = 0;
 
   private get<T>(key: string): T | null {
     const entry = this.store.get(key);
@@ -51,14 +55,17 @@ class StoreIssuesClientCache {
     if (existingFlight) {
       return existingFlight as Promise<T>;
     }
+    const generation = this.generation;
     const promise = fetcher()
       .then((result) => {
-        this.set(key, result, ttlMs);
-        this.inFlight.delete(key);
+        if (generation === this.generation) {
+          this.set(key, result, ttlMs);
+          this.inFlight.delete(key);
+        }
         return result;
       })
       .catch((err) => {
-        this.inFlight.delete(key);
+        if (generation === this.generation) this.inFlight.delete(key);
         throw err;
       });
     this.inFlight.set(key, promise);
@@ -118,8 +125,15 @@ class StoreIssuesClientCache {
   }
 
   invalidateAll(): void {
+    this.generation++;
     this.store.clear();
+    this.inFlight.clear();
   }
 }
 
 export const storeIssuesCache = new StoreIssuesClientCache();
+
+// Signing out does not reload the app. Never show one user's notes and lists to the next.
+useUserStore.subscribe((state, previous) => {
+  if (previous.user?.id && state.user?.id !== previous.user.id) storeIssuesCache.invalidateAll();
+});

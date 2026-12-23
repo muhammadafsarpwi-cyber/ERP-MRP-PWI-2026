@@ -3,7 +3,8 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { create } from 'zustand';
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
-import { SheetGuide, nameCode, useSheetDivisions } from '../../components/sales/SheetGuide';
+import { SheetGuide, nameCode } from '../../components/sales/SheetGuide';
+import { ALL_DIVISIONS, useStoreDivision } from './components/useStoreDivision';
 import { useModalDock } from '../../components/shared/GlobalModalWindows';
 import { StoreSheetTitle } from './components/StoreEntrySheet';
 import '../../components/procurement/EngineeringSheetForm.css';
@@ -67,7 +68,7 @@ import PageHeader from '../../components/shared/PageHeader';
 import StoreFilterBar, { resolveStoreDateRange, type StoreDatePreset } from './components/StoreFilterBar';
 import { ConfirmAndSuccessModal, type ConfirmAndSuccessPhase } from '../../components/shared';
 import TableColumnSelector, { useColumnVisibility } from '../../components/shared/TableColumnSelector';
-import StoreLineItemsEditor, { positionError, positionKey, splitPositions, StoreLineItem } from './components/StoreLineItemsEditor';
+import StoreLineItemsEditor, { inOtherUnit, positionError, positionKey, splitPositions, stockUnit, StoreLineItem } from './components/StoreLineItemsEditor';
 import StoreVoucherPrintModal, {
   StoreVoucherData,
   printStoreVoucherHtml,
@@ -130,8 +131,8 @@ async function allSinPages<T extends { id: string }>(path: string, params: Recor
       totalPages = response.totalPages ?? info?.totalPages ?? totalPages;
       total = response.total ?? info?.total ?? total;
     }
-    // Bare SIN arrays have no page count. A short page can still have a successor.
-    const done = totalPages != null ? page >= totalPages : total != null ? result.size >= total : !batch.length;
+    // Bare SIN arrays have no page count. The server fills every page but the last.
+    const done = totalPages != null ? page >= totalPages : total != null ? result.size >= total : batch.length < limit;
     if (done) return Array.from(result.values());
     if (!batch.length && totalPages != null) continue;
     if (result.size === before) throw new Error('Repeated Store Issue Note lookup page.');
@@ -489,13 +490,16 @@ const StoreIssues: React.FC = () => {
   // Main data states
   const [group, setGroup] = useState<'All Items' | typeof issueGroups[number]>('All Items');
   const [data, setData] = useState<MaterialIssue[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [fetching, setLoading] = useState(true);
+  // The default division comes with the lookups, so rows wait for both.
+  const [lookupsReady, setLookupsReady] = useState(false);
+  const loading = fetching || !lookupsReady;
   const [activeTab, setActiveTab] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [destination, setDestination] = useState<string>();
   const [view, setView] = useState<'register' | 'consumption'>('register');
   const [filterStoreId, setFilterStoreId] = useState<string | undefined>(undefined);
-  const [filterDivisionId, setFilterDivisionId] = useState<string | undefined>(undefined);
+  const [divisionChoice, setDivisionChoice] = useState<string>();
   const [datePreset, setDatePreset] = useState<StoreDatePreset>('ALL');
   const [customDateRange, setCustomDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null);
 
@@ -528,6 +532,8 @@ const StoreIssues: React.FC = () => {
   const [stores, setStores] = useState<StoreOption[]>([]);
   const [storeMap, setStoreMap] = useState<Record<string, string>>({});
   const [divisions, setDivisions] = useState<DivisionOption[]>([]);
+  const { only: onlyDivision, options: divisionOptions, start: startDivision, resolve } = useStoreDivision(divisions);
+  const filterDivisionId = resolve(divisionChoice);
   const [divisionMap, setDivisionMap] = useState<Record<string, string>>({});
   const [sections, setSections] = useState<SectionOption[]>([]);
   const [sectionMap, setSectionMap] = useState<Record<string, string>>({});
@@ -648,6 +654,8 @@ const StoreIssues: React.FC = () => {
         setDeptMap(dpMap);
       } catch {
         console.warn('[StoreIssues] Failed to load organizational master data');
+      } finally {
+        if (active) setLookupsReady(true);
       }
     })();
     return () => {
@@ -810,8 +818,6 @@ const StoreIssues: React.FC = () => {
     }
   }, [modalOpen, minimized, sinNumberSynced, watchedIssueDate, watchedBookNo, form]);
 
-  const { only: onlyDivision, options: divisionOptions } = useSheetDivisions(divisions);
-
   // Open Create Dialog
   const handleCreate = () => {
     if (minimized) {
@@ -824,10 +830,10 @@ const StoreIssues: React.FC = () => {
     form.resetFields();
     // Book / Slip No. and Machine start blank and are required, so no default is ever saved by accident.
     setSinNumberSynced(true);
-    // A user with one division starts in it, with a store of that division like any division change.
-    const startStore = onlyDivision ? stores.find((s) => !s.divisionId || s.divisionId === onlyDivision)?.id : undefined;
+    // Start in the default division, with a store of that division like any division change.
+    const startStore = startDivision ? stores.find((s) => !s.divisionId || s.divisionId === startDivision)?.id : undefined;
     form.setFieldsValue({
-      divisionId: onlyDivision,
+      divisionId: startDivision,
       storeId: startStore,
       bookNo: undefined,
       issueNumber: '',
@@ -835,11 +841,11 @@ const StoreIssues: React.FC = () => {
       machineSelection: undefined,
       issuedByName: currentUserDisplayName,
     });
-    setDestDivisionId(onlyDivision);
+    setDestDivisionId(startDivision);
     setDestSectionId(undefined);
     setDestDepartmentId(undefined);
     setSelectedSourceStoreId(startStore);
-    setActiveDivisionId(onlyDivision);
+    setActiveDivisionId(startDivision);
     setMachines([]);
     setLineItems([]);
     setModalOpen(true);
@@ -926,7 +932,9 @@ const StoreIssues: React.FC = () => {
       if (st === 'POSTED') {
         rawLines.forEach((l: any) => {
           if (l.itemId) {
-            origQtyMap[l.itemId] = (origQtyMap[l.itemId] || 0) + Number(l.quantity || 0);
+            // Keyed by unit too, so KG and PCS of one item are never added together.
+            const key = `${l.itemId}/${l.uomId || ''}`;
+            origQtyMap[key] = (origQtyMap[key] || 0) + Number(l.quantity || 0);
           }
         });
       }
@@ -969,6 +977,11 @@ const StoreIssues: React.FC = () => {
       machineSelection: undefined,
     });
     setMachines([]);
+    // The items belong to the previous division.
+    if (lineItems.length > 0) {
+      setLineItems([]);
+      message.info('Items were cleared because the division changed');
+    }
 
     // Align source store to the newly selected division
     const matchingStores = divId ? stores.filter((s) => !s.divisionId || s.divisionId === divId) : stores;
@@ -1011,6 +1024,12 @@ const StoreIssues: React.FC = () => {
 
   const handleSourceStoreChange = (storeId?: string) => {
     setSelectedSourceStoreId(storeId);
+    // Stock belongs to the previous store. The store lookup below fills in the new figures.
+    if (storeId !== selectedSourceStoreId) {
+      setLineItems(lines => lines.map(line => line.itemId ? {
+        ...line, availableStock: undefined, minimumStock: undefined, maximumStock: undefined, reorderLevel: undefined,
+      } : line));
+    }
     const storeObj = stores.find((s) => s.id === storeId);
     // If store has division and user hasn't set division yet, auto-set division
     if (storeObj?.divisionId && !activeDivisionId) {
@@ -1088,23 +1107,28 @@ const StoreIssues: React.FC = () => {
 
       // Combined Issue Qty per item across all lines must fit the available store stock.
       // When editing a posted note, the stock figure already excludes what this note issued.
+      // Only lines in the stock unit are totalled. Posting converts and checks the others.
+      if (lineItems.some(line => line.availableStock == null)) {
+        message.warning('Stock for the selected store is not loaded yet. Try again in a moment, or reopen the note.');
+        return;
+      }
       const itemTotals = new Map<string, { code: string; uom: string; qty: number; lines: number; avail: number }>();
       for (const line of lineItems) {
         const id = line.itemId as string;
-        const entry = itemTotals.get(id);
-        if (entry) {
+        // What this note already issued in another unit cannot be added back here.
+        if (priorIssued.otherUnit.has(id)) continue;
+        const entry = itemTotals.get(id) ?? {
+          code: line.itemCode || line.itemName || 'item',
+          uom: stockUnit(line),
+          qty: 0,
+          lines: 0,
+          avail: Number(line.availableStock ?? 0) + (priorIssued.byItem[id] || 0),
+        };
+        if (!inOtherUnit(line)) {
           entry.qty += Number(line.quantity || 0);
           entry.lines += 1;
-        } else {
-          const priorPostedQty = editingIssueStatus === 'POSTED' ? Number(editingOriginalLineQtyMap[id] || 0) : 0;
-          itemTotals.set(id, {
-            code: line.itemCode || line.itemName || 'item',
-            uom: line.uomCode || '',
-            qty: Number(line.quantity || 0),
-            lines: 1,
-            avail: Number(line.availableStock ?? 0) + priorPostedQty,
-          });
         }
+        itemTotals.set(id, entry);
       }
       const fmt = formatSin;
       for (const t of itemTotals.values()) {
@@ -1356,27 +1380,71 @@ const StoreIssues: React.FC = () => {
   };
 
   // Unsaved items have no SIN detail yet. Use the Store lookup for all allocations.
-  type StoreItemMetadata = SinConversion & { toolTrackingEligible?: boolean };
+  type StoreItemMetadata = SinConversion & {
+    toolTrackingEligible?: boolean; baseUomId?: string; baseUom?: { code?: string }; uomCode?: string;
+  };
+  type StoreItemStock = Pick<StoreLineItem, 'availableStock' | 'minimumStock' | 'maximumStock' | 'reorderLevel'>;
   const draftStore = modalOpen ? selectedSourceStoreId : undefined;
   const trackingStore = watchedMachineSelection && watchedMachineSelection !== 'OTHER_GENERAL' ? draftStore : undefined;
-  const [draftCatalog, setDraftCatalog] = useState<{ store: string; items: Map<string, StoreItemMetadata> }>();
+  const [draftCatalog, setDraftCatalog] = useState<{
+    store: string; items: Map<string, StoreItemMetadata>; stock?: Map<string, StoreItemStock>;
+  }>();
   useEffect(() => {
     setDraftCatalog(undefined);
     if (!draftStore) return;
     const request = new AbortController();
-    type Entry = { itemId: string; item?: StoreItemMetadata };
+    type Entry = { itemId: string; item?: StoreItemMetadata } & { [K in keyof StoreItemStock]?: number | string | null };
+    const figure = (value?: number | string | null) => value == null ? undefined : Number(value);
     apiService.get<Entry[] | { data: Entry[] }>('/store/stores/' + draftStore + '/items', { limit: 1000 },
       { useEtag: true, signal: request.signal })
       .then(result => {
         const rows = Array.isArray(result) ? result : result.data;
         const items = new Map(rows.map(row => [row.itemId, row.item ?? {}]));
-        if (!request.signal.aborted) setDraftCatalog({ store: draftStore, items });
+        const stock = new Map(rows.map((row): [string, StoreItemStock] => [row.itemId, {
+          availableStock: figure(row.availableStock) ?? 0, minimumStock: figure(row.minimumStock),
+          maximumStock: figure(row.maximumStock), reorderLevel: figure(row.reorderLevel),
+        }]));
+        if (!request.signal.aborted) setDraftCatalog({ store: draftStore, items, stock });
       })
       .catch(() => {
         if (!request.signal.aborted) setDraftCatalog({ store: draftStore, items: new Map() });
       });
     return () => request.abort();
   }, [draftStore]);
+
+  // Fill the stock and stock unit of lines loaded from a saved note or kept through a store change.
+  useEffect(() => {
+    const stock = draftCatalog?.stock;
+    if (!stock || draftCatalog.store !== draftStore) return;
+    const incomplete = (line: StoreLineItem) => line.itemId && (line.availableStock == null || !line.stockUomId);
+    setLineItems(lines => !lines.some(incomplete) ? lines : lines.map(line => {
+      if (!line.itemId || !incomplete(line)) return line;
+      const item = draftCatalog.items.get(line.itemId);
+      return {
+        ...line,
+        ...(line.availableStock == null ? { availableStock: 0, ...stock.get(line.itemId) } : {}),
+        stockUomId: line.stockUomId ?? item?.baseUomId,
+        stockUomCode: line.stockUomCode ?? item?.baseUom?.code ?? item?.uomCode,
+      };
+    }));
+  }, [draftCatalog, draftStore]);
+
+  // A posted note's own quantities are already out of its store's stock, so an edit adds them back.
+  // They do not apply to another store, and only the stock unit can be added.
+  const originalStoreId = data.find(issue => issue.id === editingIssueId)?.storeId;
+  const priorIssued = useMemo(() => {
+    const byItem: Record<string, number> = {};
+    const otherUnit = new Set<string>();
+    if (editingIssueStatus !== 'POSTED' || (originalStoreId && originalStoreId !== selectedSourceStoreId)) return { byItem, otherUnit };
+    for (const [key, quantity] of Object.entries(editingOriginalLineQtyMap)) {
+      const [itemId, uomId] = key.split('/');
+      const line = lineItems.find(l => l.itemId === itemId);
+      const unit = line?.stockUomId ?? line?.uomId;
+      if (!unit || !uomId || unit === uomId) byItem[itemId] = (byItem[itemId] ?? 0) + quantity;
+      else otherUnit.add(itemId);
+    }
+    return { byItem, otherUnit };
+  }, [editingIssueStatus, originalStoreId, selectedSourceStoreId, editingOriginalLineQtyMap, lineItems]);
 
   const draftItem = (line: StoreLineItem & SinConversion & { conversionItemId?: string }): StoreItemMetadata => {
     const item = draftCatalog?.store === draftStore ? draftCatalog?.items.get(line.itemId || '') : undefined;
@@ -1465,7 +1533,10 @@ const StoreIssues: React.FC = () => {
     const balances = new Map<string, number>();
     const remainingFor = (line: StoreLineItem) => {
       if (!line.itemId || line.availableStock == null) return undefined;
-      const prior = editingIssueStatus === 'POSTED' ? editingOriginalLineQtyMap[line.itemId] ?? 0 : 0;
+      // A balance cannot be worked out here once the item is issued in another unit.
+      if (priorIssued.otherUnit.has(line.itemId)
+        || lineItems.some(l => l.itemId === line.itemId && inOtherUnit(l))) return undefined;
+      const prior = priorIssued.byItem[line.itemId] ?? 0;
       const available = balances.get(line.itemId) ?? (Number(line.availableStock) + prior);
       const remaining = Math.max(0, available - Number(line.quantity || 0));
       balances.set(line.itemId, remaining);
@@ -1498,7 +1569,7 @@ const StoreIssues: React.FC = () => {
           lastIssuedSummary: l.partUsageSnapshot,
           slotLabel: trackingStore ? l.slotLabel : undefined,
           remainingStock: remainingFor(l),
-          remainingStockUom: l.uomCode,
+          remainingStockUom: stockUnit(l),
           remarks: l.remarks,
         };
       }),
@@ -1714,7 +1785,13 @@ const StoreIssues: React.FC = () => {
     }
     const stamp = sinTimestamp().replace(/[^a-z0-9]+/gi, '_');
     if (format === 'csv') {
-      const csv = buildStoreIssuesCsv(rows);
+      // Totals sit under their own columns: Lines, Items Summary, Scrap and Holding. Units stay separate.
+      const totals = summarizeIssues(rows);
+      const footer = [
+        ['Total (posted only)', ...Array<string>(10).fill(''), totals.lines, 'Issued: ' + totals.issued, totals.scrap, totals.holding, '', ''],
+        [`Generated ${sinTimestamp()} · ${reportOptions.filterSummary}`],
+      ].map(cells => cells.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','));
+      const csv = [buildStoreIssuesCsv(rows), ...footer].join('\r\n');
       triggerDownloadBlob(
         new Blob([csv], { type: 'text/csv;charset=utf-8;' }),
         `Store_Issue_Notes_${stamp}.csv`,
@@ -2375,11 +2452,10 @@ const StoreIssues: React.FC = () => {
               label: 'Division',
               icon: <ApartmentOutlined />,
               allLabel: 'All Divisions',
-              options: divisions.map((d) => ({
-                value: d.id,
-                label: d.divisionCode ? `${d.divisionCode} - ${d.name || ''}`.trim() : (d.name || d.id),
-              })),
+              options: divisionOptions,
               value: filterDivisionId,
+              required: !!onlyDivision,
+              disabled: !!onlyDivision,
               clears: ['destination'],
             },
             {
@@ -2417,7 +2493,8 @@ const StoreIssues: React.FC = () => {
             value: searchQuery,
           }}
           onApply={(values, text) => {
-            setFilterDivisionId(values.divisionId);
+            // Clearing the filter shows all divisions. Before the default has loaded there is nothing to clear.
+            setDivisionChoice(values.divisionId ?? (filterDivisionId ? ALL_DIVISIONS : divisionChoice));
             setDestination(values.destination);
             setFilterStoreId(values.storeId);
             if (view === 'register') setActiveTab(values.status || 'ALL');
@@ -2764,7 +2841,6 @@ const StoreIssues: React.FC = () => {
                         <Form.Item
                           name="sectionId"
                           label="Destination Section"
-                          className="sheet-required"
                         >
                           <Select
                             showSearch
@@ -2837,7 +2913,7 @@ const StoreIssues: React.FC = () => {
 
                         <Form.Item
                           name="operatorName"
-                          className="sin-person sheet-required"
+                          className="sin-person"
                           label="Operator Name"
                         >
                           <AutoComplete
@@ -2854,7 +2930,7 @@ const StoreIssues: React.FC = () => {
 
                         <Form.Item
                           name="shiftInchargeName"
-                          className="sin-person sheet-required"
+                          className="sin-person"
                           label="Shift Incharge"
                         >
                           <AutoComplete
@@ -2871,7 +2947,7 @@ const StoreIssues: React.FC = () => {
 
                         <Form.Item
                           name="issuedByName"
-                          className="sin-person sheet-required"
+                          className="sin-person"
                           label="Issued By"
                         >
                           <Input
@@ -2883,7 +2959,6 @@ const StoreIssues: React.FC = () => {
                         <Form.Item
                           name="purpose"
                           label="Purpose"
-                          className="sheet-required"
                         >
                           <Input placeholder="Reason for issue" />
                         </Form.Item>
@@ -2911,7 +2986,7 @@ const StoreIssues: React.FC = () => {
                   excludeIssueId={editingIssueId || undefined}
                   onInspectLifecycle={setLifecycleModalItem}
                   quickEntry
-                  priorIssuedQtyByItem={editingIssueStatus === 'POSTED' ? editingOriginalLineQtyMap : undefined}
+                  priorIssuedQtyByItem={priorIssued.byItem}
                 />
                 </ConfigProvider>
               </SheetGuide></Form>

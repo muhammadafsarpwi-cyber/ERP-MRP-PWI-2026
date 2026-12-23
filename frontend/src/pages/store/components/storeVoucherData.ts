@@ -3,7 +3,7 @@ import { formatSin } from '../../../utils/storeIssueExport';
 
 export type Kind = 'receipt' | 'return';
 export type Header = { id: string; status: string };
-export type StoreRef = { id: string; storeName: string; warehouseId?: string };
+export type StoreRef = { id: string; storeName: string; warehouseId?: string; divisionId?: string | null };
 type Item = { itemCode?: string; name?: string; uomCode?: string };
 type RawLine = {
   id: string; itemId: string; item?: Item; uomId?: string; uom?: { code: string };
@@ -13,7 +13,7 @@ type RawLine = {
 type Detail = Header & {
   receiptCode?: string; grnNumber?: string; receiptDate?: string; returnDate?: string; returnNumber?: string;
   warehouseId?: string; warehouseName?: string; storeId?: string; storeName?: string;
-  supplierName?: string; poCode?: string; issueNumber?: string; divisionName?: string;
+  supplierName?: string; poCode?: string; issueNumber?: string; divisionName?: string; divisionId?: string | null;
   departmentId?: string; fromDepartmentId?: string; deliveryNoteNumber?: string;
   remarks?: string; reason?: string; notes?: string; postedAt?: string; createdAt?: string;
   receivedByName?: string; inspectedByName?: string; returnedByName?: string; createdByName?: string;
@@ -29,7 +29,7 @@ export type Line = {
 };
 export type Voucher = Header & {
   number: string; date: string; stamp: string; store: string; warehouseId?: string; storeId?: string;
-  party: string; reference: string; division: string; personnel: string; notes: string; reason: string;
+  party: string; reference: string; division: string; divisionId?: string; personnel: string; notes: string; reason: string;
   grn?: { code: string; number: string; pr?: string; po?: string; delivery?: string; currency: string };
   lines: Line[]; missing: boolean;
 };
@@ -73,7 +73,7 @@ export async function storeItems(storeId: string, signal: AbortSignal) {
   return Array.isArray(response) ? response : response.data;
 }
 
-// The API lists headers only. Limit detail concurrency and cancel work when the list changes.
+// Receipt lists carry headers only, and return lists carry lines when asked. Limit detail concurrency and cancel work when the list changes.
 export async function loadVouchers(headers: Header[], endpoint: string, kind: Kind, signal: AbortSignal,
   stores: StoreRef[], departments: { id: string; name: string }[],
   permissions: { costs: boolean; catalog: boolean; master: boolean; uoms: boolean }) {
@@ -81,6 +81,7 @@ export async function loadVouchers(headers: Header[], endpoint: string, kind: Ki
   const storeIds = [...new Set((headers as Detail[]).map(h => h.storeId).filter((id): id is string => !!id))];
   const [details, movements, catalogs, units, master] = await Promise.all([
     bounded(headers, signal, async header => {
+      if (!receipt && Array.isArray((header as Detail).lines)) return header as Detail;
       try {
         const result = await apiService.get<Detail | { data: Detail }>(endpoint + '/' + header.id, {}, { signal });
         const detail = 'data' in result ? result.data : result;
@@ -166,7 +167,7 @@ export async function loadVouchers(headers: Header[], endpoint: string, kind: Ki
       stamp: valid ? date + ' · ' + clock.format(instant) + ' PKT' : date,
       storeId: d.storeId, warehouseId: d.warehouseId || store?.warehouseId, store: d.warehouseName || store?.storeName || d.storeName || '—',
       party: (receipt ? d.supplierName : departments.find(p => p.id === (d.fromDepartmentId || d.departmentId))?.name) || '—',
-      division: d.divisionName || '—', grn, reference: grn ? [grn.pr, grn.po].filter(Boolean).join(' → ') : d.issueNumber || '',
+      division: d.divisionName || '—', divisionId: d.divisionId || store?.divisionId || undefined, grn, reference: grn ? [grn.pr, grn.po].filter(Boolean).join(' → ') : d.issueNumber || '',
       personnel: (receipt ? d.receivedByName : d.returnedByName) || d.createdByName || '—',
       reason: (receipt ? d.inspectedByName : d.reason) || '—', notes: d.notes || d.remarks || '—',
       lines, missing: !Array.isArray(d.lines),

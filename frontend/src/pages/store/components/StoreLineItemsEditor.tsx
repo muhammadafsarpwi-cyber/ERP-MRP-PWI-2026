@@ -70,6 +70,9 @@ export interface StoreLineItem {
   requestedQuantity?: number;
   quantity?: number;
   availableStock?: number;
+  /** The item's base unit, which availableStock is counted in. The line's own unit may differ. */
+  stockUomId?: string;
+  stockUomCode?: string;
   minimumStock?: number;
   maximumStock?: number;
   reorderLevel?: number;
@@ -218,6 +221,11 @@ const SLOT_POSITION_OPTIONS = [
   positionGroup('Dies & Sides', ['Die #1 (1st Punch)', 'Die #2 (2nd Punch)', 'Left', 'Right',
     'Up (Top)', 'Down (Bottom)', 'Front', 'Rear']),
 ];
+
+/** True when the line is entered in a unit other than the one its stock is counted in. */
+export const inOtherUnit = (line: StoreLineItem) =>
+  Boolean(line.stockUomId && line.uomId && line.uomId !== line.stockUomId);
+export const stockUnit = (line: StoreLineItem) => line.stockUomCode || line.uomCode || '';
 
 export const splitPositions = (label?: string | null) =>
   (label || '').split(',').map(part => part.trim()).filter(Boolean);
@@ -598,6 +606,8 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
       itemType: item.itemType,
       uomId: item.baseUomId || item.uomId,
       uomCode: item.uomCode,
+      stockUomId: item.baseUomId || item.uomId,
+      stockUomCode: item.uomCode,
       availableStock: item.availableStock ?? 0,
       minimumStock: item.minimumStock,
       maximumStock: item.maximumStock,
@@ -623,6 +633,10 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
       const target = blank ?? emptyLine(mode, quickEntry);
       selectItem(target.key, item.id, blank ? undefined : target);
     },
+  });
+
+  const changeUom = (key: string, uomId: string) => updateLine(key, {
+    uomId, uomCode: uomOptions.find(u => u.id === uomId)?.code,
   });
 
   const removeLine = (key: string) => onChange(value.filter((l) => l.key !== key));
@@ -718,7 +732,8 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
   };
 
   // Live stock per line: when the same item appears on several lines, each later line sees the
-  // store stock minus the Issue Qty entered on the earlier lines.
+  // store stock minus the Issue Qty entered on the earlier lines. Lines in another unit are left
+  // out: posting converts them, and unlike units are never added together.
   const lineStock = useMemo(() => {
     const avail: Record<string, number> = {};
     const usedBefore: Record<string, number> = {};
@@ -733,7 +748,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
       const prior = used[l.itemId] || 0;
       avail[l.key] = pool[l.itemId] - prior;
       usedBefore[l.key] = prior;
-      used[l.itemId] = prior + Number(l.quantity || 0);
+      used[l.itemId] = prior + (inOtherUnit(l) ? 0 : Number(l.quantity || 0));
     });
     return { avail, usedBefore };
   }, [mode, value, priorIssuedQtyByItem]);
@@ -745,7 +760,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     if (!l.itemId || mode !== 'issue') return false;
     const avail = availFor(l);
     const qty = Number(l.quantity || 0);
-    return avail <= 0 || qty > avail;
+    return avail <= 0 || (!inOtherUnit(l) && qty > avail);
   });
 
   const incomingStock = (line: StoreLineItem) => {
@@ -890,7 +905,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Typography.Text strong style={{ color: isOut ? token.colorError : token.colorSuccess, fontSize: 13 }}>
-              {fmtQty(Math.max(avail, 0))} {record.uomCode || ''}
+              {fmtQty(Math.max(avail, 0))} {stockUnit(record)}
             </Typography.Text>
             {isOut ? (
               <Tag color="error" style={{ fontSize: 10, padding: '0 4px', margin: 0 }}>Out of Stock</Tag>
@@ -900,7 +915,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
           </div>
           {usedBefore > 0 && (
             <div style={{ fontSize: 11, color: token.colorTextSecondary, marginTop: 2 }}>
-              After {fmtQty(usedBefore)} {record.uomCode || ''} on earlier lines
+              After {fmtQty(usedBefore)} {stockUnit(record)} on earlier lines
             </div>
           )}
           {(record.minimumStock !== undefined || record.maximumStock !== undefined) && (
@@ -922,7 +937,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
     render: (_: unknown, record: StoreLineItem) => {
       const avail = availFor(record);
       const qty = Number(record.quantity || 0);
-      const isExceeded = !incoming && record.itemId && avail > 0 && qty > avail;
+      const isExceeded = !incoming && record.itemId && !inOtherUnit(record) && avail > 0 && qty > avail;
       const isZero = !incoming && record.itemId && avail <= 0;
       return (
         <div>
@@ -972,11 +987,14 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
       if (avail <= 0) {
         return <Tag color="error">❌ Zero Stock in Store</Tag>;
       }
+      if (inOtherUnit(record)) {
+        return <Typography.Text type="secondary">Converted to {stockUnit(record)} when posted</Typography.Text>;
+      }
       if (rem < 0) {
         return (
           <Tooltip title={`Issue quantity (${qty}) exceeds available store stock (${fmtQty(avail)})`}>
             <Tag color="error" style={{ fontWeight: 600 }}>
-              ⚠️ Deficit: {fmtQty(Math.abs(rem))} {record.uomCode}
+              ⚠️ Deficit: {fmtQty(Math.abs(rem))} {stockUnit(record)}
             </Tag>
           </Tooltip>
         );
@@ -985,14 +1003,14 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
         return (
           <Tooltip title={`Remaining balance (${rem}) is below configured minimum stock level (${min})`}>
             <Tag color="warning" style={{ fontWeight: 500 }}>
-              ⚠️ {fmtQty(rem)} {record.uomCode} (Below Min)
+              ⚠️ {fmtQty(rem)} {stockUnit(record)} (Below Min)
             </Tag>
           </Tooltip>
         );
       }
       return (
         <Tag color="success" style={{ fontWeight: 600 }}>
-          ✅ {fmtQty(rem)} {record.uomCode} left
+          ✅ {fmtQty(rem)} {stockUnit(record)} left
         </Tag>
       );
     },
@@ -1008,7 +1026,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
         value={record.uomId}
         disabled={disabled}
         style={{ width: '100%' }}
-        onChange={(v) => updateLine(record.key, { uomId: v })}
+        onChange={(v) => changeUom(record.key, v)}
         options={uomOptions.map((u) => ({ value: u.id, label: u.code || u.symbol || u.name }))}
       />
     ),
@@ -1229,7 +1247,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
               const qty = Number(record.quantity || 0);
               const rem = avail - qty;
               const isOut = !incoming && record.itemId && avail <= 0;
-              const isExceeded = !incoming && record.itemId && avail > 0 && qty > avail;
+              const isExceeded = !incoming && record.itemId && !inOtherUnit(record) && avail > 0 && qty > avail;
 
               return (
                 <Card
@@ -1341,13 +1359,15 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                         <span style={{ color: token.colorTextSecondary }}>Available in Store:</span>
                         <strong style={{ color: isOut ? token.colorError : token.colorSuccess }}>
-                          {fmtQty(Math.max(avail, 0))} {record.uomCode || ''} {isOut ? '(Out of Stock)' : ''}
+                          {fmtQty(Math.max(avail, 0))} {stockUnit(record)} {isOut ? '(Out of Stock)' : ''}
                         </strong>
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <span style={{ color: token.colorTextSecondary }}>Remaining Balance:</span>
                         {isOut ? (
                           <Tag color="error" style={{ margin: 0 }}>❌ Zero Stock</Tag>
+                        ) : inOtherUnit(record) ? (
+                          <span>Converted to {stockUnit(record)} when posted</span>
                         ) : rem < 0 ? (
                           <Tag color="error" style={{ margin: 0, fontWeight: 600 }}>⚠️ Deficit: {Math.abs(rem)}</Tag>
                         ) : record.minimumStock !== undefined && rem < record.minimumStock ? (
@@ -1395,7 +1415,7 @@ const StoreLineItemsEditor: React.FC<StoreLineItemsEditorProps> = ({
                         placeholder="UOM"
                         value={record.uomId}
                         style={{ width: '100%' }}
-                        onChange={(v) => updateLine(record.key, { uomId: v })}
+                        onChange={(v) => changeUom(record.key, v)}
                         options={uomOptions.map((u) => ({ value: u.id, label: u.code || u.symbol || u.name }))}
                       />
                     </Col>
