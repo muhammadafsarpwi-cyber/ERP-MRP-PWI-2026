@@ -9,6 +9,7 @@ import { clearSessionStorage } from '../../services/sessionRefresh';
 import apiService, { API_BASE_URL } from '../../services/api';
 import { partySessionKey } from '../portal/PartyLedgerPortal';
 import { prefetchAllLookups } from '../../services/lookupsCache';
+import AntigravityParticlesBackground from '../../components/auth/AntigravityParticlesBackground';
 import AuthError from '../../components/auth/AuthError';
 import PasswordField from '../../components/auth/PasswordField';
 import ThemeToggle from '../../components/auth/ThemeToggle';
@@ -399,24 +400,92 @@ const GEAR_OUTLINE = (() => {
   });
   return `M${points.join('L')}Z`;
 })();
-const GEAR_HUB = 'M68 0A68 68 0 1 0 -68 0A68 68 0 1 0 68 0Z';
+/** Thickness of the gear: copies of the outline stepped away from the light, back to front. */
+const GEAR_EDGE = [
+  [7.5, 9],
+  [5, 6],
+  [2.5, 3],
+];
 
-/** The PWI logo, drawn once on load: teeth, then the solid gear and PWI, then the company name. */
+/**
+ * The PWI logo as a machined steel gear, lit from the top left. The toothed
+ * wheel turns; the plate, hub, highlights and lettering stay still, so the
+ * light never turns with it.
+ */
 const GearEmblem = React.memo(() => (
-  <svg className="erp-brand-mark pwi-login-emblem" viewBox="-222 -222 444 396" aria-hidden="true">
+  <svg className="erp-brand-mark pwi-login-emblem" viewBox="-222 -222 444 404" aria-hidden="true">
     <defs>
+      <path id="pwi-gear" d={GEAR_OUTLINE} />
       {/* Longer than the name on both sides, so no letter falls off the end. */}
       <path id="pwi-emblem-arc" d="M-167.3 60.9A178 178 0 1 1 167.3 60.9" />
-      <mask id="pwi-emblem-reveal" maskUnits="userSpaceOnUse" x="-222" y="-222" width="444" height="396">
+      <mask id="pwi-emblem-reveal" maskUnits="userSpaceOnUse" x="-222" y="-222" width="444" height="404">
         <path className="pwi-login-emblem-sweep" d="M-180.4 65.7A192 192 0 1 1 180.4 65.7" pathLength={1} />
       </mask>
+      <radialGradient id="pwi-gear-face" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="164">
+        <stop offset="0.7" stopColor="var(--pl-steel-shade)" />
+        <stop offset="0.86" stopColor="var(--pl-steel-mid)" />
+        <stop offset="1" stopColor="var(--pl-steel-mid)" />
+      </radialGradient>
+      <linearGradient id="pwi-gear-plate" gradientUnits="userSpaceOnUse" x1="-84" y1="-84" x2="84" y2="84">
+        <stop offset="0" stopColor="var(--pl-steel-high)" />
+        <stop offset="0.38" stopColor="var(--pl-steel-mid)" />
+        <stop offset="0.56" stopColor="var(--pl-steel-high)" />
+        <stop offset="0.74" stopColor="var(--pl-steel-shade)" />
+        <stop offset="1" stopColor="var(--pl-steel-low)" />
+      </linearGradient>
+      <linearGradient id="pwi-gear-bore" gradientUnits="userSpaceOnUse" x1="-54" y1="-54" x2="54" y2="54">
+        <stop offset="0" stopColor="var(--pl-steel-low)" />
+        <stop offset="0.5" stopColor="var(--pl-steel-shade)" />
+        <stop offset="1" stopColor="var(--pl-steel-high)" />
+      </linearGradient>
+      <radialGradient id="pwi-gear-depth" gradientUnits="userSpaceOnUse" cx="12" cy="15" r="84">
+        <stop offset="0.55" stopColor="var(--pl-black)" stopOpacity="0" />
+        <stop offset="1" stopColor="var(--pl-black)" stopOpacity="0.6" />
+      </radialGradient>
     </defs>
-    <path className="pwi-login-emblem-fill" d={`${GEAR_OUTLINE}${GEAR_HUB}`} fillRule="evenodd" />
-    <path className="pwi-login-emblem-line" d={GEAR_OUTLINE} pathLength={1} />
-    <path className="pwi-login-emblem-line" d={GEAR_HUB} pathLength={1} />
-    <text className="pwi-login-emblem-pwi" y="20" textAnchor="middle">
-      PWI
-    </text>
+
+    <g className="pwi-login-emblem-solid">
+      <g transform="translate(11 14)" fill="var(--pl-black)" opacity="0.22">
+        <use href="#pwi-gear" className="pwi-login-emblem-turn" />
+      </g>
+      {GEAR_EDGE.map(([x, y]) => (
+        <g key={x} transform={`translate(${x} ${y})`} fill="var(--pl-steel-low)">
+          <use href="#pwi-gear" className="pwi-login-emblem-turn" />
+        </g>
+      ))}
+      <g transform="translate(-2.5 -3)" fill="var(--pl-steel-high)">
+        <use href="#pwi-gear" className="pwi-login-emblem-turn" />
+      </g>
+      <use href="#pwi-gear" className="pwi-login-emblem-turn" fill="url(#pwi-gear-face)" />
+    </g>
+    <g className="pwi-login-emblem-turn">
+      <path className="pwi-login-emblem-line" d={GEAR_OUTLINE} pathLength={1} />
+    </g>
+
+    <g className="pwi-login-emblem-solid">
+      <circle cx="2" cy="3" r="116" fill="var(--pl-steel-low)" />
+      <circle r="114" fill="url(#pwi-gear-plate)" />
+      <circle r="111" fill="none" stroke="var(--pl-steel-high)" strokeWidth="2.5" opacity="0.8" />
+      <circle r="92" fill="none" stroke="var(--pl-steel-low)" strokeWidth="2" opacity="0.45" />
+      <path
+        d="M-98.7 -26.4A102 102 0 0 1 -26.4 -98.5"
+        fill="none"
+        stroke="var(--pl-white)"
+        strokeWidth="9"
+        strokeLinecap="round"
+        opacity="0.8"
+      />
+      <circle r="76" fill="url(#pwi-gear-bore)" />
+      <circle r="67" fill="var(--pl-soft)" />
+      <circle r="67" fill="url(#pwi-gear-depth)" />
+    </g>
+
+    <g className="pwi-login-emblem-pwi" textAnchor="middle">
+      <text x="2.5" y="23" fill="var(--pl-black)" opacity="0.35">
+        PWI
+      </text>
+      <text y="20">PWI</text>
+    </g>
     <g mask="url(#pwi-emblem-reveal)">
       <text className="pwi-login-emblem-name" textAnchor="middle">
         <textPath href="#pwi-emblem-arc" startOffset="50%">
@@ -427,29 +496,6 @@ const GearEmblem = React.memo(() => (
   </svg>
 ));
 GearEmblem.displayName = 'GearEmblem';
-
-/** Drawn wires crossing the whole page; a light travels along every other one. */
-const WIRE_PATHS = range(6).map(
-  (i) => `M-40 ${120 + i * 130} C 420 ${40 + i * 150}, 900 ${260 + i * 110}, 1640 ${60 + i * 140}`,
-);
-
-const WireField = React.memo(() => (
-  <svg
-    className="pwi-login-wires"
-    viewBox="0 0 1600 900"
-    preserveAspectRatio="xMidYMid slice"
-    fill="none"
-    aria-hidden="true"
-  >
-    {WIRE_PATHS.map((d) => (
-      <path key={d} d={d} />
-    ))}
-    {WIRE_PATHS.filter((_, i) => i % 2 === 0).map((d) => (
-      <path key={`light-${d}`} d={d} pathLength={100} className="is-light" />
-    ))}
-  </svg>
-));
-WireField.displayName = 'WireField';
 
 const DIVISIONS = [
   {
@@ -922,7 +968,7 @@ const LoginScreen: React.FC = () => {
   return (
     <div className="pwi-login" style={tokenVars}>
       <ArtFills />
-      <WireField />
+      <AntigravityParticlesBackground />
 
       <aside className="pwi-login-brand-panel" aria-label="Pakistan Wire Industries (Pvt.) Ltd">
         <div className="erp-auth-panel-brand pwi-login-brand" data-testid="login-organization">

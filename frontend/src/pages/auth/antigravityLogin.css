@@ -154,10 +154,11 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   grid-template-columns: minmax(0, 1fr) minmax(494px, 42%);
   min-height: 100vh;
   min-height: 100dvh;
-  background: linear-gradient(
-    115deg,
-    color-mix(in srgb, var(--pl-accent) 7%, var(--pl-canvas)),
-    var(--pl-canvas) 60%
+  /* Lit behind the drawings and falling away to the edges, which gives the stars depth. */
+  background: radial-gradient(
+    ellipse 75% 85% at 36% 38%,
+    color-mix(in srgb, var(--pl-accent) 16%, var(--pl-canvas)),
+    var(--pl-canvas)
   );
   color: var(--pl-ink);
 }
@@ -174,41 +175,16 @@ html[data-theme='light'] .pwi-login {
   --pl-pvc-low: color-mix(in srgb, var(--pl-accent) 25%, color-mix(in srgb, var(--pl-black) 88%, var(--pl-white)));
 }
 
-/* Precision wires behind the whole page */
-.pwi-login-wires {
-  position: absolute;
+/* The connected-star background from the earlier login page. It brings its own
+   page color and center shield; here the canvas behind it already does that job. */
+.pwi-login .erp-antigravity-bg {
   z-index: -1;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  stroke: color-mix(in srgb, var(--pl-ink) 10%, transparent);
-  stroke-width: 1.5;
+  background: none;
+  opacity: 0.8;
 }
 
-.pwi-login-wires .is-light {
-  stroke: color-mix(in srgb, var(--pl-accent) 55%, transparent);
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-dasharray: 8 100;
-  animation: pwi-login-wire-light 16s linear infinite;
-}
-
-.pwi-login-wires .is-light:nth-last-child(2) {
-  stroke: color-mix(in srgb, var(--pl-amber) 70%, transparent);
-  animation-delay: -5s;
-}
-
-.pwi-login-wires .is-light:last-child {
-  animation-delay: -11s;
-}
-
-@keyframes pwi-login-wire-light {
-  from {
-    stroke-dashoffset: 8;
-  }
-  to {
-    stroke-dashoffset: -100;
-  }
+.pwi-login .erp-antigravity-shield {
+  display: none;
 }
 
 .pwi-login p,
@@ -239,24 +215,29 @@ html[data-theme='light'] .pwi-login {
   border: 0;
 }
 
-/* The PWI gear. Its resting state is the finished logo; the animations only
-   hold parts back at the start, so without motion it simply appears complete. */
+/* The PWI gear. Its resting state is the finished logo; the entrance only
+   holds parts back at the start, so without motion it simply appears complete. */
 .pwi-login-brand .pwi-login-emblem {
   width: 112px;
-  height: 100px;
+  height: 102px;
   fill: var(--pl-ink);
+}
+
+/* One slow turn every 48 seconds, starting once the entrance is over. */
+.pwi-login-emblem-turn {
+  animation: pwi-login-emblem-turn 48s linear 2.2s infinite;
 }
 
 .pwi-login-emblem-line {
   fill: none;
-  stroke: var(--pl-ink);
-  stroke-width: 3;
+  stroke: var(--pl-steel-low);
+  stroke-width: 2.5;
   stroke-linejoin: round;
   stroke-dasharray: 1;
-  animation: pwi-login-emblem-draw 1.1s cubic-bezier(0.45, 0, 0.25, 1) backwards;
+  animation: pwi-login-emblem-trace 1.4s cubic-bezier(0.45, 0, 0.25, 1) backwards;
 }
 
-.pwi-login-emblem-fill {
+.pwi-login-emblem-solid {
   animation: pwi-login-emblem-appear 0.45s ease-out 0.95s backwards;
 }
 
@@ -286,6 +267,25 @@ html[data-theme='light'] .pwi-login {
 @keyframes pwi-login-emblem-draw {
   from {
     stroke-dashoffset: 1;
+  }
+}
+
+/* Traced in bright steel, which shows on light and dark pages, then settling to
+   the dark edge line as the solid gear fades in. */
+@keyframes pwi-login-emblem-trace {
+  from {
+    stroke: var(--pl-steel-mid);
+    stroke-dashoffset: 1;
+  }
+  78% {
+    stroke: var(--pl-steel-mid);
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes pwi-login-emblem-turn {
+  to {
+    transform: rotate(360deg);
   }
 }
 
@@ -673,13 +673,17 @@ html[data-theme='light'] .pwi-login {
   color: var(--pl-ink-soft);
 }
 
-/* Keep browser autofill on the themed surface instead of its own yellow or blue. */
-.pwi-login-card input:-webkit-autofill,
-.pwi-login-card input:-webkit-autofill:hover,
-.pwi-login-card input:-webkit-autofill:focus {
-  -webkit-text-fill-color: var(--pl-ink);
+/* Keep browser autofill on the field's own recessed surface. Ant Design clears
+   the shadow of a focused input with !important, which let the browser's white
+   box through, so these need !important and a stronger selector. */
+.pwi-login .pwi-login-card input.ant-input:-webkit-autofill,
+.pwi-login .pwi-login-card input.ant-input:-webkit-autofill:hover,
+.pwi-login .pwi-login-card input.ant-input:-webkit-autofill:focus,
+.pwi-login .pwi-login-card input.ant-input:-webkit-autofill:active {
+  -webkit-box-shadow: 0 0 0 1000px var(--pl-soft) inset !important;
+  box-shadow: 0 0 0 1000px var(--pl-soft) inset !important;
+  -webkit-text-fill-color: var(--pl-ink) !important;
   caret-color: var(--pl-ink);
-  box-shadow: 0 0 0 1000px var(--pl-soft) inset;
 }
 
 .pwi-login-caps {
@@ -790,7 +794,7 @@ html[data-theme='light'] .pwi-login {
   }
   .pwi-login-brand .pwi-login-emblem {
     width: 81px;
-    height: 72px;
+    height: 74px;
   }
   .pwi-login .pwi-login-company {
     font-size: 16px;
@@ -814,7 +818,6 @@ html[data-theme='light'] .pwi-login {
 @media (prefers-reduced-motion: reduce) {
   .pwi-login-user,
   .pwi-login-emblem *,
-  .pwi-login-wires .is-light,
   .pwi-login-slide-track > .is-running {
     animation: none;
   }
