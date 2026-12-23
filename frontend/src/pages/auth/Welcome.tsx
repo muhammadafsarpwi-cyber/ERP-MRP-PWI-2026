@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
-import { Button } from 'antd';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { Button, theme } from 'antd';
 import { ArrowRightOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import WelcomeBackground from '../../components/auth/WelcomeBackground';
@@ -7,21 +7,39 @@ import WelcomeAnimation from '../../components/auth/WelcomeAnimation';
 import WelcomeTopRibbon from '../../components/auth/WelcomeTopRibbon';
 import WelcomeLifecycleShowcase from '../../components/auth/WelcomeLifecycleShowcase';
 import {
-  collectDivisionImageUrls,
   parseCompanyBrandParts,
   resolveDivisionStageVisual,
 } from '../../config/companyWelcomeConfig';
 import { useCompanyWelcomeConfig } from '../../store/companyWelcomeStore';
 import { useMusicStore } from '../../store/musicStore';
+import { ensureMinContrast } from '../../theme/colorUtils';
+import { GearEmblem, STEEL_BLUE } from './Login';
 import './welcome.css';
 
 /** Subtle ambient particles count */
 const PARTICLE_COUNT = 16;
 
+/** Fields, sliders and dialogs use these keys themselves, so the page shortcuts skip them. */
+const OWN_KEYS_SELECTOR = 'input, textarea, select, [role="slider"], .ant-modal-wrap';
+
+/**
+ * The page is dark in both modes because it sits on factory photos, so the gear
+ * uses the login page's steel-blue lightened for a dark surface.
+ */
+const { colorTextBase: BLACK, colorWhite: WHITE } = theme.getDesignToken();
+const GEAR_COLORS = {
+  '--pl-accent': ensureMinContrast(STEEL_BLUE, BLACK, 6),
+  '--pl-black': BLACK,
+  '--pl-white': WHITE,
+} as React.CSSProperties;
+
 const Welcome: React.FC = () => {
   const navigate = useNavigate();
-  const { config, welcomePortal, enabledDivisions } = useCompanyWelcomeConfig();
+  const { config, welcomePortal, divisions } = useCompanyWelcomeConfig();
+  // The hook filters into a new array on every render; keep one until the settings change.
+  const enabledDivisions = useMemo(() => divisions.filter((d) => d.enabled), [divisions]);
   const [exiting, setExiting] = useState(false);
+  const leavingRef = useRef(false);
   const [activeDivisionIdx, setActiveDivisionIdx] = useState(0);
   const [activeStageIdx, setActiveStageIdx] = useState(0);
 
@@ -72,11 +90,27 @@ const Welcome: React.FC = () => {
     [activeStageIdx, currentDivision, welcomePortal.heroBannerUrl],
   );
 
-  // Preload all department background scenes for zero-latency crossfades
-  const preloadUrls = useMemo(
-    () => collectDivisionImageUrls(enabledDivisions, welcomePortal.heroBannerUrl),
-    [enabledDivisions, welcomePortal.heroBannerUrl],
-  );
+  // Load only the scene that comes next. The full set is about 8 MB, which most
+  // people leave behind within seconds.
+  const nextSceneUrl = useMemo(() => {
+    if (enabledDivisions.length === 0) return '';
+    const staysInDivision = activeStageIdx + 1 < activeVisual.totalStages;
+    return resolveDivisionStageVisual(
+      staysInDivision
+        ? currentDivision
+        : enabledDivisions[(safeDivisionIdx + 1) % enabledDivisions.length],
+      staysInDivision ? activeStageIdx + 1 : 0,
+      welcomePortal.heroBannerUrl,
+    ).imageUrl;
+  }, [
+    activeStageIdx,
+    activeVisual.totalStages,
+    currentDivision,
+    enabledDivisions,
+    safeDivisionIdx,
+    welcomePortal.heroBannerUrl,
+  ]);
+  const preloadUrls = useMemo(() => (nextSceneUrl ? [nextSceneUrl] : []), [nextSceneUrl]);
 
   useEffect(() => {
     document.title = `Welcome | ${brand.monogram} — ${brand.fullName}`;
@@ -97,6 +131,8 @@ const Welcome: React.FC = () => {
   }, [enabledDivisions.length]);
 
   const handleEnter = useCallback(() => {
+    if (leavingRef.current) return;
+    leavingRef.current = true;
     if (useMusicStore.getState().isPlaying) {
       useMusicStore.getState().pause();
     }
@@ -117,6 +153,11 @@ const Welcome: React.FC = () => {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof Element) {
+        if (e.target.closest(OWN_KEYS_SELECTOR)) return;
+        // Enter presses the focused control, which must not also leave the page.
+        if (e.key === 'Enter' && e.target.closest('button, a')) return;
+      }
       if (e.key === 'Enter' || e.key === 'Escape') {
         handleEnter();
       } else if (e.key === 'ArrowRight') {
@@ -133,6 +174,9 @@ const Welcome: React.FC = () => {
     <div className={`erp-welcome-root${exiting ? ' is-exiting' : ''}`}>
       {/* Top Corporate Ribbon: Brand Identity, Dynamic Division Marquee, Install App, Theme & Audio Controls */}
       <WelcomeTopRibbon />
+      <div className="erp-welcome-gear" style={GEAR_COLORS}>
+        <GearEmblem />
+      </div>
 
       {/* Department-Synchronized Fullscreen Holographic Manufacturing Background */}
       <WelcomeBackground
@@ -205,16 +249,12 @@ const Welcome: React.FC = () => {
             size="large"
             icon={<ArrowRightOutlined className="erp-welcome-enter-arrow" />}
             onClick={handleEnter}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleEnter();
-            }}
-            aria-label="Enter System"
           >
-            ENTER ENTERPRISE SYSTEM
+            Enter System
           </Button>
 
           <div className="erp-welcome-login-hint">
-            Press Enter to proceed to Sign-In Console
+            Press Enter to go to sign-in
           </div>
         </div>
       </div>

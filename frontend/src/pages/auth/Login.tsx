@@ -412,7 +412,7 @@ const GEAR_EDGE = [
  * wheel turns; the plate, hub, highlights and lettering stay still, so the
  * light never turns with it.
  */
-const GearEmblem = React.memo(() => (
+export const GearEmblem = React.memo(() => (
   <svg className="erp-brand-mark pwi-login-emblem" viewBox="-222 -222 444 404" aria-hidden="true">
     <defs>
       <path id="pwi-gear" d={GEAR_OUTLINE} />
@@ -596,7 +596,7 @@ DivisionShowcase.displayName = 'DivisionShowcase';
 
 /** English steel-blue: Ant Design's blue, dulled with its secondary text grey. */
 const { blue7, colorWhite, colorTextBase } = theme.getDesignToken();
-const STEEL_BLUE = mixHex(blue7, mixHex(colorWhite, colorTextBase, 0.65), 0.6);
+export const STEEL_BLUE = mixHex(blue7, mixHex(colorWhite, colorTextBase, 0.65), 0.6);
 
 /**
  * The login page always uses steel-blue, whatever accent the user picked for
