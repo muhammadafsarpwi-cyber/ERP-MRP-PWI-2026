@@ -1,3 +1,4 @@
+import { accountCurrency, currencyTotals, financeTimestamp } from './financeDisplay';
 import dayjs from 'dayjs';
 import { formatDecimal, formatQty } from './numberFormat';
 import { renderVisitorSlipHtml, type VisitorSlipAssets, type VisitorSlipData } from './visitorSlipHtml';
@@ -2230,7 +2231,15 @@ function renderItemNameHtml(rawName: string, primaryStyle: string): string {
   }`;
 }
 
-export function printFinanceVoucherDocument(voucher: any): void {
+type FinancePrintColors = {
+  colorBorder: string;
+  colorFillAlter: string;
+  colorBgContainer: string;
+  colorTextSecondary: string;
+  colorText: string;
+};
+
+export function printFinanceVoucherDocument(voucher: any, token: FinancePrintColors): void {
   if (!voucher) return;
   const voucherType = String(voucher.voucherType || 'JV').toUpperCase();
   const voucherTitleMap: Record<string, string> = {
@@ -2251,7 +2260,7 @@ export function printFinanceVoucherDocument(voucher: any): void {
       <tr>
         <td style="text-align: center; width: 32px;">${idx + 1}</td>
         <td style="font-family: monospace; font-weight: 700;">${l.account?.accountCode || '-'}</td>
-        <td>${l.account?.accountName || '-'}</td>
+        <td>${l.account?.accountName || '-'} · ${accountCurrency(l)}</td>
         <td>${l.description || voucher.description || '-'}</td>
         <td style="text-align: right; font-weight: 600;">${Number(l.debit || 0) > 0 ? formatDecimal(l.debit) : '-'}</td>
         <td style="text-align: right; font-weight: 600;">${Number(l.credit || 0) > 0 ? formatDecimal(l.credit) : '-'}</td>
@@ -2294,7 +2303,7 @@ export function printFinanceVoucherDocument(voucher: any): void {
     </div>
 
     ${voucher.description ? `
-      <div style="border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px 12px; margin: 10px 0 12px; font-size: 11px; background: #f8fafc;">
+      <div style="border: 1px solid ${token.colorBorder}; border-radius: 4px; padding: 8px 12px; margin: 10px 0 12px; font-size: 11px; background: ${token.colorBgContainer};">
         <strong>Narration:</strong> ${voucher.description}
       </div>
     ` : ''}
@@ -2314,7 +2323,13 @@ export function printFinanceVoucherDocument(voucher: any): void {
         ${rowsHtml}
       </tbody>
       <tfoot>
-        <tr style="background: #f1f5f9; font-weight: 800;">
+        ${currencyTotals(lines, ['debit', 'credit']).map(({ code, values }) => `
+          <tr style="font-weight: 700; font-variant-numeric: tabular-nums;">
+            <td colspan="4" style="text-align: right;">${code} accounts (base PKR)</td>
+            <td style="text-align: right;">${formatDecimal(values[0])}</td>
+            <td style="text-align: right;">${formatDecimal(values[1])}</td>
+          </tr>`).join('')}
+        <tr style="background: ${token.colorFillAlter}; font-weight: 800;">
           <td colspan="4" style="text-align: right;">TOTAL (PKR)</td>
           <td style="text-align: right;">Rs ${formatDecimal(totalDr)}</td>
           <td style="text-align: right;">Rs ${formatDecimal(totalCr)}</td>
@@ -2330,7 +2345,7 @@ export function printFinanceVoucherDocument(voucher: any): void {
     </div>
 
     <div class="footer-note">
-      Printed from PWI ERP Finance &amp; Accounting on ${new Date().toLocaleString()}
+      Printed from PWI ERP Finance &amp; Accounting on ${financeTimestamp()}
     </div>
   `;
 
@@ -2338,6 +2353,7 @@ export function printFinanceVoucherDocument(voucher: any): void {
 }
 
 export function printFinancialStatementHtml(opts: {
+  token: FinancePrintColors;
   title: string;
   subtitle?: string;
   periodLabel: string;
@@ -2348,6 +2364,7 @@ export function printFinancialStatementHtml(opts: {
   rightAlignCols?: number[];
   totalsRow?: Array<string | number>;
 }): void {
+  const { token } = opts;
   const rightSet = new Set(opts.rightAlignCols || []);
   const thHtml = opts.headers
     .map((h, i) => `<th style="${rightSet.has(i) ? 'text-align: right;' : ''}">${h}</th>`)
@@ -2366,7 +2383,7 @@ export function printFinancialStatementHtml(opts: {
     .join('');
 
   const totalsHtml = opts.totalsRow
-    ? `<tfoot><tr style="background: #f1f5f9; font-weight: 800;">${opts.totalsRow
+    ? `<tfoot><tr style="background: ${token.colorFillAlter}; font-weight: 800;">${opts.totalsRow
         .map(
           (cell, i) =>
             `<td style="${rightSet.has(i) ? 'text-align: right; font-variant-numeric: tabular-nums;' : ''}">${cell}</td>`,
@@ -2380,9 +2397,9 @@ export function printFinancialStatementHtml(opts: {
           ${opts.summaryPairs
             .map(
               (p) =>
-                `<div style="border: 1px solid #cbd5e1; border-radius: 4px; padding: 6px 10px; background: #f8fafc;">
-                  <div style="font-size: 9px; text-transform: uppercase; color: #475569; font-weight: 700;">${p.label}</div>
-                  <div style="font-size: 13px; font-weight: 800; color: #0f172a;">${p.value}</div>
+                `<div style="border: 1px solid ${token.colorBorder}; border-radius: 4px; padding: 6px 10px; background: ${token.colorBgContainer};">
+                  <div style="font-size: 9px; text-transform: uppercase; color: ${token.colorTextSecondary}; font-weight: 700;">${p.label}</div>
+                  <div style="font-size: 13px; font-weight: 800; color: ${token.colorText};">${p.value}</div>
                 </div>`,
             )
             .join('')}
@@ -2405,7 +2422,7 @@ export function printFinancialStatementHtml(opts: {
       </div>
     </div>
 
-    ${opts.subtitle ? `<div style="font-size: 11px; color: #475569; margin-bottom: 8px;">${opts.subtitle}</div>` : ''}
+    ${opts.subtitle ? `<div style="font-size: 11px; color: ${token.colorTextSecondary}; margin-bottom: 8px;">${opts.subtitle}</div>` : ''}
     ${summaryHtml}
 
     <table class="print-table">
@@ -2415,7 +2432,7 @@ export function printFinancialStatementHtml(opts: {
     </table>
 
     <div class="footer-note">
-      Printed from PWI ERP Finance &amp; Accounting on ${new Date().toLocaleString()}
+      Printed from PWI ERP Finance &amp; Accounting on ${financeTimestamp()}
     </div>
   `;
 

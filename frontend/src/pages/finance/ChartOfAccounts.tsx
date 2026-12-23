@@ -1,3 +1,5 @@
+import { CurrencySummary, FinanceFilters, useFinanceDivision } from './FinanceFilters';
+import { accountLabel, currencyTotals, companyFromProfile } from '../../utils/financeDisplay';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Card,
@@ -61,18 +63,12 @@ interface Account {
   balance?: number;
 }
 
-const TYPE_COLOR_MAP: Record<string, string> = {
-  ASSET: 'blue',
-  LIABILITY: 'orange',
-  EQUITY: 'purple',
-  REVENUE: 'green',
-  EXPENSE: 'red',
-};
 
 const ChartOfAccounts: React.FC = () => {
   const { message } = App.useApp();
   const { token } = theme.useToken();
-  const { can } = usePermission();
+  const access = usePermission();
+  const { can } = access;
   const canCreate = can('finance.account.create');
   const canUpdate = can('finance.account.update');
   const canDelete = can('finance.account.delete');
@@ -81,46 +77,51 @@ const ChartOfAccounts: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
-  const [companyId, setCompanyId] = useState('');
+  const [companyId] = useState(companyFromProfile);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
+  const division = useFinanceDivision('finance.account.view', access);
+  const divisionId = division.id;
+  const [applied, setApplied] = useState({ search, typeFilter });
+  const applyFilters = () => {
+    division.apply();
+    setApplied({ search, typeFilter });
+  };
   const [modalVisible, setModalVisible] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [ledgerModalAccount, setLedgerModalAccount] = useState<Account | null>(null);
   const [form] = Form.useForm();
 
-  useEffect(() => {
-    const erpUser = localStorage.getItem('erp_user');
-    if (erpUser) {
-      try {
-        const p = JSON.parse(erpUser);
-        if (p?.defaultCompanyId) setCompanyId(p.defaultCompanyId);
-      } catch {
-        // ignore parse failure
-      }
-    }
-  }, []);
 
+  const latestRequest = React.useRef(0);
   const fetchData = useCallback(async () => {
+    const request = ++latestRequest.current;
+    if (!divisionId) return;
+    const search = applied.search;
     setLoading(true);
     try {
       const res = await apiService.get<{ data: Account[] }>('/finance/accounts', {
         companyId: companyId || undefined,
+        divisionId,
         search: search || undefined,
       });
+      if (request !== latestRequest.current) return;
       setData(res.data || []);
     } catch {
+      if (request !== latestRequest.current) return;
+      setData([]);
       message.error('Failed to fetch Chart of Accounts');
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
-  }, [companyId, search, message]);
+  }, [companyId, applied.search, divisionId, message]);
 
   useEffect(() => {
     fetchData();
   }, [fetchData]);
 
   const filteredData = useMemo(() => {
+    const { typeFilter } = applied;
     if (typeFilter === 'ALL') return data;
     if (typeFilter === 'BANK_CASH') {
       return data.filter(
@@ -128,20 +129,11 @@ const ChartOfAccounts: React.FC = () => {
       );
     }
     return data.filter((a) => a.accountType === typeFilter);
-  }, [data, typeFilter]);
+  }, [data, applied]);
 
   const summary = useMemo(() => {
-    const assets = data
-      .filter((a) => a.accountType === 'ASSET')
-      .reduce((s, a) => s + Number(a.balance || 0), 0);
-    const liabilities = data
-      .filter((a) => a.accountType === 'LIABILITY')
-      .reduce((s, a) => s + Number(a.balance || 0), 0);
-    const revenue = data
-      .filter((a) => a.accountType === 'REVENUE')
-      .reduce((s, a) => s + Number(a.balance || 0), 0);
-    const bankCashCount = data.filter((a) => a.isBankCash).length;
-    return { assets, liabilities, revenue, bankCashCount };
+    const bankCashCount = data.filter(a => a.isBankCash).length;
+    return { bankCashCount };
   }, [data]);
 
   const openCreateModal = () => {
@@ -238,7 +230,7 @@ const ChartOfAccounts: React.FC = () => {
     downloadCsvFile(
       'PWI_Chart_of_Accounts',
       ['Code', 'Account Title', 'Type', 'Normal Balance', 'Parent', 'Bank/Control', 'Bank Details', 'Currency', 'Debit (PKR)', 'Credit (PKR)', 'Closing Balance (PKR)', 'Status'],
-      filteredData.map((a) => [
+      [...filteredData.map((a) => [
         a.accountCode,
         a.accountName,
         a.accountType,
@@ -251,7 +243,8 @@ const ChartOfAccounts: React.FC = () => {
         Number(a.totalCredit || 0),
         Number(a.balance || 0),
         a.status,
-      ]),
+      ]), ...currencyTotals(filteredData, ['totalDebit', 'totalCredit', 'balance']).map(({ code, values }) =>
+        ['', 'Total', '', '', '', '', '', code, ...values, ''])],
     );
   };
 
@@ -290,7 +283,7 @@ const ChartOfAccounts: React.FC = () => {
       title: 'Class',
       dataIndex: 'accountType',
       key: 'accountType',
-      render: (t: string) => <Tag color={TYPE_COLOR_MAP[t] || 'default'}>{t}</Tag>,
+      render: (t: string) => <Tag color={token.colorPrimary}>{t}</Tag>,
     },
     {
       title: 'Normal',
@@ -304,12 +297,12 @@ const ChartOfAccounts: React.FC = () => {
       render: (_, r) => (
         <Space size={4} wrap>
           {r.isBankCash && (
-            <Tag icon={<BankOutlined />} color="cyan">
+            <Tag icon={<BankOutlined />} color={token.colorPrimary}>
               Bank / Cash
             </Tag>
           )}
-          {r.isAr && <Tag color="blue">AR Control</Tag>}
-          {r.isAp && <Tag color="orange">AP Control</Tag>}
+          {r.isAr && <Tag color={token.colorInfo}>AR Control</Tag>}
+          {r.isAp && <Tag color={token.colorWarning}>AP Control</Tag>}
           {!r.isBankCash && !r.isAr && !r.isAp && r.parentAccount && (
             <Text type="secondary" style={{ fontSize: 12 }}>
               Sub of {r.parentAccount.accountCode}
@@ -397,7 +390,7 @@ const ChartOfAccounts: React.FC = () => {
   const isBankCashWatched = Form.useWatch('isBankCash', form);
 
   return (
-    <div style={{ padding: '24px 24px 56px 24px' }}>
+    <div style={{ padding: '24px 24px 56px', fontVariantNumeric: 'tabular-nums' }}>
       <PageHeader
         title="Chart of Accounts"
         subtitle="Corporate General Ledger structure, configurable bank sub-accounts, and live PKR balances"
@@ -410,7 +403,7 @@ const ChartOfAccounts: React.FC = () => {
               </Button>
             )}
             {canExport && (
-              <Button icon={<DownloadOutlined />} onClick={handleExportCsv}>
+              <Button icon={<DownloadOutlined />} disabled={loading || !divisionId} onClick={handleExportCsv}>
                 Export CSV
               </Button>
             )}
@@ -423,7 +416,7 @@ const ChartOfAccounts: React.FC = () => {
         }
       />
 
-      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+      <Row gutter={[24, 24]} style={{ marginBottom: 16 }}>
         <Col xs={12} sm={6}>
           <Card size="small">
             <Statistic title="Total Ledger Accounts" value={data.length} suffix={`(${summary.bankCashCount} Cash/Bank)`} />
@@ -431,23 +424,27 @@ const ChartOfAccounts: React.FC = () => {
         </Col>
         <Col xs={12} sm={6}>
           <Card size="small">
-            <Statistic title="Total Assets" value={formatPkr(summary.assets)} valueStyle={{ color: token.colorPrimary }} />
+            <CurrencySummary rows={data.filter(a => a.accountType === 'ASSET')} fields={['balance']} labels={['Total Assets']} />
           </Card>
         </Col>
         <Col xs={12} sm={6}>
           <Card size="small">
-            <Statistic title="Total Liabilities" value={formatPkr(summary.liabilities)} valueStyle={{ color: token.colorWarning }} />
+            <CurrencySummary rows={data.filter(a => a.accountType === 'LIABILITY')} fields={['balance']} labels={['Total Liabilities']} />
           </Card>
         </Col>
         <Col xs={12} sm={6}>
           <Card size="small">
-            <Statistic title="Posted Sales / Revenue" value={formatPkr(summary.revenue)} valueStyle={{ color: token.colorSuccess }} />
+            <CurrencySummary rows={data.filter(a => a.accountType === 'REVENUE')} fields={['balance']} labels={['Posted Sales / Revenue']} />
           </Card>
         </Col>
       </Row>
 
       <Card>
-        <Row gutter={[12, 12]} style={{ marginBottom: 16 }} align="middle">
+        <CurrencySummary rows={filteredData} fields={['totalDebit', 'totalCredit', 'balance']} labels={['Debit', 'Credit', 'Balance']} />
+        <FinanceFilters>
+        <Row gutter={[24, 24]} style={{ marginBottom: token.marginLG }} align="middle">
+          <Col xs={24} md={8}>{division.picker}</Col>
+          <Col><Button type="primary" onClick={applyFilters} disabled={!divisionId}>Apply Filters</Button></Col>
           <Col xs={24} md={10}>
             <Input
               prefix={<SearchOutlined />}
@@ -470,7 +467,6 @@ const ChartOfAccounts: React.FC = () => {
               ].map((btn) => (
                 <Button
                   key={btn.key}
-                  size="small"
                   type={typeFilter === btn.key ? 'primary' : 'default'}
                   onClick={() => setTypeFilter(btn.key)}
                 >
@@ -480,6 +476,7 @@ const ChartOfAccounts: React.FC = () => {
             </Space>
           </Col>
         </Row>
+        </FinanceFilters>
 
         <Table
           columns={columns}
@@ -523,7 +520,7 @@ const ChartOfAccounts: React.FC = () => {
               <Input maxLength={255} placeholder="e.g. Meezan Bank - Main Collection (PKR)" />
             </RequiredField>
             <RequiredField name="accountType" label="Account class">
-              <Select
+              <Select popupMatchSelectWidth={false}
                 onChange={(type: string) =>
                   form.setFieldValue('normalBalance', type === 'ASSET' || type === 'EXPENSE' ? 'DEBIT' : 'CREDIT')
                 }
@@ -534,7 +531,7 @@ const ChartOfAccounts: React.FC = () => {
               />
             </RequiredField>
             <RequiredField name="normalBalance" label="Normal balance">
-              <Select
+              <Select popupMatchSelectWidth={false}
                 options={[
                   { label: 'DEBIT', value: 'DEBIT' },
                   { label: 'CREDIT', value: 'CREDIT' },
@@ -542,15 +539,16 @@ const ChartOfAccounts: React.FC = () => {
               />
             </RequiredField>
             <RequiredField name="currency" label="Currency">
-              <Select
+              <Select popupMatchSelectWidth={false}
                 options={[
                   { label: 'PKR (Pakistani Rupee)', value: 'PKR' },
                   { label: 'USD', value: 'USD' },
+                  { label: 'CNY', value: 'CNY' },
                 ]}
               />
             </RequiredField>
             <Form.Item name="status" label="Status">
-              <Select
+              <Select popupMatchSelectWidth={false}
                 options={[
                   { label: 'ACTIVE', value: 'ACTIVE' },
                   { label: 'INACTIVE', value: 'INACTIVE' },
@@ -558,7 +556,7 @@ const ChartOfAccounts: React.FC = () => {
               />
             </Form.Item>
             <Form.Item name="parentAccountId" label="Parent header account" className="fin-wide">
-              <Select
+              <Select popupMatchSelectWidth={false}
                 allowClear
                 showSearch
                 optionFilterProp="label"
@@ -567,7 +565,7 @@ const ChartOfAccounts: React.FC = () => {
                   .filter((a) => !editingAccount || a.id !== editingAccount.id)
                   .map((a) => ({
                     value: a.id,
-                    label: `${a.accountCode} - ${a.accountName}`,
+                    label: accountLabel(a),
                   }))}
               />
             </Form.Item>
@@ -604,6 +602,7 @@ const ChartOfAccounts: React.FC = () => {
       </EngineeringSheetModal>
 
       <AccountLedgerModal
+        divisionId={divisionId}
         open={Boolean(ledgerModalAccount)}
         onClose={() => setLedgerModalAccount(null)}
         companyId={companyId}

@@ -1,3 +1,5 @@
+import { CurrencySummary, FinanceFilters, useFinanceDivision } from './FinanceFilters';
+import { accountCurrency, accountLabel, currencyTotals, currencyPairs, companyFromProfile } from '../../utils/financeDisplay';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Card,
@@ -20,7 +22,6 @@ import {
   SwapOutlined,
   PrinterOutlined,
   DownloadOutlined,
-  ReloadOutlined,
   WalletOutlined,
   FileTextOutlined,
 } from '@ant-design/icons';
@@ -49,59 +50,57 @@ const CashBankBook: React.FC = () => {
   const { message } = App.useApp();
   const { token } = theme.useToken();
   const navigate = useNavigate();
-  const { can } = usePermission();
+  const access = usePermission();
+  const { can } = access;
   const canManageAccounts = can('finance.account.view');
   // A contra transfer posts immediately, so it needs both create and post rights.
   const canCreateContra = can('finance.journal.create') && can('finance.journal.post');
   const canExport = can('finance.report.cash_bank_book.export');
   const canPrint = can('finance.report.cash_bank_book.print');
 
-  const [companyId, setCompanyId] = useState('');
+  const [companyId] = useState(companyFromProfile);
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<any>(null);
-  const [divisions, setDivisions] = useState<Array<{ id: string; name: string }>>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string | undefined>();
-  const [selectedDivisionId, setSelectedDivisionId] = useState<string | undefined>();
   const [preset, setPreset] = useState<FiscalPresetKey>('ALL');
   const [dateRange, setDateRange] = useState<[Dayjs, Dayjs] | null>(null);
+  const division = useFinanceDivision('finance.report.cash_bank_book', access);
+  const divisionId = division.id;
+  const [applied, setApplied] = useState({ selectedAccountId, dateRange });
+  const applyFilters = () => {
+    division.apply();
+    setApplied({ selectedAccountId, dateRange });
+  };
 
   const [contraOpen, setContraOpen] = useState(false);
   const [submittingContra, setSubmittingContra] = useState(false);
   const [contraForm] = Form.useForm();
 
-  useEffect(() => {
-    const erpUser = localStorage.getItem('erp_user');
-    if (erpUser) {
-      try {
-        const p = JSON.parse(erpUser);
-        if (p?.defaultCompanyId) setCompanyId(p.defaultCompanyId);
-      } catch {
-        // ignore
-      }
-    }
-    apiService
-      .get<any>('/dashboard/divisions')
-      .then((res) => setDivisions(res?.data || []))
-      .catch(() => {});
-  }, []);
 
+  const latestRequest = React.useRef(0);
   const fetchBook = useCallback(async () => {
+    const request = ++latestRequest.current;
+    if (!divisionId) return;
+    const { selectedAccountId, dateRange } = applied;
     setLoading(true);
     try {
       const res = await apiService.get<any>('/finance/reports/cash-bank-book', {
         companyId: companyId || undefined,
         accountId: selectedAccountId || undefined,
-        divisionId: selectedDivisionId || undefined,
+        divisionId,
         from: dateRange ? dateRange[0].format('YYYY-MM-DD') : undefined,
         to: dateRange ? dateRange[1].format('YYYY-MM-DD') : undefined,
       });
+      if (request !== latestRequest.current) return;
       setData(res);
     } catch {
+      if (request !== latestRequest.current) return;
+      setData(null);
       message.error('Failed to load Cash & Bank Book');
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
-  }, [companyId, selectedAccountId, selectedDivisionId, dateRange, message]);
+  }, [companyId, applied, divisionId, message]);
 
   useEffect(() => {
     fetchBook();
@@ -143,17 +142,21 @@ const CashBankBook: React.FC = () => {
 
   const accounts: any[] = data?.accounts || [];
   const transactions: any[] = data?.transactions || [];
+  const selectedAccounts = accounts.filter(a => !applied.selectedAccountId || a.id === applied.selectedAccountId);
   const sum = data?.summary || { totalCash: 0, totalBank: 0, totalChequesInHand: 0, grandTotal: 0 };
 
   const handlePrint = () => {
+    const { selectedAccountId, dateRange } = applied;
     const selAcct = accounts.find((a) => a.id === selectedAccountId);
     printFinancialStatementHtml({
+      token,
       title: selAcct ? `Cash & Bank Book — ${selAcct.accountCode} ${selAcct.accountName}` : 'Cash & Bank Book (Consolidated)',
       periodLabel: dateRange
         ? `${dateRange[0].format('DD MMM YYYY')} to ${dateRange[1].format('DD MMM YYYY')}`
         : 'All Dates (Cumulative)',
-      divisionLabel: divisions.find((d) => d.id === selectedDivisionId)?.name || 'All Divisions',
+      divisionLabel: division.divisions.find((d) => d.id === divisionId)?.name || 'All Divisions',
       summaryPairs: [
+        ...currencyPairs(selectedAccounts, ['totalInflow', 'totalOutflow', 'closingBalance'], ['Receipts', 'Payments', 'Closing']),
         { label: 'Cash in Hand (1000)', value: formatPkr(sum.totalCash) },
         { label: 'Bank Balances', value: formatPkr(sum.totalBank) },
         { label: 'Total Inflows', value: formatPkr(data?.totalInflow || 0) },
@@ -163,7 +166,7 @@ const CashBankBook: React.FC = () => {
       rows: transactions.map((t) => [
         t.entryDate ? dayjs(t.entryDate).format('DD MMM YYYY') : '-',
         t.journalNumber || '-',
-        `${t.accountCode} ${t.accountName}`,
+        `${accountLabel(t)} · ${accountCurrency(t)}`,
         t.description || '-',
         [t.paymentMode, t.chequeNumber ? `Chq #${t.chequeNumber}` : ''].filter(Boolean).join(' ') || '-',
         t.inflow > 0 ? formatPkr(t.inflow) : '-',
@@ -177,8 +180,8 @@ const CashBankBook: React.FC = () => {
   const handleExportCsv = () => {
     downloadCsvFile(
       'PWI_Cash_Bank_Book',
-      ['Date', 'Voucher #', 'Voucher Type', 'Account Code', 'Account Title', 'Description', 'Mode', 'Cheque #', 'Inflow (Dr)', 'Outflow (Cr)', 'Running Balance'],
-      transactions.map((t) => [
+      ['Date', 'Voucher #', 'Voucher Type', 'Account Code', 'Account Title', 'Description', 'Mode', 'Cheque #', 'Inflow (PKR)', 'Outflow (PKR)', 'Running Balance (PKR)', 'Account currency'],
+      [...transactions.map((t) => [
         t.entryDate ? dayjs(t.entryDate).format('YYYY-MM-DD') : '',
         t.journalNumber || '',
         t.voucherType || 'JV',
@@ -190,12 +193,14 @@ const CashBankBook: React.FC = () => {
         t.inflow || 0,
         t.outflow || 0,
         t.runningBalance || 0,
-      ]),
+        accountCurrency(t),
+      ]), ...currencyTotals(selectedAccounts, ['totalInflow', 'totalOutflow', 'closingBalance']).map(({ code, values }) =>
+        ['', '', '', '', '', 'Total', '', '', ...values, code])],
     );
   };
 
   return (
-    <div style={{ padding: 24 }}>
+    <div style={{ padding: token.paddingLG, fontVariantNumeric: 'tabular-nums' }}>
       <PageHeader
         title="Cash & Bank Book"
         subtitle="Real-time Cash in Hand, corporate Bank balances, Uncleared Cheques, and Contra transfers in PKR"
@@ -207,13 +212,13 @@ const CashBankBook: React.FC = () => {
                 Manage Bank Accounts
               </Button>
             )}
-            {canCreateContra && (
+            {canCreateContra && divisionId && (
               <Button
                 type="primary"
                 icon={<SwapOutlined />}
                 onClick={() => {
                   contraForm.resetFields();
-                  contraForm.setFieldsValue({ entryDate: dayjs(), paymentMode: 'BANK_TRANSFER' });
+                  contraForm.setFieldsValue({ divisionId, entryDate: dayjs(), paymentMode: 'BANK_TRANSFER' });
                   setContraOpen(true);
                 }}
               >
@@ -224,7 +229,7 @@ const CashBankBook: React.FC = () => {
         }
       />
 
-      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+      <Row gutter={[24, 24]} style={{ marginBottom: 16 }}>
         <Col xs={24} sm={12} lg={6}>
           <Card size="small">
             <Statistic
@@ -265,6 +270,7 @@ const CashBankBook: React.FC = () => {
         </Col>
       </Row>
 
+      <CurrencySummary rows={selectedAccounts} fields={['totalInflow', 'totalOutflow', 'closingBalance']} labels={['Receipts', 'Payments', 'Closing']} />
       <Card title="Cash & Bank Account Balances" size="small" style={{ marginBottom: 16 }}>
         <Table
           dataSource={accounts}
@@ -310,9 +316,10 @@ const CashBankBook: React.FC = () => {
       </Card>
 
       <Card>
-        <Row gutter={[12, 12]} style={{ marginBottom: 16 }} align="middle">
+        <FinanceFilters>
+        <Row gutter={[24, 24]} style={{ marginBottom: 16 }} align="middle">
           <Col xs={24} sm={12} lg={5}>
-            <Select
+            <Select popupMatchSelectWidth={false}
               allowClear
               placeholder="All Cash & Bank Accounts"
               style={{ width: '100%' }}
@@ -320,12 +327,12 @@ const CashBankBook: React.FC = () => {
               onChange={setSelectedAccountId}
               options={accounts.map((a) => ({
                 value: a.id,
-                label: `${a.accountCode} - ${a.accountName}`,
+                label: accountLabel(a),
               }))}
             />
           </Col>
           <Col xs={24} sm={12} lg={5}>
-            <Select
+            <Select popupMatchSelectWidth={false}
               value={preset}
               onChange={handlePresetChange}
               style={{ width: '100%' }}
@@ -333,7 +340,7 @@ const CashBankBook: React.FC = () => {
             />
           </Col>
           <Col xs={24} sm={12} lg={6}>
-            <RangePicker
+            <RangePicker format="DD/MM/YYYY"
               style={{ width: '100%' }}
               value={dateRange}
               onChange={(vals) => {
@@ -343,23 +350,17 @@ const CashBankBook: React.FC = () => {
             />
           </Col>
           <Col xs={24} sm={12} lg={4}>
-            <Select
-              allowClear
-              placeholder="All Divisions"
-              style={{ width: '100%' }}
-              value={selectedDivisionId}
-              onChange={setSelectedDivisionId}
-              options={divisions.map((d) => ({ value: d.id, label: d.name }))}
-            />
+            {division.picker}
           </Col>
-          <Col xs={24} lg={4} style={{ textAlign: 'right' }}>
+          <Col xs={24} style={{ textAlign: 'right' }}>
             <Space>
-              <Button icon={<ReloadOutlined />} onClick={fetchBook} loading={loading} />
-              {canExport && <Button icon={<DownloadOutlined />} onClick={handleExportCsv} />}
-              {canPrint && <Button icon={<PrinterOutlined />} onClick={handlePrint} />}
+              <Button type="primary" onClick={applyFilters} disabled={!divisionId} loading={loading}>Apply Filters</Button>
+              {canExport && <Button icon={<DownloadOutlined />} disabled={loading || !divisionId} onClick={handleExportCsv} />}
+              {canPrint && <Button icon={<PrinterOutlined />} disabled={loading || !divisionId} onClick={handlePrint} />}
             </Space>
           </Col>
         </Row>
+        </FinanceFilters>
 
         <Table
           loading={loading}
@@ -381,7 +382,7 @@ const CashBankBook: React.FC = () => {
               width: 150,
               render: (v, r) => (
                 <Space size={4}>
-                  <Tag color={r.voucherType === 'RV' ? 'green' : r.voucherType === 'PV' ? 'red' : 'blue'}>
+                  <Tag color={r.voucherType === 'RV' ? token.colorSuccess : r.voucherType === 'PV' ? token.colorError : token.colorPrimary}>
                     {r.voucherType || 'JV'}
                   </Tag>
                   <Text code>{v}</Text>
@@ -439,7 +440,7 @@ const CashBankBook: React.FC = () => {
           <h3>Transfer details</h3>
           <div className="sheet-fields">
             <VoucherHeaderFields dateLabel="Voucher / Posting date" />
-            <ContraFields accounts={accounts} balanceOf={(a) => a.closingBalance} />
+            <ContraFields accounts={accounts} />
             <NarrationField placeholder="e.g. Cash deposited from factory cash desk to primary current bank account" />
           </div>
         </FinanceSheetFrame>

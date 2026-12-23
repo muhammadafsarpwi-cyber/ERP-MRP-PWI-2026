@@ -1,3 +1,6 @@
+import { FinanceFilters } from './FinanceFilters';
+import { accountCurrency, accountLabel as formatAccount } from '../../utils/financeDisplay';
+import { App } from 'antd';
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   Modal,
@@ -39,27 +42,34 @@ const AccountLedgerModal: React.FC<AccountLedgerModalProps> = ({
   accountLabel,
   divisionId,
 }) => {
+  const { message } = App.useApp();
   const { token } = theme.useToken();
   const [loading, setLoading] = useState(false);
   const [range, setRange] = useState<[Dayjs, Dayjs] | null>(null);
+  const [draftRange, setDraftRange] = useState(range);
   const [ledgerData, setLedgerData] = useState<any>(null);
 
+  const latestRequest = React.useRef(0);
   const fetchLedger = useCallback(async () => {
-    if (!open || !companyId || !accountId) return;
+    const request = ++latestRequest.current;
+    if (!open || !accountId || !divisionId) return;
+    setLedgerData(null);
     setLoading(true);
     try {
       const res = await apiService.get<any>('/finance/reports/general-ledger', {
-        companyId,
+        companyId: companyId || undefined,
         accountId,
         from: range ? range[0].format('YYYY-MM-DD') : undefined,
         to: range ? range[1].format('YYYY-MM-DD') : undefined,
         divisionId: divisionId || undefined,
       });
-      setLedgerData(res);
+      if (request === latestRequest.current) setLedgerData(res);
+    } catch {
+      if (request === latestRequest.current) message.error('Unable to load account ledger');
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
-  }, [open, companyId, accountId, range, divisionId]);
+  }, [open, companyId, accountId, range, divisionId, message]);
 
   useEffect(() => {
     fetchLedger();
@@ -68,11 +78,12 @@ const AccountLedgerModal: React.FC<AccountLedgerModalProps> = ({
   const rows: any[] = ledgerData?.data || [];
   const acct = ledgerData?.account;
   const titleText = acct
-    ? `${acct.accountCode} — ${acct.accountName}`
+    ? `${formatAccount(acct)} · ${accountCurrency(acct)} account (base PKR)`
     : accountLabel || 'Account General Ledger';
 
   const handlePrint = () => {
     printFinancialStatementHtml({
+      token,
       title: `Account Ledger — ${titleText}`,
       periodLabel: range
         ? `${range[0].format('DD MMM YYYY')} to ${range[1].format('DD MMM YYYY')}`
@@ -101,8 +112,8 @@ const AccountLedgerModal: React.FC<AccountLedgerModalProps> = ({
   const handleCsv = () => {
     downloadCsvFile(
       `Account_Ledger_${acct?.accountCode || 'GL'}`,
-      ['Date', 'Voucher #', 'Type', 'Description', 'Division', 'Debit', 'Credit', 'Running Balance', 'Side'],
-      rows.map((r) => [
+      ['Date', 'Voucher #', 'Type', 'Description', 'Division', 'Debit (PKR)', 'Credit (PKR)', 'Running Balance (PKR)', 'Side', 'Account currency'],
+      [...rows.map((r) => [
         r.journal?.entryDate ? dayjs(r.journal.entryDate).format('YYYY-MM-DD') : '',
         r.journal?.journalNumber || '',
         r.journal?.voucherType || 'JV',
@@ -112,12 +123,13 @@ const AccountLedgerModal: React.FC<AccountLedgerModalProps> = ({
         Number(r.credit || 0),
         Math.abs(Number(r.runningBalance || 0)),
         r.balanceSide || '',
-      ]),
+        accountCurrency(acct),
+      ]), ['', '', '', 'Total', '', ledgerData.totalDebit, ledgerData.totalCredit, ledgerData.closingBalance, '', accountCurrency(acct)]],
     );
   };
 
   return (
-    <Modal
+    <Modal style={{ fontVariantNumeric: 'tabular-nums' }}
       open={open}
       onCancel={onClose}
       footer={null}
@@ -125,27 +137,30 @@ const AccountLedgerModal: React.FC<AccountLedgerModalProps> = ({
       title={
         <Space>
           <span>Account Ledger Statement:</span>
-          <Tag color="blue">{titleText}</Tag>
+          <Tag color={token.colorPrimary}>{titleText}</Tag>
         </Space>
       }
     >
       <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-        <RangePicker
-          value={range}
-          onChange={(vals) => setRange(vals ? [vals[0]!, vals[1]!] : null)}
+        <FinanceFilters>
+        <RangePicker format="DD/MM/YYYY"
+          value={draftRange}
+          onChange={(vals) => setDraftRange(vals ? [vals[0]!, vals[1]!] : null)}
           allowClear
         />
+        <Button type="primary" loading={loading} onClick={() => setRange(draftRange)}>Apply Filters</Button>
+        </FinanceFilters>
         <Space>
-          <Button icon={<DownloadOutlined />} onClick={handleCsv} disabled={rows.length === 0}>
+          <Button icon={<DownloadOutlined />} onClick={handleCsv} disabled={!ledgerData || loading}>
             Export CSV
           </Button>
-          <Button icon={<PrinterOutlined />} onClick={handlePrint} type="primary">
+          <Button icon={<PrinterOutlined />} disabled={!ledgerData || loading} onClick={handlePrint} type="primary">
             Print Ledger
           </Button>
         </Space>
       </div>
 
-      <Row gutter={[12, 12]} style={{ marginBottom: 12 }}>
+      <Row gutter={[24, 24]} style={{ marginBottom: 12 }}>
         <Col xs={12} sm={6}>
           <Card size="small">
             <Statistic title="Opening Balance" value={formatPkr(ledgerData?.openingBalance || 0)} />

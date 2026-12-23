@@ -2,9 +2,9 @@ import React, { useEffect } from 'react';
 import { Form, Input, InputNumber, DatePicker, Select, theme } from 'antd';
 import type { FormInstance } from 'antd';
 import { ProcurementSheetFrame } from '../procurement/ProcurementSheet';
-import { useAllowedDivisions } from '../../hooks/useAllowedDivisions';
+import { resolveDefaultDivisionId, useAllowedDivisions } from '../../hooks/useAllowedDivisions';
 import { usePermission } from '../../hooks/usePermission';
-import { formatPkr } from '../../utils/financeHelpers';
+import { accountLabel, divisionLabel } from '../../utils/financeDisplay';
 import './FinanceSheet.css';
 
 /** Form value for "no division". The API stores these vouchers with a null division. */
@@ -62,18 +62,25 @@ export function RequiredField({ name, className, rules, ...props }: Omit<React.C
 export function VoucherHeaderFields({ dateLabel }: { dateLabel: string }) {
   const form = Form.useFormInstance();
   const all = useAllowedDivisions();
-  const { divisionsUnrestricted, allowedDivisions } = usePermission();
+  const { divisionsUnrestricted, allowedDivisions, canInDivision, permissionDivisionScopes } = usePermission();
   // The shared list outlives a sign-out and can be refused, so a restricted user's own access decides.
-  const divisions = divisionsUnrestricted ? all.divisions : allowedDivisions;
-  const only = !divisionsUnrestricted && divisions.length === 1 ? divisions[0].id : undefined;
-  useEffect(() => { if (only) form.setFieldValue('divisionId', only); }, [form, only]);
+  const unrestricted = divisionsUnrestricted && !permissionDivisionScopes['finance.journal.create'];
+  const divisions = (divisionsUnrestricted ? all.divisions : allowedDivisions)
+    .filter(d => canInDivision('finance.journal.create', d.id));
+  const only = divisions.length === 1;
+  const preferred = resolveDefaultDivisionId(divisions);
+  const current = form.getFieldValue('divisionId');
+  const valid = divisions.some(d => d.id === current) || (unrestricted && current === HEAD_OFFICE);
+  useEffect(() => {
+    if (preferred && (!valid || only) && current !== preferred) form.setFieldValue('divisionId', preferred);
+  }, [form, preferred, valid, only, current]);
 
   return <>
     <RequiredField name="divisionId" label="Division" rules={[{ required: true, message: 'Select a division' }]}>
-      <Select showSearch optionFilterProp="label" placeholder="Select a division" loading={divisionsUnrestricted && all.loading} disabled={!!only}
+      <Select popupMatchSelectWidth={false} showSearch optionFilterProp="label" placeholder="Select a division" loading={divisionsUnrestricted && all.loading} disabled={!!only}
         options={[
-          ...divisions.map(d => ({ value: d.id, label: d.name })),
-          ...(divisionsUnrestricted ? [{ value: HEAD_OFFICE, label: 'Head Office / Shared' }] : []),
+          ...divisions.map(d => ({ value: d.id, label: divisionLabel(d) })),
+          ...(unrestricted && !only ? [{ value: HEAD_OFFICE, label: 'Head Office / Shared' }] : []),
         ]} />
     </RequiredField>
     <RequiredField name="entryDate" label={dateLabel} rules={[{ required: true, message: 'Select a date' }]}>
@@ -97,21 +104,21 @@ export function NarrationField({ placeholder }: { placeholder: string }) {
 
 export interface CashBankAccount { id: string; accountCode: string; accountName: string }
 
-export function ContraFields({ accounts, balanceOf }: {
-  accounts: CashBankAccount[]; balanceOf: (account: any) => unknown;
+export function ContraFields({ accounts }: {
+  accounts: CashBankAccount[];
 }) {
   return <>
     <RequiredField name="fromAccountId" label="From account (Credit)" rules={[{ required: true, message: 'Select the source account' }]}>
-      <Select showSearch optionFilterProp="label" placeholder="Select source cash or bank account"
-        options={accounts.map(a => ({ value: a.id, label: `${a.accountCode} - ${a.accountName} (${formatPkr(balanceOf(a) || 0)})` }))} />
+      <Select popupMatchSelectWidth={false} showSearch optionFilterProp="label" placeholder="Select source cash or bank account"
+        options={accounts.map(a => ({ value: a.id, label: accountLabel(a) }))} />
     </RequiredField>
     <RequiredField name="toAccountId" label="To account (Debit)" rules={[{ required: true, message: 'Select the destination account' }]}>
-      <Select showSearch optionFilterProp="label" placeholder="Select destination cash or bank account"
-        options={accounts.map(a => ({ value: a.id, label: `${a.accountCode} - ${a.accountName}` }))} />
+      <Select popupMatchSelectWidth={false} showSearch optionFilterProp="label" placeholder="Select destination cash or bank account"
+        options={accounts.map(a => ({ value: a.id, label: accountLabel(a) }))} />
     </RequiredField>
     <AmountField label="Transfer amount (PKR)" />
     <Form.Item name="paymentMode" label="Transfer mode">
-      <Select options={[
+      <Select popupMatchSelectWidth={false} options={[
         { label: 'Bank Transfer / IBFT', value: 'BANK_TRANSFER' },
         { label: 'Cash Deposit / Withdrawal', value: 'CASH' },
         { label: 'Cheque Deposit', value: 'CHEQUE' },

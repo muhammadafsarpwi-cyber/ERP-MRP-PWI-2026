@@ -1,3 +1,5 @@
+import { CurrencySummary, FinanceFilters, useFinanceDivision } from './FinanceFilters';
+import { accountCurrency, accountLabel, companyFromProfile, currencyTotals, currencyPairs } from '../../utils/financeDisplay';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Card,
@@ -56,7 +58,8 @@ const REPORT_PERM_BY_TAB: Record<string, string> = {
 
 const FinanceReports: React.FC = () => {
   const { token } = theme.useToken();
-  const { can } = usePermission();
+  const access = usePermission();
+  const { can } = access;
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get('tab') || 'tb';
   const permittedTabKeys = useMemo(
@@ -71,32 +74,28 @@ const FinanceReports: React.FC = () => {
   const canExportActiveTab = can(`${activePermPrefix}.export`);
   const canPrintActiveTab = can(`${activePermPrefix}.print`);
 
-  const [companyId] = useState<string>(() => {
-    try {
-      const erpUser = localStorage.getItem('erp_user');
-      if (erpUser) {
-        const parsed = JSON.parse(erpUser);
-        if (parsed?.defaultCompanyId) return String(parsed.defaultCompanyId);
-      }
-    } catch {
-      // ignore invalid storage payload
-    }
-    return '';
-  });
+  const [companyId] = useState(companyFromProfile);
   const [loading, setLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<any[]>([]);
-  const [divisions, setDivisions] = useState<Array<{ id: string; name: string }>>([]);
-  const glDefaultedRef = useRef(false);
+  const canReadAccounts = can('finance.account.view');
+  const [lookupAttempt, retryLookup] = useState(0);
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
   const requestSeqRef = useRef(0);
 
   // Shared report filters
   const [preset, setPreset] = useState<FiscalPresetKey>('ALL');
   const [dateRange, setDateRange] = useState<[Dayjs, Dayjs] | null>(null);
   const [asOfDate, setAsOfDate] = useState<Dayjs>(dayjs());
-  const [divisionId, setDivisionId] = useState<string | undefined>();
   const [glAccountId, setGlAccountId] = useState<string | undefined>();
   const [cbAccountId, setCbAccountId] = useState<string | undefined>();
+  const division = useFinanceDivision(activePermPrefix, access);
+  const divisionId = division.id;
+  const [applied, setApplied] = useState({ dateRange, asOfDate, glAccountId, cbAccountId });
+  const applyFilters = () => {
+    division.apply();
+    setApplied({ dateRange, asOfDate, glAccountId, cbAccountId });
+  };
 
   // Report state (lazy per active tab)
   const [tb, setTb] = useState<any>(null);
@@ -110,33 +109,34 @@ const FinanceReports: React.FC = () => {
   // Drill-down modal
   const [drillAccount, setDrillAccount] = useState<{ id: string; label: string } | null>(null);
 
-  useEffect(() => {
-    apiService
-      .get<any>('/dashboard/divisions')
-      .then((res) => setDivisions(res?.data || []))
-      .catch(() => { });
-  }, []);
 
   useEffect(() => {
-    apiService
-      .get<{ data: any[] }>('/finance/accounts', companyId ? { companyId } : undefined)
-      .then((res) => {
+    if (activeTab !== 'gl' || !divisionId || accountsLoaded || !canReadAccounts) return;
+    let current = true;
+    apiService.get<{ data: any[] }>('/finance/accounts', { companyId: companyId || undefined, divisionId })
+      .then(res => {
+        if (!current) return;
         const list = res.data || [];
+        const preferred = list.find(a => a.accountCode === '1000') || list[0];
         setAccounts(list);
-        if (!glDefaultedRef.current && list.length > 0) {
-          glDefaultedRef.current = true;
-          const preferred = list.find((a) => a.accountCode === '1000') || list[0];
-          setGlAccountId((prev) => prev ?? preferred.id);
-        }
+        setGlAccountId(preferred?.id);
+        setApplied(prev => ({ ...prev, glAccountId: preferred?.id }));
+        setAccountsLoaded(true);
       })
-      .catch(() => { });
-  }, [companyId]);
+      .catch(() => {
+        if (current) {
+          setReportError('Unable to load ledger accounts');
+          setAccountsLoaded(false);
+        }
+      });
+    return () => { current = false; };
+  }, [activeTab, companyId, divisionId, accountsLoaded, canReadAccounts, lookupAttempt]);
 
-  const fromStr = dateRange ? dateRange[0].format('YYYY-MM-DD') : undefined;
-  const toStr = dateRange ? dateRange[1].format('YYYY-MM-DD') : undefined;
-  const asOfStr = asOfDate ? asOfDate.format('YYYY-MM-DD') : undefined;
+  const fromStr = applied.dateRange ? applied.dateRange[0].format('YYYY-MM-DD') : undefined;
+  const toStr = applied.dateRange ? applied.dateRange[1].format('YYYY-MM-DD') : undefined;
+  const asOfStr = applied.asOfDate ? applied.asOfDate.format('YYYY-MM-DD') : undefined;
   const activeAccountParam =
-    activeTab === 'gl' ? glAccountId : activeTab === 'cb' ? cbAccountId : undefined;
+    activeTab === 'gl' ? applied.glAccountId : activeTab === 'cb' ? applied.cbAccountId : undefined;
   const activeFromParam =
     activeTab === 'bs' || activeTab === 'ar' || activeTab === 'ap' ? undefined : fromStr;
   const activeToParam =
@@ -145,8 +145,11 @@ const FinanceReports: React.FC = () => {
     activeTab === 'bs' || activeTab === 'ar' || activeTab === 'ap' ? asOfStr : undefined;
 
   const loadActiveReport = useCallback(async (forceRefresh = false) => {
-    if (!canViewActiveTab) return;
     const seq = ++requestSeqRef.current;
+    if (!canViewActiveTab || !divisionId || (activeTab === 'gl' && canReadAccounts && !accountsLoaded)) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setReportError(null);
     const reqConfig = forceRefresh ? { forceRefresh: true } : undefined;
@@ -204,7 +207,7 @@ const FinanceReports: React.FC = () => {
         setLoading(false);
       }
     }
-  }, [activeTab, canViewActiveTab, companyId, divisionId, activeFromParam, activeToParam, activeAsOfParam, activeAccountParam]);
+  }, [activeTab, accountsLoaded, canReadAccounts, canViewActiveTab, companyId, divisionId, activeFromParam, activeToParam, activeAsOfParam, activeAccountParam]);
 
   useEffect(() => {
     void loadActiveReport(false);
@@ -227,20 +230,23 @@ const FinanceReports: React.FC = () => {
   };
 
   const isPointInTimeTab = activeTab === 'bs' || activeTab === 'ar' || activeTab === 'ap';
-  const divisionLabel = divisions.find((d) => d.id === divisionId)?.name || 'All Divisions';
+  const divisionLabel = division.divisions.find((d) => d.id === divisionId)?.name || 'All Divisions';
   const periodLabel = isPointInTimeTab
-    ? `As of ${asOfDate.format('DD MMM YYYY')}`
-    : dateRange
-      ? `${dateRange[0].format('DD MMM YYYY')} to ${dateRange[1].format('DD MMM YYYY')}`
+    ? `As of ${applied.asOfDate.format('DD MMM YYYY')}`
+    : applied.dateRange
+      ? `${applied.dateRange[0].format('DD MMM YYYY')} to ${applied.dateRange[1].format('DD MMM YYYY')}`
       : 'All Dates (FY Cumulative)';
 
+  const cashAccounts = (cb?.accounts || []).filter((a: any) => !applied.cbAccountId || a.id === applied.cbAccountId);
   const handlePrintActive = () => {
     if (activeTab === 'tb' && tb) {
       printFinancialStatementHtml({
+        token,
         title: 'Trial Balance (6-Column)',
         periodLabel,
         divisionLabel,
         summaryPairs: [
+          ...currencyPairs(tb?.data || [], ['periodDebit', 'periodCredit'], ['Debit', 'Credit']),
           { label: 'Period Debit', value: formatPkr(tb.totalDebit || 0) },
           { label: 'Period Credit', value: formatPkr(tb.totalCredit || 0) },
           { label: 'Closing Debit', value: formatPkr(tb.totalClosingDebit || 0) },
@@ -249,7 +255,7 @@ const FinanceReports: React.FC = () => {
         headers: ['Code', 'Account Title', 'Type', 'Opening Dr', 'Opening Cr', 'Period Dr', 'Period Cr', 'Closing Dr', 'Closing Cr'],
         rows: (tb.data || []).map((r: any) => [
           r.accountCode,
-          r.accountName,
+          r.accountName + " · " + accountCurrency(r),
           r.accountType,
           formatPkr(r.openingDebit),
           formatPkr(r.openingCredit),
@@ -274,10 +280,12 @@ const FinanceReports: React.FC = () => {
     } else if (activeTab === 'gl' && gl) {
       const acct = gl.account;
       printFinancialStatementHtml({
-        title: acct ? `General Ledger — ${acct.accountCode} ${acct.accountName}` : 'General Ledger',
+        token,
+        title: acct ? `General Ledger — ${accountLabel(acct)} · ${accountCurrency(acct)} accounts (base PKR)` : 'General Ledger',
         periodLabel,
         divisionLabel,
         summaryPairs: [
+          ...currencyPairs(gl?.data || [], ['debit', 'credit'], ['Debit', 'Credit']),
           { label: 'Opening Balance', value: formatPkr(gl.openingBalance || 0) },
           { label: 'Period Debit', value: formatPkr(gl.totalDebit || 0) },
           { label: 'Period Credit', value: formatPkr(gl.totalCredit || 0) },
@@ -287,7 +295,7 @@ const FinanceReports: React.FC = () => {
         rows: (gl.data || []).map((r: any) => [
           r.journal?.entryDate ? dayjs(r.journal.entryDate).format('DD MMM YYYY') : '-',
           r.journal?.journalNumber || '-',
-          r.description || r.journal?.description || '-',
+          accountCurrency(r) + ' · ' + (r.description || r.journal?.description || '-'),
           r.divisionName || '-',
           Number(r.debit) > 0 ? formatPkr(r.debit) : '-',
           Number(r.credit) > 0 ? formatPkr(r.credit) : '-',
@@ -297,6 +305,7 @@ const FinanceReports: React.FC = () => {
       });
     } else if (activeTab === 'pl' && pl) {
       printFinancialStatementHtml({
+        token,
         title: 'Profit & Loss Statement (Income Statement)',
         periodLabel,
         divisionLabel,
@@ -318,6 +327,7 @@ const FinanceReports: React.FC = () => {
       });
     } else if (activeTab === 'bs' && bs) {
       printFinancialStatementHtml({
+        token,
         title: 'Balance Sheet (Statement of Financial Position)',
         periodLabel,
         divisionLabel,
@@ -338,6 +348,7 @@ const FinanceReports: React.FC = () => {
       });
     } else if (activeTab === 'ar' && ar) {
       printFinancialStatementHtml({
+        token,
         title: 'Customer Accounts Receivable (AR) Aging Report',
         periodLabel,
         divisionLabel,
@@ -362,6 +373,7 @@ const FinanceReports: React.FC = () => {
       });
     } else if (activeTab === 'ap' && ap) {
       printFinancialStatementHtml({
+        token,
         title: 'Supplier Accounts Payable & Unbilled GRN Aging Report',
         periodLabel,
         divisionLabel,
@@ -387,10 +399,12 @@ const FinanceReports: React.FC = () => {
       });
     } else if (activeTab === 'cb' && cb) {
       printFinancialStatementHtml({
+        token,
         title: 'Cash & Bank Book',
         periodLabel,
         divisionLabel,
         summaryPairs: [
+          ...currencyPairs(cashAccounts, ['totalInflow', 'totalOutflow', 'closingBalance'], ['Receipts', 'Payments', 'Closing']),
           { label: 'Cash in Hand (1000)', value: formatPkr(cb.summary?.totalCash || 0) },
           { label: 'Bank Balances', value: formatPkr(cb.summary?.totalBank || 0) },
           { label: 'Inflows (Dr)', value: formatPkr(cb.totalInflow || 0) },
@@ -400,7 +414,7 @@ const FinanceReports: React.FC = () => {
         rows: (cb.transactions || []).map((t: any) => [
           t.entryDate ? dayjs(t.entryDate).format('DD MMM YYYY') : '-',
           t.journalNumber || '-',
-          `${t.accountCode} ${t.accountName}`,
+          `${accountLabel(t)} · ${accountCurrency(t)}`,
           t.description || '-',
           t.inflow > 0 ? formatPkr(t.inflow) : '-',
           t.outflow > 0 ? formatPkr(t.outflow) : '-',
@@ -415,8 +429,8 @@ const FinanceReports: React.FC = () => {
     if (activeTab === 'tb' && tb) {
       downloadCsvFile(
         'PWI_Trial_Balance',
-        ['Code', 'Account', 'Type', 'Opening Dr', 'Opening Cr', 'Period Dr', 'Period Cr', 'Closing Dr', 'Closing Cr'],
-        (tb.data || []).map((r: any) => [
+        ['Code', 'Account', 'Type', 'Opening Dr', 'Opening Cr', 'Period Dr', 'Period Cr', 'Closing Dr', 'Closing Cr', 'Account currency'],
+        [...(tb.data || []).map((r: any) => [
           r.accountCode,
           r.accountName,
           r.accountType,
@@ -426,13 +440,15 @@ const FinanceReports: React.FC = () => {
           r.periodCredit,
           r.closingDebit,
           r.closingCredit,
-        ]),
+          accountCurrency(r),
+        ]), ...currencyTotals(tb.data || [], ['openingDebit', 'openingCredit', 'periodDebit', 'periodCredit', 'closingDebit', 'closingCredit']).map(({ code, values }) =>
+          ['', 'Total (base PKR)', '', ...values, code])],
       );
     } else if (activeTab === 'gl' && gl) {
       downloadCsvFile(
         'PWI_General_Ledger',
-        ['Date', 'Voucher #', 'Account Code', 'Account Name', 'Description', 'Division', 'Debit', 'Credit', 'Running Balance'],
-        (gl.data || []).map((r: any) => [
+        ['Date', 'Voucher #', 'Account Code', 'Account Name', 'Description', 'Division', 'Debit (PKR)', 'Credit (PKR)', 'Running Balance (PKR)', 'Account currency'],
+        [...(gl.data || []).map((r: any) => [
           r.journal?.entryDate ? dayjs(r.journal.entryDate).format('YYYY-MM-DD') : '',
           r.journal?.journalNumber || '',
           r.account?.accountCode || '',
@@ -442,7 +458,9 @@ const FinanceReports: React.FC = () => {
           r.debit || 0,
           r.credit || 0,
           r.runningBalance || 0,
-        ]),
+          accountCurrency(r),
+        ]), ...currencyTotals(gl.data || [], ['debit', 'credit']).map(({ code, values }) =>
+          ['', '', '', 'Total (base PKR)', '', '', ...values, '', code])],
       );
     } else if (activeTab === 'pl' && pl) {
       downloadCsvFile(
@@ -493,8 +511,8 @@ const FinanceReports: React.FC = () => {
     } else if (activeTab === 'cb' && cb) {
       downloadCsvFile(
         'PWI_Cash_Bank_Book',
-        ['Date', 'Voucher #', 'Account', 'Description', 'Inflow', 'Outflow', 'Balance'],
-        (cb.transactions || []).map((t: any) => [
+        ['Date', 'Voucher #', 'Account', 'Description', 'Inflow (PKR)', 'Outflow (PKR)', 'Balance (PKR)', 'Account currency'],
+        [...(cb.transactions || []).map((t: any) => [
           t.entryDate ? dayjs(t.entryDate).format('YYYY-MM-DD') : '',
           t.journalNumber || '',
           `${t.accountCode} ${t.accountName}`,
@@ -502,7 +520,9 @@ const FinanceReports: React.FC = () => {
           t.inflow || 0,
           t.outflow || 0,
           t.runningBalance || 0,
-        ]),
+          accountCurrency(t),
+        ]), ...currencyTotals(cashAccounts, ['totalInflow', 'totalOutflow', 'closingBalance']).map(({ code, values }) =>
+          ['', '', 'Total (base PKR)', '', ...values, code])],
       );
     }
   };
@@ -725,7 +745,7 @@ const FinanceReports: React.FC = () => {
       label: 'Trial Balance',
       children: (
         <Spin spinning={loading && activeTab === 'tb'}>
-          <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+          <Row gutter={[24, 24]} style={{ marginBottom: 16 }}>
             <Col xs={12} sm={6}>
               <Card size="small">
                 <Statistic title="Period Debits" value={formatPkr(tb?.totalDebit ?? 0)} />
@@ -752,6 +772,7 @@ const FinanceReports: React.FC = () => {
               </Card>
             </Col>
           </Row>
+          <CurrencySummary rows={tb?.data || []} fields={['periodDebit', 'periodCredit']} labels={['Debit', 'Credit']} />
           <Table
             dataSource={tb?.data || []}
             rowKey={(r: any, idx?: number) => r.accountId || r.accountCode || `tb-${idx}`}
@@ -801,21 +822,22 @@ const FinanceReports: React.FC = () => {
       label: 'General Ledger',
       children: (
         <Spin spinning={loading && activeTab === 'gl'}>
-          <Row gutter={[12, 12]} style={{ marginBottom: 16 }} align="middle">
+          <Row gutter={[24, 24]} style={{ marginBottom: 16 }} align="middle">
             <Col xs={24} md={10}>
-              <Select
+              <FinanceFilters><Select popupMatchSelectWidth={false}
                 showSearch
                 optionFilterProp="label"
                 style={{ width: '100%' }}
-                placeholder="Select ledger account for running-balance statement"
+                disabled={!canReadAccounts || !accountsLoaded}
+                placeholder="All ledger accounts"
                 value={glAccountId}
                 onChange={setGlAccountId}
                 allowClear
                 options={accounts.map((a) => ({
                   value: a.id,
-                  label: `${a.accountCode} - ${a.accountName} (${formatPkr(a.balance || 0)})`,
+                  label: accountLabel(a),
                 }))}
-              />
+              /></FinanceFilters>
             </Col>
             <Col xs={24} md={14}>
               <Row gutter={12}>
@@ -827,6 +849,7 @@ const FinanceReports: React.FC = () => {
             </Col>
           </Row>
 
+          <CurrencySummary rows={gl?.data || []} fields={['debit', 'credit']} labels={['Debit', 'Credit']} />
           <Table
             dataSource={gl?.data || []}
             rowKey={(r: any, idx?: number) => r.id || `gl-${idx}`}
@@ -843,9 +866,9 @@ const FinanceReports: React.FC = () => {
       label: 'Cash & Bank Book',
       children: (
         <Spin spinning={loading && activeTab === 'cb'}>
-          <Row gutter={[12, 12]} style={{ marginBottom: 14 }} align="middle">
+          <Row gutter={[24, 24]} style={{ marginBottom: 14 }} align="middle">
             <Col xs={24} md={8}>
-              <Select
+              <FinanceFilters><Select popupMatchSelectWidth={false}
                 allowClear
                 placeholder="All Cash & Bank Accounts"
                 style={{ width: '100%' }}
@@ -853,9 +876,9 @@ const FinanceReports: React.FC = () => {
                 onChange={setCbAccountId}
                 options={(cb?.accounts || []).map((a: any) => ({
                   value: a.id,
-                  label: `${a.accountCode} - ${a.accountName}`,
+                  label: accountLabel(a),
                 }))}
-              />
+              /></FinanceFilters>
             </Col>
             <Col xs={24} md={16}>
               <Row gutter={12}>
@@ -865,6 +888,7 @@ const FinanceReports: React.FC = () => {
               </Row>
             </Col>
           </Row>
+          <CurrencySummary rows={cashAccounts} fields={['totalInflow', 'totalOutflow', 'closingBalance']} labels={['Receipts', 'Payments', 'Closing']} />
           <Table
             dataSource={cb?.transactions || []}
             rowKey={(r: any, idx?: number) => r.id || `${r.journalId || 'cb'}-${idx}`}
@@ -881,13 +905,13 @@ const FinanceReports: React.FC = () => {
       label: 'Profit & Loss',
       children: (
         <Spin spinning={loading && activeTab === 'pl'}>
-          <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+          <Row gutter={[24, 24]} style={{ marginBottom: 16 }}>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="Operating Revenue" value={formatPkr(pl?.operatingRevenue ?? 0)} valueStyle={{ color: token.colorSuccess }} /></Card></Col>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="Direct Costs / COGS" value={formatPkr(pl?.directCosts ?? 0)} /></Card></Col>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="Gross Profit" value={formatPkr(pl?.grossProfit ?? 0)} valueStyle={{ color: token.colorPrimary }} /></Card></Col>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="Net Profit / (Loss)" value={formatPkr(pl?.netProfit ?? 0)} valueStyle={{ color: (pl?.netProfit ?? 0) >= 0 ? token.colorSuccess : token.colorError }} /></Card></Col>
           </Row>
-          <Row gutter={[16, 16]}>
+          <Row gutter={[24, 24]}>
             <Col xs={24} lg={15}>
               <Card title="Statement of Profit & Loss (PKR)" size="small">
                 <Table
@@ -926,7 +950,7 @@ const FinanceReports: React.FC = () => {
       label: 'Balance Sheet',
       children: (
         <Spin spinning={loading && activeTab === 'bs'}>
-          <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+          <Row gutter={[24, 24]} style={{ marginBottom: 16 }}>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="Total Assets" value={formatPkr(bs?.assets ?? 0)} valueStyle={{ color: token.colorPrimary }} /></Card></Col>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="Total Liabilities" value={formatPkr(bs?.liabilities ?? 0)} valueStyle={{ color: token.colorWarning }} /></Card></Col>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="Total Equity (Incl. Net Profit)" value={formatPkr(bs?.equity ?? 0)} valueStyle={{ color: token.colorSuccess }} /></Card></Col>
@@ -956,7 +980,7 @@ const FinanceReports: React.FC = () => {
       label: 'Customer AR Aging',
       children: (
         <Spin spinning={loading && activeTab === 'ar'}>
-          <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+          <Row gutter={[24, 24]} style={{ marginBottom: 16 }}>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="Open Invoices (AR)" value={formatPkr(ar?.summary?.totalOutstanding ?? ar?.total ?? 0)} valueStyle={{ color: token.colorPrimary }} /></Card></Col>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="Unallocated Advances" value={formatPkr(ar?.summary?.totalAdvances ?? 0)} /></Card></Col>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="GL 1100 Control" value={formatPkr(ar?.summary?.glControlBalance ?? 0)} /></Card></Col>
@@ -1013,7 +1037,7 @@ const FinanceReports: React.FC = () => {
             style={{ marginBottom: 12 }}
             message="Includes both Billed Purchase Invoices (2000 Accounts Payable) and Posted Unbilled GRNs (2010 GRN Clearing) so supplier obligations match General Ledger accruals."
           />
-          <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+          <Row gutter={[24, 24]} style={{ marginBottom: 16 }}>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="Billed AP (2000)" value={formatPkr(ap?.summary?.totalPayables ?? 0)} /></Card></Col>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="Unbilled GRNs (2010)" value={formatPkr(ap?.summary?.totalUnbilledGrn ?? 0)} valueStyle={{ color: token.colorWarning }} /></Card></Col>
             <Col xs={12} sm={6}><Card size="small"><Statistic title="Total Supplier Liability" value={formatPkr(ap?.summary?.totalLiability ?? ap?.total ?? 0)} valueStyle={{ color: token.colorPrimary }} /></Card></Col>
@@ -1052,7 +1076,7 @@ const FinanceReports: React.FC = () => {
   ];
 
   return (
-    <div style={{ padding: '24px 24px 64px 24px' }}>
+    <div style={{ padding: '24px 24px 64px', fontVariantNumeric: 'tabular-nums' }}>
       <PageHeader
         title="Financial Statements & Management Reports"
         subtitle="Audit-ready Trial Balance, General Ledger, Profit & Loss, Balance Sheet, and AR/AP Aging in PKR"
@@ -1062,6 +1086,10 @@ const FinanceReports: React.FC = () => {
             <Button
               icon={<ReloadOutlined />}
               onClick={() => {
+                if (activeTab === 'gl' && canReadAccounts && !accountsLoaded) {
+                  retryLookup(n => n + 1);
+                  return;
+                }
                 markManualRefreshWindow(800);
                 void loadActiveReport(true);
               }}
@@ -1070,12 +1098,12 @@ const FinanceReports: React.FC = () => {
               Refresh
             </Button>
             {canExportActiveTab && (
-            <Button icon={<DownloadOutlined />} onClick={handleExportCsv}>
+            <Button icon={<DownloadOutlined />} disabled={loading || !!reportError || !divisionId} onClick={handleExportCsv}>
               Export CSV
             </Button>
             )}
             {canPrintActiveTab && (
-            <Button icon={<PrinterOutlined />} type="primary" onClick={handlePrintActive}>
+            <Button icon={<PrinterOutlined />} type="primary" disabled={loading || !!reportError || !divisionId} onClick={handlePrintActive}>
               Print Statement
             </Button>
             )}
@@ -1083,12 +1111,13 @@ const FinanceReports: React.FC = () => {
         }
       />
 
-      <Card style={{ marginBottom: 16 }} size="small">
-        <Row gutter={[12, 12]} align="middle">
+      <FinanceFilters>
+      <Card style={{ marginBottom: token.marginLG }} size="small">
+        <Row gutter={[24, 24]} align="middle">
           {!isPointInTimeTab ? (
             <>
               <Col xs={24} sm={12} md={6}>
-                <Select
+                <Select popupMatchSelectWidth={false}
                   value={preset}
                   onChange={handlePresetChange}
                   style={{ width: '100%' }}
@@ -1096,7 +1125,7 @@ const FinanceReports: React.FC = () => {
                 />
               </Col>
               <Col xs={24} sm={12} md={7}>
-                <RangePicker
+                <RangePicker format="DD/MM/YYYY"
                   style={{ width: '100%' }}
                   value={dateRange}
                   onChange={(vals) => {
@@ -1110,7 +1139,7 @@ const FinanceReports: React.FC = () => {
             <Col xs={24} sm={12} md={7}>
               <Space>
                 <Text strong>As-Of Date:</Text>
-                <DatePicker
+                <DatePicker format="DD/MM/YYYY"
                   value={asOfDate}
                   onChange={(d) => setAsOfDate(d || dayjs())}
                   allowClear={false}
@@ -1119,23 +1148,18 @@ const FinanceReports: React.FC = () => {
             </Col>
           )}
           <Col xs={24} sm={12} md={6}>
-            <Select
-              allowClear
-              placeholder="All Divisions"
-              style={{ width: '100%' }}
-              value={divisionId}
-              onChange={setDivisionId}
-              options={divisions.map((d) => ({ value: d.id, label: d.name }))}
-            />
+            {division.picker}
           </Col>
           <Col xs={24} md={5} style={{ textAlign: 'right' }}>
             <Space size={8} wrap style={{ justifyContent: 'flex-end', width: '100%' }}>
-              <Tag color="blue" style={{ margin: 0 }}>{periodLabel}</Tag>
+              <Button type="primary" onClick={applyFilters} disabled={!divisionId}>Apply Filters</Button>
+              <Tag color={token.colorPrimary} style={{ margin: 0 }}>{periodLabel}</Tag>
               <TableColumnSelector {...selectorProps} size="small" />
             </Space>
           </Col>
         </Row>
       </Card>
+      </FinanceFilters>
 
       <Card>
         {reportError && (

@@ -1,3 +1,4 @@
+import { accountLabel } from '../../utils/financeDisplay';
 import React from 'react';
 import { Button, Input, InputNumber, Select } from 'antd';
 import { DeleteOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
@@ -29,7 +30,7 @@ interface Props {
 
 export function JournalLinesSheet({ accounts, value: lines, onChange }: Props) {
   const totals = journalTotals(lines);
-  const options = accounts.map(a => ({ value: a.id, label: `${a.accountCode} - ${a.accountName} (${a.accountType})` }));
+  const options = accounts.map(a => ({ value: a.id, label: accountLabel(a) }));
 
   // A line holds a debit or a credit, never both.
   const patch = (key: string, change: Partial<JournalLine>) => onChange(lines.map(l => {
@@ -64,7 +65,7 @@ export function JournalLinesSheet({ accounts, value: lines, onChange }: Props) {
         <span className="fin-line-number">{String(index + 1).padStart(2, '0')}</span>
         <div className={'fin-line-wide ' + requiredClass(!!line.accountId)}>
           <span className="po-sheet-label">Account</span>
-          <Select aria-label={`Line ${index + 1} account`} showSearch optionFilterProp="label" placeholder="Select a ledger account"
+          <Select popupMatchSelectWidth={false} aria-label={`Line ${index + 1} account`} showSearch optionFilterProp="label" placeholder="Select a ledger account"
             value={line.accountId} onChange={accountId => patch(line.key, { accountId })} options={options} />
         </div>
         <div className="fin-line-wide">

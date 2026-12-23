@@ -60,7 +60,7 @@ export class FinanceService {
   ) {}
 
   // ---------------- Chart of Accounts ----------------
-  async listAccounts(companyId: string, search?: string) {
+  async listAccounts(companyId: string, search?: string, divisionId?: DivisionFilter) {
     const qb = this.accountRepo
       .createQueryBuilder('a')
       .leftJoinAndSelect('a.group', 'g')
@@ -84,8 +84,9 @@ export class FinanceService {
                FROM public.finance_journal_lines l
                INNER JOIN public.finance_journals j ON j.id = l.journal_id
                WHERE j.company_id = $1 AND j.status = 'POSTED'
+                 ${divisionId ? 'AND COALESCE(l.division_id, j.division_id) = ANY($2::uuid[])' : ''}
                GROUP BY l.account_id`,
-              [companyId],
+              divisionId ? [companyId, divList(divisionId)] : [companyId],
             )
             .catch(() => [])
         : [];
@@ -1247,6 +1248,7 @@ export class FinanceService {
           journalType: l.journal?.journalType,
           entryDate: l.journal?.entryDate,
           accountId: l.accountId,
+          currency: l.account?.currency,
           accountCode: l.account?.accountCode,
           accountName: l.account?.accountName,
           description: l.description || l.journal?.description,

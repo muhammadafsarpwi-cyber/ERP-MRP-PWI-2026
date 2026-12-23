@@ -119,9 +119,10 @@ export class FinanceController {
     @Request() req: any,
     @Query('companyId') companyId?: string,
     @Query('search') search?: string,
+    @Query('divisionId') divisionId?: string,
   ) {
     const resolvedCompanyId = this.resolveCompany(req, companyId);
-    const data = await this.financeService.listAccounts(resolvedCompanyId, search);
+    const data = await this.financeService.listAccounts(resolvedCompanyId, search, this.scopeDivision(req, divisionId));
     return { success: true, data };
   }
 

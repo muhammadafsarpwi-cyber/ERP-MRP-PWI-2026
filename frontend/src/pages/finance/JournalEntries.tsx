@@ -1,3 +1,5 @@
+import { CurrencySummary, FinanceFilters, useFinanceDivision } from './FinanceFilters';
+import { accountCurrency, accountLabel, currencyTotals, companyFromProfile } from '../../utils/financeDisplay';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Card,
@@ -56,12 +58,6 @@ import { usePermission } from '../../hooks/usePermission';
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
 
-const VOUCHER_TAG_COLOR: Record<string, string> = {
-  PV: 'red',
-  RV: 'green',
-  CV: 'cyan',
-  JV: 'blue',
-};
 
 type VoucherMode = 'PAYMENT' | 'RECEIPT' | 'CONTRA' | 'GENERAL';
 
@@ -75,7 +71,8 @@ const VOUCHER_NAME: Record<VoucherMode, string> = {
 const JournalEntries: React.FC = () => {
   const { message } = App.useApp();
   const { token } = theme.useToken();
-  const { can } = usePermission();
+  const access = usePermission();
+  const { can } = access;
   const canCreate = can('finance.journal.create');
   const canPost = can('finance.journal.post');
   const canReverse = can('finance.journal.reverse');
@@ -86,17 +83,23 @@ const JournalEntries: React.FC = () => {
   const [data, setData] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [companyId, setCompanyId] = useState('');
+  const [companyId] = useState(companyFromProfile);
   const [accounts, setAccounts] = useState<any[]>([]);
-  const [divisions, setDivisions] = useState<Array<{ id: string; name: string }>>([]);
 
   // Filters
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL_ACTIVE');
   const [voucherTypeFilter, setVoucherTypeFilter] = useState<string>('ALL');
-  const [divisionFilter, setDivisionFilter] = useState<string | undefined>();
   const [dateRange, setDateRange] = useState<[Dayjs, Dayjs] | null>(null);
+  const division = useFinanceDivision('finance.journal.view', access);
+  const divisionId = division.id;
+  const [applied, setApplied] = useState({ search, statusFilter, voucherTypeFilter, dateRange });
+  const applyFilters = () => {
+    division.apply();
+    setApplied({ search, statusFilter, voucherTypeFilter, dateRange });
+    setPage(1);
+  };
 
   // Create Voucher modal
   const [modalVisible, setModalVisible] = useState(false);
@@ -111,28 +114,16 @@ const JournalEntries: React.FC = () => {
   // Detail Drawer
   const [detailVoucher, setDetailVoucher] = useState<any>(null);
 
-  useEffect(() => {
-    const erpUser = localStorage.getItem('erp_user');
-    if (erpUser) {
-      try {
-        const p = JSON.parse(erpUser);
-        if (p?.defaultCompanyId) setCompanyId(p.defaultCompanyId);
-      } catch {
-        // ignore
-      }
-    }
-    apiService
-      .get<any>('/dashboard/divisions')
-      .then((res) => setDivisions(res?.data || []))
-      .catch(() => { });
-  }, []);
 
   useEffect(() => {
+    if (!divisionId || !modalVisible || accounts.length) return;
+    let current = true;
     apiService
-      .get<{ data: any[] }>('/finance/accounts', companyId ? { companyId } : undefined)
-      .then((res) => setAccounts(res.data || []))
-      .catch(() => { });
-  }, [companyId]);
+      .get<{ data: any[] }>('/finance/accounts', { companyId: companyId || undefined, divisionId })
+      .then(res => { if (current) setAccounts(res.data || []); })
+      .catch(() => { if (current) message.error('Unable to load voucher accounts'); });
+    return () => { current = false; };
+  }, [companyId, divisionId, modalVisible, accounts.length, message]);
 
   const bankCashAccounts = useMemo(
     () =>
@@ -147,7 +138,11 @@ const JournalEntries: React.FC = () => {
     [accounts],
   );
 
+  const latestRequest = React.useRef(0);
   const fetchData = useCallback(async () => {
+    const request = ++latestRequest.current;
+    if (!divisionId) return;
+    const { search, statusFilter, voucherTypeFilter, dateRange } = applied;
     setLoading(true);
     try {
       const res = await apiService.get<{ data: any[]; total: number }>('/finance/journals', {
@@ -157,18 +152,22 @@ const JournalEntries: React.FC = () => {
         search: search || undefined,
         status: statusFilter === 'ALL_ACTIVE' ? undefined : statusFilter,
         voucherType: voucherTypeFilter === 'ALL' ? undefined : voucherTypeFilter,
-        divisionId: divisionFilter || undefined,
+        divisionId,
         from: dateRange ? dateRange[0].format('YYYY-MM-DD') : undefined,
         to: dateRange ? dateRange[1].format('YYYY-MM-DD') : undefined,
       });
+      if (request !== latestRequest.current) return;
       setData(res.data || []);
       setTotal(res.total || 0);
     } catch {
+      if (request !== latestRequest.current) return;
+      setData([]);
+      setTotal(0);
       message.error('Failed to load vouchers & journals');
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
-  }, [companyId, page, search, statusFilter, voucherTypeFilter, divisionFilter, dateRange, message]);
+  }, [companyId, page, applied, divisionId, message]);
 
   useEffect(() => {
     fetchData();
@@ -178,6 +177,7 @@ const JournalEntries: React.FC = () => {
     setVoucherMode(mode);
     form.resetFields();
     form.setFieldsValue({
+      divisionId,
       entryDate: dayjs(),
       paymentMode: 'BANK_TRANSFER',
       // Save as draft by default; a second user with posting rights posts it.
@@ -331,11 +331,13 @@ const JournalEntries: React.FC = () => {
     }
   };
 
+  const pageLines = data.flatMap(v => v.lines || []);
+  const postedLines = data.filter(v => v.status === 'POSTED').flatMap(v => v.lines || []);
   const handleExportCsv = () => {
     downloadCsvFile(
       'PWI_Finance_Vouchers',
-      ['Voucher #', 'V-Type', 'Date', 'Accounting Type', 'Division', 'Party', 'Description', 'Debit (PKR)', 'Credit (PKR)', 'Status'],
-      data.map((r) => [
+      ['Voucher #', 'V-Type', 'Date', 'Accounting Type', 'Division', 'Party', 'Description', 'Debit (PKR)', 'Credit (PKR)', 'Status', 'Account currencies'],
+      [...data.map((r) => [
         r.journalNumber,
         r.voucherType || 'JV',
         r.entryDate ? dayjs(r.entryDate).format('YYYY-MM-DD') : '',
@@ -346,17 +348,16 @@ const JournalEntries: React.FC = () => {
         Number(r.totalDebit || 0),
         Number(r.totalCredit || 0),
         r.status,
-      ]),
+        currencyTotals(r.lines || [], ['debit', 'credit']).map(g => g.code).join(' / '),
+      ]), ...currencyTotals(pageLines, ['debit', 'credit']).map(({ code, values }) =>
+        ['Page total', '', '', '', '', '', 'Page totals by account currency', ...values, '', code])],
     );
   };
 
   const summaryStats = useMemo(() => {
-    const postedAmt = data
-      .filter((r) => r.status === 'POSTED')
-      .reduce((s, r) => s + Number(r.totalDebit || 0), 0);
     const postedCount = data.filter((r) => r.status === 'POSTED').length;
     const draftCount = data.filter((r) => r.status === 'DRAFT').length;
-    return { postedAmt, postedCount, draftCount };
+    return { postedCount, draftCount };
   }, [data]);
 
   const columns: ColumnsType<any> = [
@@ -366,7 +367,7 @@ const JournalEntries: React.FC = () => {
       key: 'journalNumber',
       render: (num: string, r) => (
         <Space size={6}>
-          <Tag color={VOUCHER_TAG_COLOR[r.voucherType || 'JV'] || 'blue'}>
+          <Tag color={token.colorPrimary}>
             {r.voucherType || 'JV'}
           </Tag>
           <Button
@@ -440,7 +441,7 @@ const JournalEntries: React.FC = () => {
         <Space size={4}>
           <Button type="text" size="small" icon={<EyeOutlined />} title="View Details" onClick={() => setDetailVoucher(r)} />
           {canPrint && (
-            <Button type="text" size="small" icon={<PrinterOutlined />} title="Print Formal Voucher" onClick={() => printFinanceVoucherDocument(r)} />
+            <Button type="text" size="small" icon={<PrinterOutlined />} title="Print Formal Voucher" onClick={() => printFinanceVoucherDocument(r, token)} />
           )}
           {canPost && r.status === 'DRAFT' && (
             <Button
@@ -474,7 +475,7 @@ const JournalEntries: React.FC = () => {
   const { visibleColumns, selectorProps } = useColumnVisibility('pwi_cols_finance_journals', columns);
 
   return (
-    <div style={{ padding: '24px 24px 56px 24px' }}>
+    <div style={{ padding: '24px 24px 56px', fontVariantNumeric: 'tabular-nums' }}>
       <PageHeader
         title="Vouchers & Journal Entries"
         subtitle="Record Payment Vouchers (PV), Receipt Vouchers (RV), Contra Transfers (CV), and Journal Vouchers (JV)"
@@ -483,11 +484,11 @@ const JournalEntries: React.FC = () => {
           <Space wrap>
             <TableColumnSelector {...selectorProps} />
             {canExport && (
-              <Button icon={<DownloadOutlined />} onClick={handleExportCsv}>
+              <Button icon={<DownloadOutlined />} disabled={loading || !divisionId} onClick={handleExportCsv}>
                 Export CSV
               </Button>
             )}
-            {canCreate && (
+            {canCreate && divisionId && (
               <>
                 <Button onClick={() => openNewVoucherModal('PAYMENT')}>+ Payment (PV)</Button>
                 <Button onClick={() => openNewVoucherModal('RECEIPT')}>+ Receipt (RV)</Button>
@@ -501,7 +502,7 @@ const JournalEntries: React.FC = () => {
         }
       />
 
-      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+      <Row gutter={[24, 24]} style={{ marginBottom: 16 }}>
         <Col xs={12} sm={8}>
           <Card size="small">
             <Statistic title="Matching Vouchers" value={total} suffix={`(${summaryStats.postedCount} posted on page)`} />
@@ -509,7 +510,7 @@ const JournalEntries: React.FC = () => {
         </Col>
         <Col xs={12} sm={8}>
           <Card size="small">
-            <Statistic title="Posted Page Volume" value={formatPkr(summaryStats.postedAmt)} valueStyle={{ color: token.colorPrimary }} />
+            <CurrencySummary rows={postedLines} fields={['debit']} labels={['Posted page volume']} />
           </Card>
         </Col>
         <Col xs={24} sm={8}>
@@ -519,8 +520,10 @@ const JournalEntries: React.FC = () => {
         </Col>
       </Row>
 
+      <CurrencySummary rows={pageLines} labels={['Page debit', 'Page credit']} />
       <Card>
-        <Row gutter={[10, 10]} style={{ marginBottom: 16 }}>
+        <FinanceFilters>
+        <Row gutter={[24, 24]} style={{ marginBottom: 16 }}>
           <Col xs={24} md={6}>
             <Input
               prefix={<SearchOutlined />}
@@ -528,17 +531,15 @@ const JournalEntries: React.FC = () => {
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
-                setPage(1);
               }}
               allowClear
             />
           </Col>
           <Col xs={12} md={4}>
-            <Select
+            <Select popupMatchSelectWidth={false}
               value={voucherTypeFilter}
               onChange={(v) => {
                 setVoucherTypeFilter(v);
-                setPage(1);
               }}
               style={{ width: '100%' }}
               options={[
@@ -551,11 +552,10 @@ const JournalEntries: React.FC = () => {
             />
           </Col>
           <Col xs={12} md={4}>
-            <Select
+            <Select popupMatchSelectWidth={false}
               value={statusFilter}
               onChange={(v) => {
                 setStatusFilter(v);
-                setPage(1);
               }}
               style={{ width: '100%' }}
               options={[
@@ -568,29 +568,20 @@ const JournalEntries: React.FC = () => {
             />
           </Col>
           <Col xs={12} md={4}>
-            <Select
-              allowClear
-              placeholder="All Divisions"
-              style={{ width: '100%' }}
-              value={divisionFilter}
-              onChange={(v) => {
-                setDivisionFilter(v);
-                setPage(1);
-              }}
-              options={divisions.map((d) => ({ value: d.id, label: d.name }))}
-            />
+            {division.picker}
           </Col>
           <Col xs={12} md={6}>
-            <RangePicker
+            <RangePicker format="DD/MM/YYYY"
               style={{ width: '100%' }}
               value={dateRange}
               onChange={(vals) => {
                 setDateRange(vals ? [vals[0]!, vals[1]!] : null);
-                setPage(1);
               }}
             />
           </Col>
+          <Col><Button type="primary" onClick={applyFilters} disabled={!divisionId}>Apply Filters</Button></Col>
         </Row>
+        </FinanceFilters>
 
         <Table
           columns={visibleColumns}
@@ -646,13 +637,13 @@ const JournalEntries: React.FC = () => {
                   label={voucherMode === 'PAYMENT' ? 'Paid from · Cash / Bank (Credit)' : 'Deposited to · Cash / Bank (Debit)'}
                   rules={[{ required: true, message: 'Select a cash or bank account' }]}
                 >
-                  <Select
+                  <Select popupMatchSelectWidth={false}
                     showSearch
                     optionFilterProp="label"
                     placeholder="Select a cash or bank account"
                     options={bankCashAccounts.map((a) => ({
                       value: a.id,
-                      label: `${a.accountCode} - ${a.accountName} (${formatPkr(a.balance || 0)})`,
+                      label: accountLabel(a),
                     }))}
                   />
                 </RequiredField>
@@ -661,19 +652,19 @@ const JournalEntries: React.FC = () => {
                   label={voucherMode === 'PAYMENT' ? 'Expense / Party account (Debit)' : 'Income / Party account (Credit)'}
                   rules={[{ required: true, message: 'Select a ledger account' }]}
                 >
-                  <Select
+                  <Select popupMatchSelectWidth={false}
                     showSearch
                     optionFilterProp="label"
                     placeholder="Select a ledger account"
                     options={nonBankAccounts.map((a) => ({
                       value: a.id,
-                      label: `${a.accountCode} - ${a.accountName} (${a.accountType})`,
+                      label: accountLabel(a),
                     }))}
                   />
                 </RequiredField>
                 <AmountField label="Amount (PKR)" />
                 <Form.Item name="paymentMode" label="Payment mode">
-                  <Select
+                  <Select popupMatchSelectWidth={false}
                     options={[
                       { label: 'Bank Transfer / IBFT', value: 'BANK_TRANSFER' },
                       { label: 'Cheque', value: 'CHEQUE' },
@@ -688,7 +679,7 @@ const JournalEntries: React.FC = () => {
               </>
             )}
 
-            {voucherMode === 'CONTRA' && <ContraFields accounts={bankCashAccounts} balanceOf={(a) => a.balance} />}
+            {voucherMode === 'CONTRA' && <ContraFields accounts={bankCashAccounts} />}
 
             <Form.Item
               name="postImmediately"
@@ -711,7 +702,7 @@ const JournalEntries: React.FC = () => {
         title={
           detailVoucher ? (
             <Space>
-              <Tag color={VOUCHER_TAG_COLOR[detailVoucher.voucherType || 'JV'] || 'blue'}>
+              <Tag color={token.colorPrimary}>
                 {detailVoucher.voucherType || 'JV'}
               </Tag>
               <span>Voucher {detailVoucher.journalNumber}</span>
@@ -730,7 +721,7 @@ const JournalEntries: React.FC = () => {
           detailVoucher && (
             <Space>
               {canPrint && (
-                <Button icon={<PrinterOutlined />} type="primary" onClick={() => printFinanceVoucherDocument(detailVoucher)}>
+                <Button icon={<PrinterOutlined />} type="primary" onClick={() => printFinanceVoucherDocument(detailVoucher, token)}>
                   Print Voucher
                 </Button>
               )}
@@ -743,6 +734,7 @@ const JournalEntries: React.FC = () => {
       >
         {detailVoucher && (
           <>
+            <CurrencySummary rows={detailVoucher.lines || []} />
             <Descriptions bordered size="small" column={2} style={{ marginBottom: 16 }}>
               <Descriptions.Item label="Voucher #">{detailVoucher.journalNumber}</Descriptions.Item>
               <Descriptions.Item label="Date">
@@ -779,7 +771,7 @@ const JournalEntries: React.FC = () => {
                   render: (_: unknown, l: any) => (
                     <Space>
                       <Text code>{l.account?.accountCode}</Text>
-                      <Text>{l.account?.accountName}</Text>
+                      <Text>{l.account?.accountName} · {accountCurrency(l)}</Text>
                     </Space>
                   ),
                 },
