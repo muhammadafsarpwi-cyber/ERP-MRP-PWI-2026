@@ -324,6 +324,9 @@ export class ProductCostingService {
       const norm = (s: string) => s.replace(/\s+/g, '').toUpperCase();
       const nippleByName = new Map(nipples.map((n) => [norm(n.name), n]));
       const nippleRate = await this.resolveRate(companyId, nipples.map((n) => n.id));
+      // Item and ledger costs are per piece. Only a purchase order price is already per GRS.
+      const { packFactor } = COSTING_DIVISIONS.SPOKE;
+      const fallbackPerPack = nippleRate.rate * (nippleRate.source === 'PURCHASE_ORDER' ? 1 : packFactor);
       for (const it of items) {
         const viaBom = bomNipples.find((b) => b.product_id === it.id);
         const suffix = String(it.name || '').split('__')[1];
@@ -334,7 +337,7 @@ export class ProductCostingService {
           steelGrams: round(Math.max(0, fgGrams - nippleGrams), 3),
           linerGrams: 0,
           compoundGrams: 0,
-          nippleCostPerPack: round(nipple ? num(nipple.cost_price) || nippleRate.rate : 0, 2),
+          nippleCostPerPack: round(nipple ? num(nipple.cost_price) * packFactor || fallbackPerPack : 0, 2),
           packingPerPack: 0,
           wastagePct: DEFAULT_WASTAGE_PCT,
         });

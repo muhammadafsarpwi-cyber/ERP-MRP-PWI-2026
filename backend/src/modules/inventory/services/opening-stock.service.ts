@@ -399,13 +399,14 @@ export class OpeningStockService implements OnModuleInit {
         UPDATE items i
            SET cost_price = grn.unit_price
           FROM (
-            SELECT DISTINCT ON (grl.item_id) grl.item_id, grl.unit_price
+            SELECT DISTINCT ON (grl.item_id) grl.item_id, grl.uom_id, grl.unit_price
               FROM goods_receipt_lines grl
               INNER JOIN goods_receipts gr ON gr.id = grl.receipt_id
              WHERE gr.is_active = true AND grl.is_active = true AND grl.unit_price > 0
              ORDER BY grl.item_id, COALESCE(gr.receipt_date, gr.created_at) DESC, grl.created_at DESC
           ) grn
          WHERE i.id = grn.item_id
+           AND grn.uom_id = i.base_uom_id
            AND (i.cost_price IS NULL OR i.cost_price = 0)
       `);
 
@@ -429,6 +430,8 @@ export class OpeningStockService implements OnModuleInit {
         );
       }
 
+      // Produced and semi-finished items are left out: their Item Master cost was often
+      // entered per KG or per GRS, which overstated stock kept in PCS.
       await this.dataSource.query(
         `UPDATE inventory_balances ib
             SET unit_cost = COALESCE(NULLIF(ib.unit_cost, 0), i.cost_price),
@@ -436,6 +439,8 @@ export class OpeningStockService implements OnModuleInit {
            FROM items i
           WHERE i.id = ib.item_id
             AND COALESCE(i.cost_price, 0) > 0
+            AND ib.uom_id = i.base_uom_id
+            AND COALESCE(i.item_type, '') NOT IN ('FINISHED_GOOD', 'SEMI_FINISHED', 'WORK_IN_PROGRESS')
             AND (ib.unit_cost IS NULL OR ib.unit_cost = 0 OR ib.average_cost IS NULL OR ib.average_cost = 0)
             AND NOT EXISTS (
               SELECT 1 FROM stock_ledger sl
@@ -457,6 +462,8 @@ export class OpeningStockService implements OnModuleInit {
             AND UPPER(sl.transaction_type) = 'OPENING'
             AND sl.reference_type IS DISTINCT FROM $1
             AND COALESCE(sl.unit_cost, 0) = 0
+            AND sl.uom_id = i.base_uom_id
+            AND COALESCE(i.item_type, '') NOT IN ('FINISHED_GOOD', 'SEMI_FINISHED', 'WORK_IN_PROGRESS')
             AND COALESCE(i.cost_price, 0) > 0`,
         [PRODUCTION_OPENING_STOCK_REFERENCE],
       );

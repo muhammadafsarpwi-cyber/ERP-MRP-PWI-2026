@@ -120,7 +120,7 @@ describe('PurchaseOrderService - totals & import stage', () => {
       companyId: 'c-1', divisionId: 'd-1', poCode: 'PO-CNY', supplierId: 's-1', purchaseOrigin: 'IMPORT', currencyCode: 'CNY', exchangeRate: 40,
       lines: [{ itemId: 'item-1', uomId: 'uom-1', quantity: 10, unitPrice: 3 }],
     } as any);
-    expect(repo.manager.query).toHaveBeenCalledWith(expect.stringContaining('UPDATE items SET cost_price'), [120, 'item-1']);
+    expect(repo.manager.query).toHaveBeenCalledWith(expect.stringContaining('UPDATE items SET cost_price'), [120, 'item-1', 'uom-1']);
 
     repo.manager.query.mockClear();
     repo.findOne.mockResolvedValueOnce(null);

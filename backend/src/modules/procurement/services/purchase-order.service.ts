@@ -251,7 +251,7 @@ export class PurchaseOrderService {
           updatedBy: userId || null,
         });
         await this.lineRepo.save(line);
-        await this.updateItemCostInBase(lineDto.itemId, lineDto.unitPrice, saved.currencyCode, saved.exchangeRate);
+        await this.updateItemCostInBase(lineDto.itemId, uomId, lineDto.unitPrice, saved.currencyCode, saved.exchangeRate);
         subtotal += totalPrice;
       }
       const totals = computePurchaseOrderTotals(subtotal, dto.taxPercent, dto.discountPercent, dto.shippingCost);
@@ -390,7 +390,7 @@ export class PurchaseOrderService {
         }
 
         const savedLine = await this.lineRepo.save(line);
-        await this.updateItemCostInBase(lineDto.itemId, lineDto.unitPrice, po.currencyCode, po.exchangeRate);
+        await this.updateItemCostInBase(lineDto.itemId, uomId, lineDto.unitPrice, po.currencyCode, po.exchangeRate);
         processedLineIds.add(savedLine.id);
         subtotal += totalPrice;
       }
@@ -437,13 +437,15 @@ export class PurchaseOrderService {
   }
 
   /**
-   * Item master cost_price is held in the base currency (PKR). A
+   * Item master cost_price is PKR per base unit, so a price per GRS is divided
+   * by 144 for an item stocked in PCS. Without a conversion it is left alone. A
    * foreign-currency price is converted with the PO exchange rate; without a
    * rate the cost is left untouched rather than overwritten with a raw
    * CNY / USD figure.
    */
   private async updateItemCostInBase(
     itemId: string | undefined,
+    uomId: string | null | undefined,
     unitPrice: unknown,
     currencyCode: string | null | undefined,
     exchangeRate: unknown,
@@ -454,8 +456,14 @@ export class PurchaseOrderService {
     if (rate === null) return;
     try {
       await this.repo.manager.query(
-        `UPDATE items SET cost_price = $1, updated_at = NOW() WHERE id = $2`,
-        [Math.round(price * rate * 10000) / 10000, itemId],
+        `UPDATE items SET cost_price = COALESCE(ROUND($1::numeric / CASE
+              WHEN $3::uuid IS NULL OR base_uom_id IS NULL OR base_uom_id = $3::uuid THEN 1
+              ELSE (SELECT c.conversion_factor FROM uom_conversions c
+                     WHERE c.from_uom_id = $3::uuid AND c.to_uom_id = items.base_uom_id AND c.conversion_factor > 0
+                     LIMIT 1)
+            END, 4), cost_price), updated_at = NOW()
+          WHERE id = $2`,
+        [Math.round(price * rate * 10000) / 10000, itemId, uomId || null],
       );
     } catch {
       /* cost refresh is best-effort */
