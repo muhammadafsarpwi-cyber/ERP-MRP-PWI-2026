@@ -4,16 +4,28 @@ import {
   HttpStatus,
   Injectable,
   NestInterceptor,
+  Optional,
   StreamableFile,
 } from '@nestjs/common';
 import { Observable, from, of } from 'rxjs';
-import { map, tap } from 'rxjs/operators';
+import { finalize, map, mergeMap, tap } from 'rxjs/operators';
 import { ResponseCacheService } from './response-cache.service';
+import { DatabaseVersionService } from './database-version.service';
 import { authLookupCache } from './auth-lookup-cache';
+
+/** Counters this fresh may prove that an expired response is still current. */
+const VERSION_CHECK_MS = 5_000;
+/** Older counters are good enough to label a response that is built right now. */
+const VERSION_LABEL_MS = 60_000;
+/** Requests that never write a business table. */
+const NOT_A_BUSINESS_WRITE = /^\/(auth|notifications|team-chat|ai)(\/|$)/;
 
 @Injectable()
 export class ResponseCacheInterceptor implements NestInterceptor {
-  constructor(private readonly cache: ResponseCacheService) {}
+  constructor(
+    private readonly cache: ResponseCacheService,
+    @Optional() private readonly versions?: DatabaseVersionService,
+  ) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
     if (context.getType() !== 'http') {
@@ -30,6 +42,10 @@ export class ResponseCacheInterceptor implements NestInterceptor {
       return next.handle().pipe(
         tap(() => {
           this.cache.invalidateForMutation(rawPath);
+        }),
+        // Also after an error: part of the work may have been saved.
+        finalize(() => {
+          if (!NOT_A_BUSINESS_WRITE.test(this.cache.normalizeApiPath(rawPath))) this.versions?.noteLocalWrite();
         }),
       );
     }
@@ -108,31 +124,65 @@ export class ResponseCacheInterceptor implements NestInterceptor {
     flightPromise.catch(() => {});
     this.cache.setInFlight(cacheKey, flightPromise, rule.tags);
 
-    return next.handle().pipe(
-      tap({
-        next: (value) => {
-          const current = this.cache.finishFlight(cacheKey, flightPromise);
-          if (
-            res?.headersSent ||
-            value === undefined ||
-            value instanceof StreamableFile ||
-            Buffer.isBuffer(value)
-          ) {
-            resolveFlight({ value, etag: '' });
-            return;
-          }
-          const etag = current
-            ? this.cache.set(cacheKey, value, rule.ttlMs, rule.tags)
-            : this.cache.computeEtag(value);
-          res?.setHeader?.('X-Cache', 'MISS');
-          res?.setHeader?.('ETag', etag);
-          res?.setHeader?.('Cache-Control', 'private, no-cache');
-          resolveFlight({ value, etag });
-        },
-        error: (err) => {
-          this.cache.finishFlight(cacheKey, flightPromise);
-          rejectFlight(err);
-        },
+    const build = (version: string | null) => {
+      const builtAt = Date.now();
+      return next.handle().pipe(
+        tap({
+          next: (value) => {
+            const current = this.cache.finishFlight(cacheKey, flightPromise);
+            if (
+              res?.headersSent ||
+              value === undefined ||
+              value instanceof StreamableFile ||
+              Buffer.isBuffer(value)
+            ) {
+              resolveFlight({ value, etag: '' });
+              return;
+            }
+            const etag = current
+              ? this.cache.set(
+                  cacheKey,
+                  value,
+                  rule.ttlMs,
+                  rule.tags,
+                  rule.revalidate && { version, maxAgeMs: rule.revalidate.maxAgeMs, builtAt },
+                )
+              : this.cache.computeEtag(value);
+            res?.setHeader?.('X-Cache', 'MISS');
+            res?.setHeader?.('ETag', etag);
+            res?.setHeader?.('Cache-Control', 'private, no-cache');
+            resolveFlight({ value, etag });
+          },
+          error: (err) => {
+            this.cache.finishFlight(cacheKey, flightPromise);
+            rejectFlight(err);
+          },
+        }),
+      );
+    };
+
+    const { versions } = this;
+    if (!versions || !rule.revalidate) return build(null);
+    const { scope } = rule.revalidate;
+    const expired = this.cache.getExpired(cacheKey);
+
+    // The version is always read before the handler runs. A write that lands in
+    // between then makes the stored version too old, never too new.
+    return from(versions.current(scope, expired ? VERSION_CHECK_MS : VERSION_LABEL_MS)).pipe(
+      mergeMap((version) => {
+        const unchanged = expired && version !== null && expired.version === version && this.cache.renew(expired);
+        if (!unchanged) return build(version);
+
+        this.cache.finishFlight(cacheKey, flightPromise);
+        resolveFlight({ value: expired.value, etag: expired.etag });
+        res?.setHeader?.('X-Cache', 'REVALIDATED');
+        res?.setHeader?.('ETag', expired.etag);
+        res?.setHeader?.('Cache-Control', 'private, no-cache');
+        if (req?.headers?.['if-none-match'] === expired.etag && res && !res.headersSent) {
+          res.status(HttpStatus.NOT_MODIFIED).end();
+          return of(undefined);
+        }
+        return of(expired.value);
       }),
     );
   }
@@ -167,6 +217,9 @@ export class ResponseCacheInterceptor implements NestInterceptor {
       .map((k) => `${k}=${JSON.stringify(normalizedQuery[k])}`)
       .join('&');
 
-    return `${ruleId}|${companyId}|${divisionScope}|${userKey}|${normalizedPath}?${sortedQuery}`;
+    // Some controllers let this header choose the company.
+    const headerCompany = String(req?.headers?.['x-company-id'] || '');
+
+    return `${ruleId}|${companyId}|${headerCompany}|${divisionScope}|${userKey}|${normalizedPath}?${sortedQuery}`;
   }
 }

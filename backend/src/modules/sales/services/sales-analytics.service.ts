@@ -2,7 +2,7 @@ import { Injectable, Logger, Inject, forwardRef, OnModuleDestroy, Optional, NotF
 import { loadCustomerSocActivity, type ItemActivity, type ItemActivityTotals } from './customer-soc-activity.util';
 import { cacheInvalidationBus } from '../../../common/cache/cache-invalidation-bus';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Between, LessThanOrEqual, MoreThanOrEqual } from 'typeorm';
+import { Repository, Between, LessThanOrEqual, MoreThanOrEqual, Not } from 'typeorm';
 import {
   SalesOrder, SalesOrderItem,
   SalesDelivery, SalesDeliveryLine,
@@ -272,11 +272,13 @@ export class SalesAnalyticsService implements OnModuleDestroy {
   ): ReturnType<SalesAnalyticsService['computeSalesDashboard']> {
     const dashboard = await this.loadSalesDashboard(companyId, filter, allowedDivisionIds);
 
-    // Sync database status to 'Delivered' for 100% completed orders, once per computation
+    // Sync database status to 'Delivered' for 100% completed orders, once per computation.
+    // Orders that already say so are left alone: rewriting them on every dashboard
+    // view (~213,000 updates for 76 orders) made every cached figure look out of date.
     const orderIds = this.completedOrderIds.get(dashboard) ?? [];
     this.completedOrderIds.delete(dashboard);
     for (const id of orderIds) {
-      await this.orderRepo.update({ id }, { status: 'Delivered' }).catch(() => {});
+      await this.orderRepo.update({ id, status: Not('Delivered') }, { status: 'Delivered' }).catch(() => {});
     }
     return dashboard;
   }

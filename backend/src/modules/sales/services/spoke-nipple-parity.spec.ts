@@ -399,7 +399,7 @@ describe('Spoke / Nipple cross-module parity', () => {
         await service.getSalesDashboard(COMPANY_ID, { period: 'all' } as any);
         expect(compute).toHaveBeenCalledTimes(1);
         expect(update).toHaveBeenCalledTimes(1);
-        expect(update).toHaveBeenCalledWith({ id: 'so-done' }, { status: 'Delivered' });
+        expect(update).toHaveBeenCalledWith(expect.objectContaining({ id: 'so-done' }), { status: 'Delivered' });
       });
 
       it('recomputes after a sales/inventory mutation invalidates the response cache', async () => {

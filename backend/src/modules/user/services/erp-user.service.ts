@@ -12,6 +12,7 @@ import { SupabaseUser } from '../../auth/interfaces/supabase-user.interface';
 import { SupabaseAuthService } from '../../auth/services/supabase-auth.service';
 import { NotificationsService } from '../../notification/notifications.service';
 import { authLookupCache } from '../../../common/cache/auth-lookup-cache';
+import { AVATAR_IMAGE_ROUTE, AVATAR_URL_SQL } from '../avatar-url';
 
 @Injectable()
 export class ErpUserService {
@@ -33,16 +34,45 @@ export class ErpUserService {
   ) {}
 
   async findByAuthUserId(authUserId: string): Promise<ErpUser | null> {
-    const cached = authLookupCache.getUserByAuthId<ErpUser>(authUserId);
-    if (cached) return cached;
+    return authLookupCache.load(this.userRepository.manager, { authUserId }, 'profile', () =>
+      this.loadByAuthUserId(authUserId),
+    );
+  }
+
+  /** A private copy straight from the database; use this before changing and saving a user. */
+  private async loadByAuthUserId(authUserId: string): Promise<ErpUser | null> {
     const found = await this.userRepository.findOne({
       where: { authUserId },
       relations: ['userRoles', 'userRoles.role', 'defaultCompany'],
     });
-    if (found) {
-      authLookupCache.setUserByAuthId(authUserId, found);
-    }
+    if (found) await this.attachAvatarUrls([found]);
     return found;
+  }
+
+  /** Fills `avatarUrl` with a short address; stored Base64 images stay in the database. */
+  private async attachAvatarUrls(users: ErpUser[]): Promise<void> {
+    if (users.length === 0) return;
+    try {
+      const rows: Array<{ id: string; avatarUrl: string | null }> = await this.dataSource.query(
+        `SELECT u.id, ${AVATAR_URL_SQL('u')} AS "avatarUrl" FROM public.erp_users u WHERE u.id = ANY($1::uuid[])`,
+        [users.map((u) => u.id)],
+      );
+      const byId = new Map(rows.map((row) => [row.id, row.avatarUrl]));
+      for (const user of users) user.avatarUrl = byId.get(user.id) ?? null;
+    } catch (error) {
+      // Initials are shown instead; a picture must never block a sign-in.
+      this.logger.warn(`Avatar lookup failed: ${(error as Error).message}`);
+    }
+  }
+
+  /** The stored Base64 image behind an avatar address, or null when it no longer matches. */
+  async findStoredAvatar(userId: string, version: string): Promise<string | null> {
+    const rows = await this.dataSource.query(
+      `SELECT u.avatar_url AS source FROM public.erp_users u
+        WHERE u.id = $1::uuid AND u.avatar_url LIKE 'data:image/%' AND md5(u.avatar_url) = $2`,
+      [userId, version],
+    );
+    return rows?.[0]?.source ?? null;
   }
 
   async createFromAuthUser(supabaseUser: SupabaseUser): Promise<ErpUser> {
@@ -71,8 +101,10 @@ export class ErpUserService {
       throw new ConflictException('User with this auth ID already exists');
     }
 
+    const { avatarUrl, ...fields } = dto;
     const user = this.userRepository.create({
-      ...dto,
+      ...fields,
+      ...(avatarUrl !== undefined ? { avatarSource: avatarUrl } : {}),
       createdBy: userId,
       updatedBy: userId,
     });
@@ -270,10 +302,8 @@ export class ErpUserService {
     queryBuilder.take(limit);
 
     const [data, total] = await queryBuilder.getManyAndCount();
-    const sanitized = data.map((u) =>
-      u.avatarUrl && u.avatarUrl.startsWith('data:') ? { ...u, avatarUrl: null } : u,
-    );
-    return { data: sanitized, total };
+    await this.attachAvatarUrls(data);
+    return { data, total };
   }
 
   async findOne(id: string): Promise<ErpUser> {
@@ -291,6 +321,7 @@ export class ErpUserService {
       throw new NotFoundException(`User with ID '${id}' not found`);
     }
 
+    await this.attachAvatarUrls([user]);
     return user;
   }
 
@@ -326,8 +357,16 @@ export class ErpUserService {
       }
     }
 
-    Object.assign(user, dto, { updatedBy: userId });
-    return this.userRepository.save(user);
+    const { avatarUrl, ...fields } = dto;
+    Object.assign(user, fields, { updatedBy: userId });
+    // An address handed out by `attachAvatarUrls` is not a new picture.
+    if (avatarUrl !== undefined && !avatarUrl?.startsWith(AVATAR_IMAGE_ROUTE)) {
+      user.avatarSource = avatarUrl;
+      user.avatarUrl = avatarUrl;
+    }
+    const saved = await this.userRepository.save(user);
+    authLookupCache.invalidateUser(id, user.authUserId);
+    return saved;
   }
 
   /**
@@ -341,7 +380,7 @@ export class ErpUserService {
     updates: Partial<Pick<ErpUser, 'displayName' | 'firstName' | 'lastName' | 'phone' | 'username'>>,
     actorUserId?: string,
   ): Promise<ErpUser> {
-    const user = await this.findByAuthUserId(authUserId);
+    const user = await this.loadByAuthUserId(authUserId);
     if (!user) {
       throw new NotFoundException('User not found');
     }
@@ -355,10 +394,11 @@ export class ErpUserService {
     if (avatarUrl && avatarUrl.startsWith('data:image')) {
       throw new BadRequestException('Raw base64 images cannot be stored in the database. Use static URL pointers.');
     }
-    const user = await this.findByAuthUserId(authUserId);
+    const user = await this.loadByAuthUserId(authUserId);
     if (!user) {
       throw new NotFoundException('User not found');
     }
+    user.avatarSource = avatarUrl;
     user.avatarUrl = avatarUrl;
     user.updatedBy = actorUserId ?? user.id;
     const saved = await this.userRepository.save(user);
@@ -399,6 +439,7 @@ export class ErpUserService {
       throw new BadRequestException('Raw base64 images cannot be stored in the database. Use static URL pointers.');
     }
     const user = await this.findOne(id);
+    user.avatarSource = avatarUrl;
     user.avatarUrl = avatarUrl;
     user.updatedBy = actorUserId ?? user.id;
     const saved = await this.userRepository.save(user);
@@ -712,9 +753,12 @@ export class ErpUserService {
   }
 
   async getUserOrganizationScopes(userId: string): Promise<UserOrganizationScope[]> {
-    const cached = authLookupCache.getScopesByUserId<UserOrganizationScope>(userId);
-    if (cached) return cached;
+    return authLookupCache.load(this.userRepository.manager, { userId }, 'scopes', () =>
+      this.loadUserOrganizationScopes(userId),
+    );
+  }
 
+  private async loadUserOrganizationScopes(userId: string): Promise<UserOrganizationScope[]> {
     let scopes = await this.findActiveOrganizationScopes(userId);
 
     // Auto-heal: If user has no active scopes, automatically provision full company scope
@@ -760,7 +804,6 @@ export class ErpUserService {
       }
     }
 
-    authLookupCache.setScopesByUserId(userId, scopes);
     return scopes;
   }
 
@@ -780,7 +823,9 @@ export class ErpUserService {
     user.defaultDepartmentId = dto.departmentId || null;
     user.updatedBy = userId || null;
 
-    return this.userRepository.save(user);
+    const saved = await this.userRepository.save(user);
+    authLookupCache.invalidateUser(id, user.authUserId);
+    return saved;
   }
 
   async checkUserHasPermission(userId: string, permissionCode: string): Promise<boolean> {

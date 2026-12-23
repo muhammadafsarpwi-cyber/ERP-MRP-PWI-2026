@@ -38,8 +38,18 @@ export class ErpUser extends BaseEntity {
   @Column({ type: 'varchar', length: 20, nullable: true })
   phone: string | null;
 
-  @Column({ name: 'avatar_url', type: 'varchar', length: 500, nullable: true })
-  avatarUrl: string | null;
+  /**
+   * The stored avatar: a path, a link, or on older accounts a whole Base64 image
+   * (~87 KB). Never selected by default, so no list or join can download it.
+   */
+  @Column({ name: 'avatar_url', type: 'varchar', length: 500, nullable: true, select: false })
+  avatarSource?: string | null;
+
+  /**
+   * Short, displayable avatar address. Not a column: `ErpUserService` fills it
+   * in for profile responses, and saving the entity never writes it back.
+   */
+  avatarUrl?: string | null;
 
   @Column({ name: 'default_company_id', type: 'uuid', nullable: true })
   defaultCompanyId: string | null;

@@ -20,6 +20,12 @@ export interface LoginPreview {
   roleLabel?: string;
 }
 
+export interface StoredAvatar {
+  mime: string;
+  data: Buffer;
+}
+
+const STORED_AVATAR_CACHE_SIZE = 50;
 const PREVIEW_AVATAR_MAX_BYTES = 256 * 1024;
 const PREVIEW_AVATAR_MIME: Record<string, string> = {
   '.jpg': 'image/jpeg',
@@ -31,6 +37,7 @@ const PREVIEW_AVATAR_MIME: Record<string, string> = {
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private readonly storagePath: string;
+  private readonly storedAvatars = new Map<string, StoredAvatar>();
 
   constructor(
     private readonly configService: ConfigService,
@@ -114,7 +121,7 @@ export class AuthService {
       .createQueryBuilder('u')
       .leftJoin('u.userRoles', 'ur', 'ur.status = :roleLinkStatus', { roleLinkStatus: UserRoleStatus.ACTIVE })
       .leftJoin('ur.role', 'r', 'r.status = :roleStatus', { roleStatus: RoleStatus.ACTIVE })
-      .select(['u.id', 'u.email', 'u.displayName', 'u.avatarUrl', 'ur.id', 'r.id', 'r.name'])
+      .select(['u.id', 'u.email', 'u.displayName', 'ur.id', 'r.id', 'r.name'])
       .where('u.status = :status', { status: ErpUserStatus.ACTIVE })
       .andWhere('(LOWER(u.email) = :identifier OR LOWER(u.username) = :identifier)', { identifier })
       .orderBy('ur.createdAt', 'ASC')
@@ -130,9 +137,37 @@ export class AuthService {
     return {
       found: true,
       displayName: user.displayName,
-      avatarUrl: await this.previewAvatar(user.avatarUrl),
+      avatarUrl: await this.previewAvatar(await this.storedAvatarAddress(user.id)),
       roleLabel: user.userRoles?.find((ur) => ur.role)?.role.name,
     };
+  }
+
+  /** A stored path or link. Base64 images were never previewed, so they are not downloaded either. */
+  private async storedAvatarAddress(erpUserId: string): Promise<string | null> {
+    const rows = await this.dataSource.query(
+      `SELECT CASE WHEN u.avatar_url LIKE 'data:%' THEN NULL ELSE u.avatar_url END AS address
+         FROM public.erp_users u WHERE u.id = $1::uuid`,
+      [erpUserId],
+    );
+    return rows?.[0]?.address ?? null;
+  }
+
+  /**
+   * The picture behind an `/auth/avatars/:userId/:version` address. A given
+   * address always means the same bytes, so a few are kept in memory.
+   */
+  async storedAvatar(userId: string, version: string): Promise<StoredAvatar | null> {
+    const key = `${userId}/${version}`;
+    const known = this.storedAvatars.get(key);
+    if (known) return known;
+
+    const source = await this.userService.findStoredAvatar(userId, version);
+    const match = source && /^data:(image\/(?:jpeg|png|webp|gif));base64,([\s\S]+)$/i.exec(source);
+    if (!match) return null;
+    const avatar = { mime: match[1].toLowerCase(), data: Buffer.from(match[2], 'base64') };
+    if (this.storedAvatars.size >= STORED_AVATAR_CACHE_SIZE) this.storedAvatars.clear();
+    this.storedAvatars.set(key, avatar);
+    return avatar;
   }
 
   /**

@@ -259,7 +259,8 @@ export class TeamChatService implements OnModuleInit {
     if (rawId || rawEmail) {
       rows = await this.dataSource.query(
         `
-        SELECT u.*,
+        SELECT u.id, u.auth_user_id, u.display_name, u.first_name, u.last_name, u.username, u.email,
+               CASE WHEN u.avatar_url LIKE 'data:%' THEN NULL ELSE u.avatar_url END AS avatar_url,
                (
                  SELECT r.name
                  FROM user_roles ur
@@ -284,7 +285,8 @@ export class TeamChatService implements OnModuleInit {
 
     if (rows.length === 0) {
       rows = await this.dataSource.query(`
-        SELECT u.*,
+        SELECT u.id, u.auth_user_id, u.display_name, u.first_name, u.last_name, u.username, u.email,
+               CASE WHEN u.avatar_url LIKE 'data:%' THEN NULL ELSE u.avatar_url END AS avatar_url,
                (
                  SELECT r.name
                  FROM user_roles ur

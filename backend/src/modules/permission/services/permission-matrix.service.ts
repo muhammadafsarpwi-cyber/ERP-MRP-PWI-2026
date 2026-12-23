@@ -735,9 +735,12 @@ export class PermissionMatrixService {
   }
 
   async getUserPermissions(userId: string): Promise<string[]> {
-    const cached = authLookupCache.getPermsByUserId(userId);
-    if (cached) return cached;
+    return authLookupCache.load(this.rolePermissionRepository.manager, { userId }, 'permissions', () =>
+      this.loadUserPermissions(userId),
+    );
+  }
 
+  private async loadUserPermissions(userId: string): Promise<string[]> {
     const result = await this.rolePermissionRepository
       .createQueryBuilder('rp')
       .innerJoin('roles', 'r', 'r.id = rp.role_id')
@@ -751,8 +754,6 @@ export class PermissionMatrixService {
       .select('DISTINCT p.permission_code', 'code')
       .getRawMany();
 
-    const codes = result.map((r: any) => r.code);
-    authLookupCache.setPermsByUserId(userId, codes);
-    return codes;
+    return result.map((r: any) => r.code);
   }
 }

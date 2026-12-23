@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Header, ParseUUIDPipe, UseGuards, Request, HttpCode, HttpStatus, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Header, ParseUUIDPipe, UseGuards, Request, Response, HttpCode, HttpStatus, BadRequestException, NotFoundException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/server';
 import { AuthService, LoginPreview } from '../services/auth.service';
@@ -79,6 +79,30 @@ export class AuthController {
     const verified = await this.supabaseAuthService.verifiedTokenForSignOut(accessToken, dto?.refreshToken);
     if (verified) await this.sessions.recordLogout(req, verified, dto?.reason ?? 'LOGOUT');
     return { success: true };
+  }
+
+  /**
+   * An `<img>` cannot send a token, so this is public like `/uploads/avatars`.
+   * The version is the md5 of the image itself, known only to someone who was
+   * already given the address, and it changes with every new picture.
+   */
+  @Get('avatars/:userId/:version')
+  @Public()
+  @ApiOperation({ summary: 'Profile picture stored in the database' })
+  @ApiResponse({ status: 200, description: 'The image, cacheable for a year' })
+  @ApiResponse({ status: 404, description: 'No such picture' })
+  async storedAvatar(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Param('version') version: string,
+    @Response() res: any,
+  ): Promise<void> {
+    const avatar = /^[0-9a-f]{32}$/.test(version) ? await this.authService.storedAvatar(userId, version) : null;
+    if (!avatar) throw new NotFoundException('Avatar not found');
+    res.setHeader('Content-Type', avatar.mime);
+    res.setHeader('Content-Length', avatar.data.length);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.end(avatar.data);
   }
 
   @Get('me')

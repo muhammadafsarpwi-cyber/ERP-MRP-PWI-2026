@@ -7,11 +7,10 @@ import { syncWhatsAppSettingsFromServer } from './whatsappSettingsSync';
  * Keeps every browser in step with the company-wide settings stored in
  * PostgreSQL (company profile/logo/NTN/STRN, WhatsApp templates, document
  * numbering, tax & currency, payment terms and print templates): once on
- * start-up, then whenever the window regains focus (at most once a minute)
- * and every 10 minutes while the app stays open.
+ * start-up, then when the user returns to the window (at most every 5 minutes).
+ * There is no background timer: a screen nobody touches sends no requests.
  */
-const MIN_INTERVAL_MS = 60_000;
-const POLL_INTERVAL_MS = 10 * 60_000;
+const MIN_INTERVAL_MS = 5 * 60_000;
 
 let started = false;
 let lastRun = 0;
@@ -31,13 +30,8 @@ export function startCompanySettingsSync(): () => void {
     if (Date.now() - lastRun >= MIN_INTERVAL_MS) void syncCompanySettingsNow();
   };
   window.addEventListener('focus', syncIfDue);
-  const timer = window.setInterval(() => {
-    // A focus refresh just before this tick already fetched all settings.
-    if (document.visibilityState === 'visible') syncIfDue();
-  }, POLL_INTERVAL_MS);
   return () => {
     started = false;
     window.removeEventListener('focus', syncIfDue);
-    window.clearInterval(timer);
   };
 }

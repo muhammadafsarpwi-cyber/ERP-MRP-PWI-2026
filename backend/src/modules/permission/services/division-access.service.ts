@@ -9,6 +9,7 @@ import {
 import {
   RolePermissionDivisionScope,
 } from '../../role/entities/role-permission-division-scope.entity';
+import { authLookupCache } from '../../../common/cache/auth-lookup-cache';
 import { Division, DivisionStatus } from '../../organization/entities/division.entity';
 import {
   DivisionAccess,
@@ -94,10 +95,12 @@ export class DivisionAccessService {
 
   /** Same as {@link getUserDivisionIds} but loads the scopes itself (read-only). */
   async getUserDivisionAccess(erpUserId: string): Promise<DivisionAccess> {
-    const scopes = await this.orgScopeRepository.find({
-      where: { userId: erpUserId, status: OrgScopeStatus.ACTIVE },
+    return authLookupCache.load(this.orgScopeRepository.manager, { userId: erpUserId }, 'division-access', async () => {
+      const scopes = await this.orgScopeRepository.find({
+        where: { userId: erpUserId, status: OrgScopeStatus.ACTIVE },
+      });
+      return this.getUserDivisionIds(scopes);
     });
-    return this.getUserDivisionIds(scopes);
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -140,8 +143,11 @@ export class DivisionAccessService {
   }
 
   /**
-   * One query that maps every permission (or a single one) to the division
-   * restrictions held by each of the caller's ACTIVE role grants.
+   * One query that maps a single permission, or every permission that has at
+   * least one division restriction, to the restrictions held by each of the
+   * caller's ACTIVE role grants. Permissions without any restriction are left
+   * out of the "every permission" form: both callers treat a missing entry as
+   * unrestricted, and listing them sent ~557 rows on every `/auth/me`.
    *
    * `role_id` with `scope_id IS NULL` means "this role grants the permission
    * with no restriction" — which is NOT the same as a scope row whose
@@ -160,7 +166,12 @@ export class DivisionAccessService {
       division_id: string | null;
     }>;
     try {
-      rows = await this.roleScopeRepository.manager.query(
+      // Failures are thrown inside `load` and handled below, so they are never cached.
+      rows = await authLookupCache.load(
+        this.roleScopeRepository.manager,
+        { userId: erpUserId },
+        `grant-scopes:${permissionCode ?? '*'}`,
+        () => this.roleScopeRepository.manager.query(
         `SELECT p.permission_code,
                 rp.role_id,
                 rpds.id        AS scope_id,
@@ -178,8 +189,18 @@ export class DivisionAccessService {
            AND ur.status = 'ACTIVE'
            AND rp.status = 'ACTIVE'
            AND p.status = 'ACTIVE'
-           ${permissionCode ? 'AND p.permission_code = $2' : ''}`,
+           ${permissionCode
+             ? 'AND p.permission_code = $2'
+             : `AND EXISTS (
+                  SELECT 1
+                  FROM role_permission_division_scopes any_scope
+                  INNER JOIN user_roles any_role ON any_role.role_id = any_scope.role_id
+                  WHERE any_role.user_id = u.id
+                    AND any_scope.permission_id = rp.permission_id
+                    AND any_scope.status = 'ACTIVE'
+                )`}`,
         permissionCode ? [erpUserId, permissionCode] : [erpUserId],
+        ),
       );
     } catch {
       // Table not migrated yet (or transient failure) → unrestricted.
@@ -325,10 +346,12 @@ export class DivisionAccessService {
   ): Promise<{ unrestricted: boolean; divisions: Division[] }> {
     const access = await this.getEffectiveDivisions(erpUserId, permissionCode);
 
-    const all = await this.divisionRepository.find({
-      where: { status: DivisionStatus.ACTIVE },
-      order: { divisionCode: 'ASC' },
-    });
+    const all = await authLookupCache.load(this.divisionRepository.manager, { userId: erpUserId }, 'active-divisions', () =>
+      this.divisionRepository.find({
+        where: { status: DivisionStatus.ACTIVE },
+        order: { divisionCode: 'ASC' },
+      }),
+    );
 
     if (isUnrestricted(access)) return { unrestricted: true, divisions: all };
 

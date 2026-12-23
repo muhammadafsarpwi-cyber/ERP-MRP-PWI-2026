@@ -6,6 +6,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { databaseConfig } from './config/database.config';
 import { ResponseCacheService } from './common/cache/response-cache.service';
+import { DatabaseVersionService } from './common/cache/database-version.service';
 import { ResponseCacheInterceptor } from './common/cache/response-cache.interceptor';
 import { OrganizationModule } from './modules/organization/organization.module';
 import { AuthModule } from './modules/auth/auth.module';
@@ -130,6 +131,7 @@ function isDatabaseAvailable(host: string, port: number, timeout = 3000): Promis
   providers: [
     AppService,
     ResponseCacheService,
+    DatabaseVersionService,
     {
       provide: APP_INTERCEPTOR,
       useClass: ResponseCacheInterceptor,

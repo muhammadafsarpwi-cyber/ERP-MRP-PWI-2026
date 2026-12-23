@@ -79,13 +79,25 @@ export class InventoryBalanceService {
     const { page = 1, limit = 20, companyId, itemId, warehouseId, divisionId, consolidate } = filter;
     const isConsolidated = consolidate === true || consolidate === 'true' || consolidate === '1';
 
+    // Stock is always read live, so only the columns the stock screens, reports
+    // and pickers use are fetched (the whole item has 94 columns per row).
     const qb = this.repo
       .createQueryBuilder('balance')
-      .leftJoinAndSelect('balance.item', 'item')
-      .leftJoinAndSelect('balance.warehouse', 'warehouse')
-      .leftJoinAndSelect('balance.location', 'location')
-      .leftJoinAndSelect('balance.batch', 'batch')
-      .leftJoinAndSelect('balance.uom', 'uom');
+      .leftJoin('balance.item', 'item')
+      .addSelect([
+        'item.id', 'item.itemCode', 'item.name', 'item.shortName', 'item.itemType', 'item.categoryId', 'item.baseUomId',
+        'item.divisionId', 'item.departmentId', 'item.status', 'item.isActive', 'item.isStoreItem', 'item.materialRoleUsage',
+        'item.minimumStockLevel', 'item.maximumStockLevel', 'item.reorderLevel', 'item.safetyStockLevel',
+        'item.weightPerPiece', 'item.costPrice',
+      ])
+      .leftJoin('balance.warehouse', 'warehouse')
+      .addSelect(['warehouse.id', 'warehouse.warehouseCode', 'warehouse.name', 'warehouse.warehouseType', 'warehouse.divisionId', 'warehouse.status'])
+      .leftJoin('balance.location', 'location')
+      .addSelect(['location.id', 'location.locationCode', 'location.name'])
+      .leftJoin('balance.batch', 'batch')
+      .addSelect(['batch.id', 'batch.batchNumber', 'batch.manufacturingDate', 'batch.expiryDate', 'batch.status'])
+      .leftJoin('balance.uom', 'uom')
+      .addSelect(['uom.id', 'uom.code', 'uom.name', 'uom.symbol']);
 
     if (companyId) qb.andWhere('balance.companyId = :companyId', { companyId });
     if (itemId) qb.andWhere('balance.itemId = :itemId', { itemId });

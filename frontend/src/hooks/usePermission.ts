@@ -92,6 +92,26 @@ function statusOf(err: unknown): number | undefined {
   return e?.response?.status ?? e?.status;
 }
 
+let identityRequest: { token: string | null; promise: Promise<{ data: UserData }> } | null = null;
+
+/**
+ * `GET /auth/me`, shared while it is under way. A page mounts this hook in
+ * dozens of components, and each one used to send its own request. The token is
+ * part of the match, so a new sign-in never receives the previous user's answer.
+ */
+function fetchIdentity(): Promise<{ data: UserData }> {
+  const token = localStorage.getItem('token');
+  if (identityRequest && identityRequest.token === token) return identityRequest.promise;
+  const request = {
+    token,
+    promise: apiService.get<{ data: UserData }>('/auth/me').finally(() => {
+      if (identityRequest === request) identityRequest = null;
+    }),
+  };
+  identityRequest = request;
+  return request.promise;
+}
+
 export function usePermission() {
   const stored = getStoredUser();
   const [user, setUser] = useState<UserData | null>(stored);
@@ -104,7 +124,7 @@ export function usePermission() {
     if (fetchingRef.current) return;
     fetchingRef.current = true;
     try {
-      const response = await apiService.get<{ data: UserData }>('/auth/me');
+      const response = await fetchIdentity();
       const userData = response.data;
       setUser(userData);
       setPermissions(userData.permissions || []);

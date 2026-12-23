@@ -83,12 +83,12 @@ export class PermissionService {
   }
 
   async checkUserPermission(userId: string, permissionCode: string): Promise<boolean> {
-    const cached = authLookupCache.getPermCheck(userId, permissionCode);
-    if (cached !== undefined) return cached;
+    const manager = this.permissionRepository.manager;
 
     // 1. Check if user has an active Admin or Super Admin role
     try {
-      const adminCheck = await this.permissionRepository.manager.query(
+      const isAdmin = await authLookupCache.load(manager, { userId }, 'is-admin', async () => {
+        const adminCheck = await manager.query(
         `SELECT 1 FROM user_roles ur
          INNER JOIN roles r ON r.id = ur.role_id
          INNER JOIN erp_users u ON u.id = ur.user_id
@@ -96,17 +96,17 @@ export class PermissionService {
            AND (r.role_code IN ('SUPER_ADMIN', 'ADMIN', 'SYSTEM_ADMIN') OR r.name ILIKE '%admin%')
          LIMIT 1`,
         [userId],
-      );
-      if (adminCheck && adminCheck.length > 0) {
-        authLookupCache.setPermCheck(userId, permissionCode, true);
-        return true;
-      }
+        );
+        return Boolean(adminCheck && adminCheck.length > 0);
+      });
+      if (isAdmin) return true;
     } catch {
       // Fallback to regular permission query if raw query fails
     }
 
     // 2. Standard permission lookup
-    const result = await this.permissionRepository
+    return authLookupCache.load(manager, { userId }, `can:${permissionCode}`, async () => {
+      const result = await this.permissionRepository
       .createQueryBuilder('perm')
       .innerJoin('role_permissions', 'rp', 'rp.permission_id = perm.id')
       .innerJoin('roles', 'r', 'r.id = rp.role_id')
@@ -120,9 +120,8 @@ export class PermissionService {
       .andWhere('u.status = :userStatus', { userStatus: 'ACTIVE' })
       .getCount();
 
-    const allowed = result > 0;
-    authLookupCache.setPermCheck(userId, permissionCode, allowed);
-    return allowed;
+      return result > 0;
+    });
   }
 
   /**
