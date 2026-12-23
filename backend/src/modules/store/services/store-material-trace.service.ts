@@ -395,8 +395,8 @@ export class StoreMaterialTraceService {
            FROM stock_ledger sl WHERE sl.item_id = $1 AND sl.company_id = $2 AND sl.reference_type = 'STOCK_ADJUSTMENT'${scope ? ` ${scope}` : ''}) AS adjustment_in,
         (SELECT COALESCE(SUM(CASE WHEN sl.direction = 'OUT' THEN sl.quantity ELSE 0 END), 0)::float
            FROM stock_ledger sl WHERE sl.item_id = $1 AND sl.company_id = $2 AND sl.reference_type = 'STOCK_ADJUSTMENT'${scope ? ` ${scope}` : ''}) AS adjustment_out,
-        (SELECT COALESCE(SUM(sl.quantity), 0)::float
-           FROM stock_ledger sl WHERE sl.item_id = $1 AND sl.company_id = $2 AND sl.reference_type = 'GOODS_RECEIPT' AND sl.direction = 'IN'${scope ? ` ${scope}` : ''}) AS grns_in,
+        (SELECT COALESCE(SUM(CASE WHEN sl.direction = 'IN' THEN sl.quantity ELSE -sl.quantity END), 0)::float
+           FROM stock_ledger sl WHERE sl.item_id = $1 AND sl.company_id = $2 AND sl.reference_type = 'GOODS_RECEIPT'${scope ? ` ${scope}` : ''}) AS grns_in,
         (SELECT COALESCE(SUM(CASE WHEN sl.direction = 'OUT' THEN sl.quantity ELSE 0 END), 0)::float
            FROM stock_ledger sl WHERE sl.item_id = $1 AND sl.company_id = $2 AND sl.transaction_type IN ('PRODUCTION_ISSUE','MANUFACTURING_ISSUE')${scope ? ` ${scope}` : ''}) AS production_consumption`,
       params,

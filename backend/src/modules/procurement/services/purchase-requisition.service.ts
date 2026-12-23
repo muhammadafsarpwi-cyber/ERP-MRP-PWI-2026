@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { PurchaseRequisition, PurchaseRequisitionLine } from '../entities';
 import { CreatePurchaseRequisitionDto, PurchaseRequisitionFilterDto } from '../dto';
+import { requisitionWarehouseId } from '../utils/requisition-warehouse.util';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
 
 /** Statuses a regular user may edit / cancel. Administrators may act on any status. */
@@ -200,6 +201,8 @@ export class PurchaseRequisitionService {
       relations: ['lines', 'lines.item', 'lines.uom', 'lines.warehouse', 'lines.supplier'],
     });
     if (!requisition) throw new NotFoundException(`Purchase requisition with ID '${id}' not found`);
+    // Not a column: orders and receipts raised from this requisition start with this warehouse.
+    (requisition as any).warehouseId = await requisitionWarehouseId(this.repo.manager, id);
     return requisition;
   }
 

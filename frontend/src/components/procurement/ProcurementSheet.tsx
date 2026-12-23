@@ -51,12 +51,14 @@ export function alignStore(form: FormInstance, stores: SheetStore[], divisions: 
   form.setFieldValue('warehouseId', allowed.length === 1 ? allowed[0].id : undefined);
 }
 
-export function DivisionStoreFields({ form, onDivision, divisions, stores, divisionRequired, storeRequired, storeLocked, storeNote, savedDivision, savedStore }: {
+export function DivisionStoreFields({ form, onDivision, divisions, stores, divisionRequired, storeRequired, storeLocked, divisionLocked = storeLocked, storeNote, savedDivision, savedStore }: {
   form: FormInstance; divisions: SheetDivision[]; stores: SheetStore[];
   onDivision?: (id: string) => void;
   divisionRequired?: boolean; storeRequired?: boolean; storeNote?: string;
   /** The stock is already in this store, so a division change leaves it alone. */
   storeLocked?: boolean;
+  /** Follows storeLocked unless the store may change within its division. */
+  divisionLocked?: boolean;
   /** Names for a saved record whose division or store is not in the loaded lists. */
   savedDivision?: string; savedStore?: string;
 }) {
@@ -64,7 +66,7 @@ export function DivisionStoreFields({ form, onDivision, divisions, stores, divis
   const storeLabel = (w: SheetStore) => joined(w.warehouseCode, w.name);
   return <>
     <Form.Item name="divisionId" label="Division" rules={[{ required: divisionRequired, message: 'Select a division.' }]}>
-      <Select disabled={storeLocked && !!onDivision} allowClear={!divisionRequired} showSearch optionFilterProp="label" placeholder="Select a division"
+      <Select disabled={divisionLocked && !!onDivision} allowClear={!divisionRequired} showSearch optionFilterProp="label" placeholder="Select a division"
         onChange={next => {
           if (!storeLocked) alignStore(form, stores, divisions, next);
           if (next) onDivision?.(next);
@@ -75,7 +77,7 @@ export function DivisionStoreFields({ form, onDivision, divisions, stores, divis
     <Form.Item name="warehouseId" label="Target warehouse / Store" extra={storeNote}
       rules={[{ required: storeRequired, message: 'Select a warehouse.' }]}>
       <Select disabled={storeLocked} allowClear={!storeRequired} showSearch optionFilterProp="label" placeholder="Select a warehouse"
-        notFoundContent="No warehouses for this division"
+        notFoundContent={divisionId ? 'No warehouses for this division' : 'Select a division first'}
         options={divisionWarehouses(stores, divisions, divisionId).map(w => ({ value: w.id, label: storeLabel(w) }))}
         labelRender={({ label, value }) => {
           // A linked document can point to a store outside its division.

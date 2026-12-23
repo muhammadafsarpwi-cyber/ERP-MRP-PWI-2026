@@ -1,5 +1,6 @@
 import { StoreSheetTitle } from '../store/components/StoreEntrySheet';
-import { inDivision } from '../../components/procurement/sheetDivision';
+import { inDivision, isReceivingStore } from '../../components/procurement/sheetDivision';
+import { unitTotals } from '../../components/sales/SalesSheet';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -243,7 +244,8 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   
   // Master lists
   const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
-  const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseType?: string; divisionId?: string }>>([]);
+  const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseType?: string; status?: string; divisionId?: string }>>([]);
+  const receivingStores = useMemo(() => warehouses.filter(isReceivingStore), [warehouses]);
   const [divisions, setDivisions] = useState<DivisionOption[]>(DEFAULT_DIVISIONS);
   const [purchaseOrders, setPurchaseOrders] = useState<any[]>([]);
   const [purchaseRequisitions, setPurchaseRequisitions] = useState<any[]>([]);
@@ -666,11 +668,27 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     }
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (moveConfirmed = false) => {
     try {
       const values = await form.validateFields();
       if (lineItems.length === 0) {
         message.warning('Add at least one receipt line item');
+        return;
+      }
+      const movesStock = editingItem?.status === 'POSTED' && values.warehouseId !== editingItem.warehouseId;
+      if (movesStock && !moveConfirmed) {
+        const storeName = (id?: string) => warehouses.find((w) => w.id === id)?.name;
+        const received = unitTotals(((editingItem as any).lines || []).map((l: any) => ({
+          itemId: l.itemId, uomCode: l.uom?.code || l.uomCode, quantity: Number(l.quantityAccepted || 0),
+        }))).join(' · ');
+        setConfirmModal({
+          open: true,
+          title: 'Move received stock',
+          message: `Move ${received || 'the stock'} of ${editingItem.receiptCode} from ${storeName(editingItem.warehouseId) || editingItem.warehouseName || 'the current warehouse'} to ${storeName(values.warehouseId) || 'the selected warehouse'}?`,
+          stepExplanation: 'The stock leaves the old warehouse and enters the new one in a single step, and the change is recorded in the activity log. It is refused if any of this stock was already used or reserved.',
+          confirmText: 'Move stock',
+          onConfirm: () => handleSubmit(true),
+        });
         return;
       }
       setSubmitting(true);
@@ -705,7 +723,9 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
 
       if (editingItem) {
         await apiService.patch(`/procurement/receipts/${editingItem.id}`, payload);
-        message.success(`Goods Receipt ${values.receiptCode} updated successfully`);
+        message.success(movesStock
+          ? `Goods Receipt ${values.receiptCode} updated and its stock moved`
+          : `Goods Receipt ${values.receiptCode} updated successfully`);
       } else {
         await apiService.post(receiptEndpoint, payload);
         message.success(`Goods Receipt ${values.receiptCode} created successfully`);
@@ -723,6 +743,12 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
     } finally {
       setSubmitting(false);
     }
+  };
+
+  /** Take the store of the linked document, but only one that receives goods for the selected division. */
+  const fillStore = (warehouseId?: string) => {
+    if (warehouseId) form.setFieldValue('warehouseId', warehouseId);
+    if (warehouses.length) alignStore(form, receivingStores, divisions, form.getFieldValue('divisionId'));
   };
 
   // Handle PO / PR Selection and auto-populate all header and line item data
@@ -745,22 +771,21 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
           return;
         }
 
-        // Auto-fill header fields
-        const derivedPoDivId =
-          poData.divisionId ||
-          (poData.warehouseId && warehouses.find((w) => w.id === poData.warehouseId)?.divisionId);
+        // Auto-fill header fields. Older orders may keep the store on their lines only.
+        const lineStores = new Set<string>((poData.lines || []).map((l: any) => l.warehouseId).filter(Boolean));
+        const poStoreId: string | undefined = poData.warehouseId || (lineStores.size === 1 ? [...lineStores][0] : undefined);
+        const derivedPoDivId = poData.divisionId || warehouses.find((w) => w.id === poStoreId)?.divisionId;
 
         form.setFieldsValue({
           referenceKey: refKey,
           poId: poData.id,
           supplierId: poData.supplierId,
           divisionId: derivedPoDivId || form.getFieldValue('divisionId'),
-          warehouseId: poData.warehouseId || form.getFieldValue('warehouseId'),
           purchaseType: poData.purchaseOrigin === 'IMPORT' || (poData.currencyCode || 'PKR') !== 'PKR' ? 'IMPORT' : 'LOCAL',
           notes: `Goods received against PO #${poData.poCode}`,
         });
         setSheetCurrency(poData.currencyCode || 'PKR');
-        if (!poData.warehouseId) alignStore(form, warehouses, divisions, form.getFieldValue('divisionId'));
+        fillStore(poStoreId);
 
         // Auto-populate line items from PO
         const linesSource = poData.lines || poData.items || [];
@@ -815,13 +840,13 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
         // Requisitions may carry no division / warehouse: keep what the user already chose.
         form.setFieldsValue({
           poId: undefined,
-          divisionId: prData.divisionId || form.getFieldValue('divisionId'),
-          warehouseId: prData.warehouseId || form.getFieldValue('warehouseId'),
+          divisionId: prData.divisionId || form.getFieldValue('divisionId')
+            || warehouses.find((w) => w.id === prData.warehouseId)?.divisionId,
           purchaseType: prData.purchaseOrigin === 'IMPORT' ? 'IMPORT' : 'LOCAL',
           notes: `Goods received against PR #${prData.requisitionCode}`,
         });
         setSheetCurrency('PKR');
-        if (!prData.warehouseId) alignStore(form, warehouses, divisions, form.getFieldValue('divisionId'));
+        fillStore(prData.warehouseId);
 
         const linesSource = prData.lines || [];
         const mappedLines: ERPLine[] = linesSource.map((prl: any, idx: number) => {
@@ -1481,7 +1506,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
         height={800}
         footer={[
           <SheetCancelButton key="cancel" />,
-          <Button key="submit" type="primary" loading={submitting} onClick={handleSubmit} style={{ fontWeight: 600 }}>
+          <Button key="submit" type="primary" loading={submitting} onClick={() => void handleSubmit()} style={{ fontWeight: 600 }}>
             {editingItem ? 'Update Goods Receipt' : 'Create Goods Receipt'}
           </Button>,
         ]}
@@ -1508,8 +1533,9 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
             setSheetCurrency('PKR');
             setLineItems([]);
           }}
-          stores={warehouses}
+          stores={sheetDivision ? receivingStores : []}
           posted={editingItem?.status === 'POSTED'}
+          canMoveStore={isAdmin}
           savedDivision={editingItem?.divisionName}
           savedStore={editingItem?.warehouseName}
           lines={lineItems}

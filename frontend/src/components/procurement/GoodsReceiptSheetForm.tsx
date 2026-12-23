@@ -21,8 +21,9 @@ interface Props {
   divisions: SheetDivision[];
   onDivision?: (id: string) => void;
   stores: SheetStore[];
-  /** Posted receipts keep their store: the server refuses a different one. */
+  /** Posted receipts keep their division. Only an Administrator can move them to another store. */
   posted: boolean;
+  canMoveStore: boolean;
   savedDivision?: string;
   savedStore?: string;
   lines: ERPLine[];
@@ -36,7 +37,10 @@ export function GoodsReceiptSheetForm(props: Props) {
   const warehouse = Form.useWatch('warehouseId', form);
   const date: Dayjs | undefined = Form.useWatch('receiptDate', form);
   const locationFields = <DivisionStoreFields form={form} onDivision={props.onDivision} divisions={divisions} stores={stores} divisionRequired storeRequired
-        storeLocked={props.posted} storeNote={props.posted ? 'The warehouse of a posted receipt cannot be changed.' : undefined}
+        divisionLocked={props.posted} storeLocked={props.posted && !props.canMoveStore}
+        storeNote={!props.posted ? undefined : props.canMoveStore
+          ? 'Changing the warehouse moves the posted stock when you save.'
+          : 'Only an Administrator can change the warehouse of a posted receipt.'}
         savedDivision={props.savedDivision} savedStore={props.savedStore} />;
   return <ProcurementSheetFrame form={form} currency={props.currency}>
     <Form.Item name="poId" hidden><Input /></Form.Item>

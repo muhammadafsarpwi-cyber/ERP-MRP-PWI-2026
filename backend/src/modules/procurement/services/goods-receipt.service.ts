@@ -6,7 +6,7 @@ import { CreateGoodsReceiptDto, UpdateGoodsReceiptDto, GoodsReceiptFilterDto } f
 import { StockLedgerService } from '../../inventory/services/stock-ledger.service';
 import { InventoryBalanceService } from '../../inventory/services/inventory-balance.service';
 import { FinanceAutoPostingService } from '../../finance/services/finance-auto-posting.service';
-import { Warehouse } from '../../organization/entities/warehouse.entity';
+import { Warehouse, WarehouseStatus, WarehouseType } from '../../organization/entities/warehouse.entity';
 import { StockLedger } from '../../inventory/entities';
 import { Item, UomConversion } from '../../item/entities';
 import {
@@ -25,6 +25,7 @@ import {
   isSuperAdministratorRequest,
   recordAdminOverrideAudit,
 } from '../../../common/utils/admin-override.util';
+import { assertDocumentEditable } from '../../../common/utils/company-settings.util';
 
 const GRN_REFERENCE_TYPE = 'GOODS_RECEIPT';
 
@@ -814,9 +815,10 @@ export class GoodsReceiptService {
    * Edit a POSTED goods receipt.
    *
    * Header metadata (GRN number, delivery note, date, notes, division) may be
-   * changed by any user with update rights. Quantity / price changes are an
-   * Administrator-only, audited operation and are applied as NEW movements -
+   * changed by any user with update rights. Warehouse, quantity and price changes
+   * are Administrator-only, audited operations and are applied as NEW movements -
    * posted stock-ledger rows are never rewritten:
+   *  - a new warehouse takes over the receipt's whole stock (see moveReceiptStock);
    *  - a stock-ledger ADJUSTMENT (IN or OUT) for the accepted-quantity delta,
    *    converted to the item's base UOM and scoped to company / warehouse /
    *    location / batch, with the matching inventory-balance change;
@@ -835,11 +837,6 @@ export class GoodsReceiptService {
     if (poId !== undefined && !same(poId || '', receipt.poId || '')) {
       throw new BadRequestException(
         'The purchase order of a posted goods receipt cannot be changed. Cancel the receipt and enter a new one.',
-      );
-    }
-    if (dto.warehouseId !== undefined && dto.warehouseId.trim().length > 0 && !same(dto.warehouseId, receipt.warehouseId)) {
-      throw new BadRequestException(
-        'The warehouse of a posted goods receipt cannot be changed. Cancel the receipt and enter a new one.',
       );
     }
     if (dto.supplierId !== undefined && dto.supplierId.trim().length > 0 && !same(dto.supplierId, receipt.supplierId)) {
@@ -864,6 +861,14 @@ export class GoodsReceiptService {
       if (!locked || locked.status !== 'POSTED') {
         throw new BadRequestException('Goods receipt is no longer posted. Refresh and try again.');
       }
+      const targetId = dto.warehouseId?.trim();
+      if (targetId && !same(targetId, locked.warehouseId)) {
+        assertAdmin(ctx, 'Only an Administrator can change the warehouse of a posted goods receipt.');
+        // The quantity changes below then apply to the new warehouse.
+        receipt.warehouse = await this.moveReceiptStock(manager, locked, targetId, userId, ctx);
+        headerPatch.warehouseId = targetId;
+      }
+      receipt.warehouseId = headerPatch.warehouseId ?? locked.warehouseId;
       await receiptRepo.update(receipt.id, headerPatch as any);
 
       if (!Array.isArray(lines) || lines.length === 0) return;
@@ -940,7 +945,7 @@ export class GoodsReceiptService {
             newPrice > 0 && base.qty > 0 ? round4((Math.abs(deltaAccepted) * newPrice * fxRate) / base.qty) : null;
           await this.stockLedgerService.create({
             companyId: receipt.companyId,
-            transactionType: 'ADJUSTMENT',
+            transactionType: `ADJUSTMENT_${direction}`,
             transactionDate: new Date(),
             itemId: existingLine.itemId,
             warehouseId: receipt.warehouseId,
@@ -1027,6 +1032,149 @@ export class GoodsReceiptService {
   }
 
   /**
+   * Take everything a posted receipt put into stock out of its warehouse and post it into
+   * another one, inside the caller's transaction. The quantities and costs come from the
+   * receipt's own ledger rows, and the new rows keep their date, so stock on any past date
+   * is right in both warehouses. The accrual journal is unaffected: value and division stay.
+   */
+  private async moveReceiptStock(
+    manager: EntityManager,
+    receipt: GoodsReceipt,
+    targetId: string,
+    userId?: string,
+    ctx?: GrnOverrideContext,
+  ): Promise<Warehouse> {
+    const { companyId, warehouseId: sourceId, receiptCode } = receipt;
+    // The new rows carry the receipt's date, so a closed period must refuse them.
+    await assertDocumentEditable(manager, {
+      companyId,
+      documentLabel: `Goods receipt ${receiptCode}`,
+      documentDate: receipt.receiptDate || receipt.postedAt,
+      isDraft: false,
+      isAdmin: true,
+    });
+    const warehouseRepo = manager.getRepository(Warehouse);
+    const source = await warehouseRepo.findOne({ where: { id: sourceId, companyId } });
+    const target = await warehouseRepo.findOne({ where: { id: targetId, companyId } });
+    if (!target || target.status !== WarehouseStatus.ACTIVE
+      || [WarehouseType.WORK_IN_PROGRESS, WarehouseType.SCRAP].includes(target.warehouseType)) {
+      throw new BadRequestException('Select an active receiving warehouse.');
+    }
+    // The accrual journal stays in the division the receipt was posted to.
+    const divisionId = receipt.divisionId || source?.divisionId;
+    if (divisionId && target.divisionId && target.divisionId !== divisionId) {
+      throw new BadRequestException(`Warehouse ${target.name} belongs to another division.`);
+    }
+
+    const returns: Array<{ code: string }> = await manager.query(
+      `SELECT return_code AS code FROM purchase_returns
+        WHERE grn_id = $1 AND status IN ('APPROVED', 'SHIPPED', 'COMPLETED')`,
+      [receipt.id],
+    );
+    if (returns.length > 0) {
+      throw new BadRequestException(
+        `The warehouse cannot be changed because goods were returned from this receipt: ${returns.map((r) => r.code).join(', ')}.`,
+      );
+    }
+
+    const moves: Array<{
+      item_id: string; item_code: string; uom_id: string; uom_code: string | null;
+      location_id: string | null; batch_id: string | null; quantity: string; unit_cost: string | null; posted_on: Date;
+    }> = await manager.query(
+      `SELECT s.item_id, i.item_code, s.uom_id, u.code AS uom_code, s.location_id, s.batch_id,
+              SUM(s.sign * s.quantity) AS quantity,
+              SUM(s.sign * s.total_cost) / NULLIF(SUM(s.sign * s.quantity) FILTER (WHERE s.total_cost IS NOT NULL), 0) AS unit_cost,
+              MIN(s.transaction_date) AS posted_on
+         FROM (SELECT *, CASE WHEN direction = 'IN' THEN 1 ELSE -1 END AS sign FROM stock_ledger
+                WHERE company_id = $1 AND reference_type = $2 AND reference_id = $3 AND warehouse_id = $4) s
+         JOIN items i ON i.id = s.item_id
+         LEFT JOIN uoms u ON u.id = s.uom_id
+        GROUP BY s.item_id, i.item_code, s.uom_id, u.code, s.location_id, s.batch_id
+       HAVING SUM(s.sign * s.quantity) > 0
+        ORDER BY i.item_code`,
+      [companyId, GRN_REFERENCE_TYPE, receipt.id, sourceId],
+    );
+    if (moves.length === 0) {
+      throw new BadRequestException(`No stock of ${receiptCode} was found in its warehouse, so the warehouse cannot be changed.`);
+    }
+    if (moves.some((m) => m.batch_id)) {
+      throw new BadRequestException('A receipt with batch items cannot change warehouse. Transfer the batches instead.');
+    }
+
+    // The locks InventoryBalanceService takes, all at once and in a fixed order.
+    const lockKeys = moves.flatMap((m) =>
+      [sourceId, targetId].map((id) => `inventory_balance:${companyId}:${m.item_id}:${id}`));
+    for (const key of [...new Set(lockKeys)].sort()) {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
+    }
+
+    for (const move of moves) {
+      const quantity = Number(move.quantity);
+      const unitCost = Number(move.unit_cost) > 0 ? round4(Number(move.unit_cost)) : null;
+      const [stock] = await manager.query(
+        `SELECT COALESCE(SUM(on_hand - COALESCE(reserved, 0)) FILTER (
+                  WHERE warehouse_id = $3 AND ($5::uuid IS NULL OR location_id = $5::uuid)), 0) AS free,
+                COALESCE(SUM(on_hand) FILTER (WHERE warehouse_id = $4), 0) AS held
+           FROM inventory_balances
+          WHERE company_id = $1 AND item_id = $2 AND status = 'ACTIVE'`,
+        [companyId, move.item_id, sourceId, targetId, move.location_id],
+      );
+      if (Number(stock.free) < quantity - QTY_EPSILON) {
+        const unit = move.uom_code ? ` ${move.uom_code}` : '';
+        throw new BadRequestException(
+          `${source?.name ?? 'The current warehouse'} has ${Number(stock.free)}${unit} of ${move.item_code} free, but this receipt brought in ${quantity}${unit}. Its stock was already used or reserved, so the warehouse cannot be changed.`,
+        );
+      }
+
+      for (const direction of ['OUT', 'IN'] as const) {
+        const out = direction === 'OUT';
+        await this.stockLedgerService.create({
+          companyId,
+          transactionType: `ADJUSTMENT_${direction}`,
+          transactionDate: move.posted_on,
+          itemId: move.item_id,
+          warehouseId: out ? sourceId : targetId,
+          locationId: (out && move.location_id) || undefined,
+          quantity,
+          unitCost,
+          uomId: move.uom_id,
+          direction,
+          referenceType: GRN_REFERENCE_TYPE,
+          referenceId: receipt.id,
+          referenceNumber: receipt.grnNumber || receiptCode,
+          notes: `Goods receipt ${receiptCode} moved ${out ? `to ${target.warehouseCode}` : `from ${source?.warehouseCode ?? sourceId}`}`,
+          createdBy: userId,
+        }, manager);
+        await this.inventoryBalanceService.updateBalance(
+          companyId, move.item_id, out ? sourceId : targetId, out ? move.location_id : null, null,
+          move.uom_id, quantity, direction, manager,
+        );
+      }
+      if (unitCost) {
+        await this.inventoryBalanceService.updateWeightedAverageCost(
+          companyId, move.item_id, targetId, quantity, unitCost, Number(stock.held), manager,
+        );
+      }
+    }
+
+    // A storage location belongs to one warehouse.
+    await manager.getRepository(GoodsReceiptLine).update({ receiptId: receipt.id }, { locationId: null } as any);
+
+    await recordAdminOverrideAudit(manager, {
+      actor: ctx?.actor,
+      action: 'ADMIN_OVERRIDE_WAREHOUSE',
+      targetType: 'GOODS_RECEIPT',
+      targetId: receipt.id,
+      targetName: receipt.grnNumber || receiptCode,
+      previousStatus: receipt.status,
+      details:
+        `Administrator moved posted goods receipt ${receiptCode} from ${source?.warehouseCode ?? sourceId} to ${target.warehouseCode}: ` +
+        `${moves.map((m) => `${m.item_code} ${Number(m.quantity)} ${m.uom_code ?? ''}`.trim()).join(', ')}.`,
+    });
+    return target;
+  }
+
+  /**
    * Cancel a goods receipt. A POSTED receipt is fully reversed in ONE
    * transaction: stock-ledger OUT movements (base UOM, company / warehouse /
    * location / batch scoped) with inventory-balance reductions, PO line
@@ -1095,7 +1243,7 @@ export class GoodsReceiptService {
 
         await this.stockLedgerService.create({
           companyId: locked.companyId,
-          transactionType: 'ADJUSTMENT',
+          transactionType: 'ADJUSTMENT_OUT',
           transactionDate: new Date(),
           itemId: line.itemId,
           warehouseId: locked.warehouseId,

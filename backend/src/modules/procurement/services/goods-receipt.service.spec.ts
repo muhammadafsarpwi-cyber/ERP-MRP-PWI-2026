@@ -460,7 +460,7 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
 
       expect(stockLedgerService.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          companyId: COMPANY, transactionType: 'ADJUSTMENT', direction: 'OUT', quantity: 20,
+          companyId: COMPANY, transactionType: 'ADJUSTMENT_OUT', direction: 'OUT', quantity: 20,
           warehouseId: WH, referenceType: 'GOODS_RECEIPT', referenceId: RECEIPT,
         }),
         managerStub,
@@ -476,10 +476,11 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
       expect(sqls.some((q: string) => q.includes('INSERT INTO activity_logs'))).toBe(true);
     });
 
-    it('C10 - the warehouse of a posted receipt cannot be switched', async () => {
+    it('C10 - a non-Administrator cannot switch the warehouse of a posted receipt', async () => {
       await expect(
-        service.update(RECEIPT, { warehouseId: 'wh-other' } as any, 'user-1', COMPANY, { isAdmin: true }),
-      ).rejects.toThrow(/warehouse/);
+        service.update(RECEIPT, { warehouseId: 'wh-other' } as any, 'user-1', COMPANY, { isAdmin: false }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(stockLedgerService.create).not.toHaveBeenCalled();
     });
   });
 
@@ -514,7 +515,7 @@ describe('GoodsReceiptService (post → inventory + PO tracking)', () => {
       await service.cancel(RECEIPT, 'user-1', COMPANY, { isAdmin: false, actor: { userId: null } });
 
       expect(stockLedgerService.create).toHaveBeenCalledWith(
-        expect.objectContaining({ direction: 'OUT', quantity: 50, transactionType: 'ADJUSTMENT', referenceId: RECEIPT }),
+        expect.objectContaining({ direction: 'OUT', quantity: 50, transactionType: 'ADJUSTMENT_OUT', referenceId: RECEIPT }),
         managerStub,
       );
       expect(balanceService.updateBalance).toHaveBeenCalledWith(COMPANY, ITEM, WH, null, null, UOM, 50, 'OUT', managerStub);

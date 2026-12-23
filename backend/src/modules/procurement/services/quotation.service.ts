@@ -13,6 +13,7 @@ import {
 import { CreateQuotationDto, QuotationFilterDto } from '../dto';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
 import { describeDbError } from '../utils/db-error.util';
+import { requisitionWarehouseId } from '../utils/requisition-warehouse.util';
 import { applySourcingTarget } from '../utils/sourcing-target.util';
 import { generateDivisionPoNumber, resolvePoDivisionId } from '../utils/po-number.util';
 
@@ -428,7 +429,7 @@ export class QuotationService {
 
   /**
    * Target warehouse and division of the new PO: the request, then the quotation,
-   * then its RFQ. A saved target that no longer exists is left blank.
+   * then its RFQ, then the requisition behind it. A saved target that no longer exists is left blank.
    */
   private async resolvePoTarget(manager: EntityManager, quotation: Quotation, requestedWarehouseId?: string) {
     const exists = async (table: 'warehouses' | 'divisions', rowId?: string | null) => !!rowId
@@ -437,8 +438,9 @@ export class QuotationService {
       throw new BadRequestException('The selected warehouse no longer exists.');
     }
     const savedWarehouseId = quotation.warehouseId || quotation.rfq?.warehouseId;
-    const warehouseId = requestedWarehouseId || (await exists('warehouses', savedWarehouseId) ? savedWarehouseId! : null);
     const savedDivisionId = quotation.divisionId || quotation.rfq?.divisionId;
+    const warehouseId = requestedWarehouseId || (await exists('warehouses', savedWarehouseId)
+      ? savedWarehouseId! : await requisitionWarehouseId(manager, quotation.rfq?.requisitionId, savedDivisionId));
     const divisionId = await resolvePoDivisionId(manager, {
       // A warehouse chosen for this PO decides the division. Otherwise the saved division does.
       divisionId: !requestedWarehouseId && await exists('divisions', savedDivisionId) ? savedDivisionId : null,

@@ -8,6 +8,7 @@ import { Item, Uom } from '../../item/entities';
 import { normalizeCurrency, resolveExchangeRate, isBaseCurrency, BASE_CURRENCY } from '../utils/procurement-fx.util';
 import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
 import { generateDivisionPoNumber, normalizePoNumber } from '../utils/po-number.util';
+import { requisitionWarehouseId } from '../utils/requisition-warehouse.util';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
 import { GoodsReceiptService } from './goods-receipt.service';
 import { PurchaseInvoiceService } from './purchase-invoice.service';
@@ -147,7 +148,11 @@ export class PurchaseOrderService {
   async create(dto: CreatePurchaseOrderDto, userId?: string): Promise<PurchaseOrder> {
     const entered = normalizePoNumber(dto.poNumber ?? dto.poCode);
     if (entered) await this.assertPoNumberFree(entered, dto.companyId);
-    dto.divisionId = await this.resolveRequiredDivisionId(dto.divisionId, (dto as any).warehouseId);
+    // No warehouse chosen: take the one the linked requisition asked for.
+    dto.warehouseId = dto.warehouseId?.trim()
+      || (await requisitionWarehouseId(this.repo.manager, dto.requisitionId, dto.divisionId))
+      || undefined;
+    dto.divisionId = await this.resolveRequiredDivisionId(dto.divisionId, dto.warehouseId);
     const poCode = entered || (await this.suggestPoNumber(dto.companyId, dto.divisionId));
     if (!entered) await this.assertPoNumberFree(poCode, dto.companyId);
 
@@ -239,6 +244,7 @@ export class PurchaseOrderService {
         const line = this.lineRepo.create({
           poId: saved.id,
           ...lineDto,
+          warehouseId: lineDto.warehouseId || saved.warehouseId || undefined,
           uomId: uomId || undefined,
           totalPrice,
           createdBy: userId || null,
@@ -291,6 +297,9 @@ export class PurchaseOrderService {
 
     if (dto.supplierId !== undefined) po.supplierId = dto.supplierId;
     if (dto.warehouseId !== undefined) po.warehouseId = dto.warehouseId;
+    if (!po.warehouseId) {
+      po.warehouseId = await requisitionWarehouseId(this.repo.manager, po.requisitionId, dto.divisionId || po.divisionId);
+    }
     if (dto.divisionId !== undefined || !po.divisionId) {
       po.divisionId = await this.resolveRequiredDivisionId(
         dto.divisionId !== undefined ? dto.divisionId : po.divisionId,

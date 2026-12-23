@@ -1,4 +1,4 @@
-import { inDivision } from '../../components/procurement/sheetDivision';
+import { inDivision, isReceivingStore } from '../../components/procurement/sheetDivision';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import {
@@ -215,7 +215,7 @@ const PurchaseOrderManagement: React.FC = () => {
   const [suppliers, setSuppliers] = useState<Array<{ id: string; supplierCode: string; name: string }>>([]);
   const [itemsCatalog, setItemsCatalog] = useState<PurchaseOrderItem[]>([]);
   const [divisions, setDivisions] = useState<DivisionOption[]>([]);
-  const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseName?: string; divisionId?: string | null; division_id?: string | null; division?: { id?: string } | null }>>([]);
+  const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseName?: string; warehouseType?: string; status?: string; divisionId?: string | null; division_id?: string | null; division?: { id?: string } | null }>>([]);
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>('');
   const [stockMap, setStockMap] = useState<Map<string, number>>(new Map());
   const [latestRatesMap, setLatestRatesMap] = useState<Map<string, number>>(new Map());
@@ -275,7 +275,7 @@ const PurchaseOrderManagement: React.FC = () => {
     const list = permitted.length ? permitted : allowedDivisions.map((d) => ({ id: d.id, name: d.name, code: d.divisionCode || undefined }));
     return plannerDraft && !list.some((d) => d.id === plannerDraft.division.id) ? [plannerDraft.division, ...list] : list;
   }, [allowedDivisions, divisions, plannerDraft]);
-  const formWarehouses = useMemo(() => plannerDraft
+  const formWarehouses = useMemo<typeof warehouses>(() => plannerDraft
     ? [plannerDraft.warehouse, ...warehouses.filter((w) => w.id !== plannerDraft.warehouse.id)]
     : warehouses, [warehouses, plannerDraft]);
 
@@ -343,7 +343,7 @@ const PurchaseOrderManagement: React.FC = () => {
   );
 
   const filteredWarehouses = useMemo(
-    () => formWarehouses.filter((w) => warehouseBelongsToDivision(w, watchedDivisionId)),
+    () => formWarehouses.filter((w) => isReceivingStore(w) && warehouseBelongsToDivision(w, watchedDivisionId)),
     [formWarehouses, watchedDivisionId, warehouseBelongsToDivision],
   );
 
@@ -352,7 +352,7 @@ const PurchaseOrderManagement: React.FC = () => {
 
   /** Clear a warehouse of another division. Select the store when the division has only one. */
   const alignWarehouse = (divisionId?: string) => {
-    const matching = formWarehouses.filter((w) => warehouseBelongsToDivision(w, divisionId));
+    const matching = formWarehouses.filter((w) => isReceivingStore(w) && warehouseBelongsToDivision(w, divisionId));
     if (matching.some((w) => w.id === form.getFieldValue('warehouseId'))) return;
     form.setFieldValue('warehouseId', matching.length === 1 ? matching[0].id : undefined);
   };
@@ -533,10 +533,6 @@ const PurchaseOrderManagement: React.FC = () => {
         const whRes = await apiService.get<{ data: Array<{ id: string; warehouseCode: string; name: string }> }>('/warehouses', { limit: 100 });
         const whList = whRes.data || [];
         setWarehouses(whList);
-        const spiWh = whList.find(w => w.name?.toLowerCase().includes('spi main') || w.warehouseCode === 'WH-002') || whList[0];
-        if (spiWh) {
-          setSelectedWarehouseId((prev) => prev || spiWh.id);
-        }
       } catch { /* ignore */ }
 
       try {
@@ -926,7 +922,6 @@ const PurchaseOrderManagement: React.FC = () => {
 
       const rawNotes = pr.notes || '';
       const divMatch = rawNotes.match(/\[Division:\s*([^\]]+)\]/i);
-      const storeMatch = rawNotes.match(/\[Store:\s*([^\]]+)\]/i);
 
       let matchedDivisionId = pr.divisionId;
       if (!matchedDivisionId && divMatch) {
@@ -937,18 +932,7 @@ const PurchaseOrderManagement: React.FC = () => {
         if (found) matchedDivisionId = found.id;
       }
 
-      let matchedWarehouseId = pr.warehouseId;
-      if (!matchedWarehouseId && storeMatch) {
-        const found = warehouses.find(w =>
-          w.name?.toLowerCase().includes(storeMatch[1].toLowerCase()) ||
-          w.warehouseCode?.toLowerCase().includes(storeMatch[1].toLowerCase())
-        );
-        if (found) matchedWarehouseId = found.id;
-      }
       const prLines: any[] = Array.isArray(pr.lines) ? pr.lines : [];
-      if (!matchedWarehouseId && prLines.length && prLines.every((l) => l.warehouseId === prLines[0].warehouseId)) {
-        matchedWarehouseId = warehouses.find((w) => w.id === prLines[0].warehouseId)?.id;
-      }
 
       const updates: any = {};
       if (matchedDivisionId) {
@@ -963,9 +947,9 @@ const PurchaseOrderManagement: React.FC = () => {
       if (suggested && !keepsSupplier && inDivision(suggested, matchedDivisionId, formDivisions)) {
         updates.supplierId = suggested.id;
       }
-      if (matchedWarehouseId) {
-        updates.warehouseId = matchedWarehouseId;
-        setSelectedWarehouseId(matchedWarehouseId);
+      if (pr.warehouseId) {
+        updates.warehouseId = pr.warehouseId;
+        setSelectedWarehouseId(pr.warehouseId);
       }
       const prOrigin = (pr.purchaseOrigin || pr.purchaseType || 'LOCAL').toUpperCase();
       updates.purchaseOrigin = prOrigin;
@@ -1074,10 +1058,9 @@ const PurchaseOrderManagement: React.FC = () => {
     form.resetFields();
     poNumberEditedRef.current = false;
     const initialDivisionId = draft?.division.id || activeDivisionId || formDivisions[0]?.id;
-    const divisionStores = warehouses.filter((w) => warehouseBelongsToDivision(w, initialDivisionId));
-    const defaultWh = divisionStores.find((w) => w.name?.toLowerCase().includes('spi main') || w.warehouseCode === 'WH-002')
-      || (divisionStores.length === 1 ? divisionStores[0] : undefined);
-    const whId = draft?.warehouse.id || defaultWh?.id || '';
+    // Goods receipts copy this warehouse, so it is filled only when there is no choice to make.
+    const divisionStores = warehouses.filter((w) => isReceivingStore(w) && warehouseBelongsToDivision(w, initialDivisionId));
+    const whId = draft?.warehouse.id || (divisionStores.length === 1 ? divisionStores[0].id : '');
     setSelectedWarehouseId(whId);
     setModalOrigin(draft ? 'IMPORT' : 'LOCAL');
     setLinkedPrId(undefined);

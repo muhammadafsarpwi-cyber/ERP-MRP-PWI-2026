@@ -9,6 +9,10 @@ type Source = {
   requisitionCode?: string; notes?: string; purchaseOrder?: Source;
 };
 
+/** Purchased goods go to active stores, not to production departments or scrap. */
+export const isReceivingStore = (store: { status?: string; warehouseType?: string }) =>
+  (store.status ?? 'ACTIVE') === 'ACTIVE' && !['WORK_IN_PROGRESS', 'SCRAP'].includes(store.warehouseType ?? '');
+
 /** Evaluate source records before reducing them to Select labels. Legacy documents
  * can carry their assignment only on the store or in a requisition note. */
 export function inDivision(record: unknown, id: string | undefined, divisions: Division[], stores: { id: string }[] = []): boolean {
