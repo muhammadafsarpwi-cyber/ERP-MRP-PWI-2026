@@ -1,0 +1,121 @@
+.packing-entry-sheet {
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+}
+
+.packing-entry-sheet .packing-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--packing-label);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+
+.packing-entry-sheet :is(.ant-select-single, .ant-picker, .ant-input-number, input.ant-input) {
+  height: 42px !important;
+  border-radius: 8px !important;
+}
+
+.packing-entry-sheet .ant-select-single .ant-select-selector {
+  height: 100% !important;
+  border-radius: 8px !important;
+  align-items: center;
+}
+
+.packing-entry-sheet .ant-input-number-input {
+  height: 40px !important;
+  text-align: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.packing-entry-sheet .packing-empty {
+  --field-bg: var(--packing-empty-bg);
+  --field-border: var(--packing-empty-border);
+}
+
+.packing-entry-sheet .packing-filled {
+  --field-bg: var(--packing-filled-bg);
+  --field-border: var(--packing-filled-border);
+}
+
+/* Select paints its inner selector. DatePicker and InputNumber paint the root. */
+.packing-entry-sheet :is(.packing-empty, .packing-filled):is(.ant-picker, .ant-input-number),
+.packing-entry-sheet :is(.packing-empty, .packing-filled) .ant-select-selector {
+  background-color: var(--field-bg) !important;
+  border-color: var(--field-border) !important;
+  transition: background-color .18s ease, border-color .18s ease;
+}
+
+.packing-entry-sheet :is(.ant-select, .ant-picker, .ant-input-number):focus-within {
+  outline: 2px solid var(--packing-focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .packing-entry-sheet :is(.ant-select-selector, .ant-picker, .ant-input-number) {
+    transition: none !important;
+  }
+}
+
+/* The sheet can be resized independently of the viewport. */
+@container (max-width: 1080px) {
+  .packing-entry-sheet .ant-row > .ant-col {
+    flex: 1 1 30%;
+    max-width: none;
+    min-width: 180px;
+  }
+}
+
+@container (max-width: 580px) {
+  .packing-entry-sheet .ant-row > .ant-col {
+    flex-basis: 100%;
+    min-width: 0;
+  }
+}
+
+.packing-entry-sheet .ant-segmented {
+  background: var(--packing-track);
+  border: 1px solid var(--packing-outline);
+  border-radius: 10px;
+}
+
+.packing-entry-sheet .ant-segmented-group {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.packing-entry-sheet .ant-segmented-item {
+  cursor: pointer;
+  background: var(--packing-surface);
+  border: 1px solid var(--packing-outline);
+  border-radius: 8px;
+}
+
+.packing-entry-sheet .ant-segmented-item:not(.ant-segmented-item-selected):hover {
+  background: var(--packing-hover);
+  border-color: var(--packing-hover-border);
+  color: var(--packing-hover-text);
+}
+
+.packing-entry-sheet .ant-segmented-item-selected {
+  background: var(--packing-focus);
+  border-color: var(--packing-focus);
+  color: var(--packing-solid);
+  font-weight: 700;
+  box-shadow: var(--packing-shadow);
+}
+
+.packing-entry-sheet .ant-segmented-item:has(:focus-visible) {
+  outline: 2px solid var(--packing-focus);
+  outline-offset: 2px;
+}
+
+/* Keep a visible cue for empty required fields independent of color. */
+.packing-entry-sheet .packing-label:has(~ .packing-empty)::after,
+.packing-entry-sheet div:has(> .packing-empty) > div > .packing-label::after {
+  content: ' *';
+}

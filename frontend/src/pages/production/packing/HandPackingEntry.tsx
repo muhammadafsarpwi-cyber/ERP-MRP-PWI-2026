@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { EngineeringSheetModal } from '../../../components/procurement/EngineeringSheetForm';
+import { SheetCancelButton } from '../../../components/procurement/SheetCloseGuard';
+import './PackingEntrySheet.css';
 import { formatPackingShiftLabel, formatShiftLabel } from '../shiftLabel';
 import { getCompanyName, getCompanyNameHtml } from '../../../utils/companyProfile';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -17,8 +20,7 @@ import {
   SwapOutlined, FileTextOutlined, AppstoreOutlined,
   ExclamationCircleOutlined, TeamOutlined,
   EnvironmentOutlined, EyeOutlined, EditOutlined,
-  MinusOutlined, FullscreenOutlined, FullscreenExitOutlined,
-  ExpandAltOutlined, CloseOutlined, HolderOutlined, SettingOutlined, WhatsAppOutlined,
+  ExpandAltOutlined, SettingOutlined, WhatsAppOutlined,
   DownOutlined, RightOutlined, PlusCircleOutlined, PrinterOutlined, FilePdfOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -1564,6 +1566,9 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   }, []);
 
   // Explicit packing departments strictly scoped to the currently selected Division
+  const packingLabel = (name: string, code?: string | null) =>
+    code ? name + ' · [' + code + ']' : name;
+
   const packingDepartmentOptions = useMemo(() => {
     const activeDiv = selectedDivisionId || form.getFieldValue('divisionId');
     const hasDivIds = departments.some((d: any) => d?.status === 'ACTIVE' && Boolean(d?.divisionId));
@@ -1577,7 +1582,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
       })
       .map((d: any) => ({
         value: d.id,
-        label: `${d.name} (${d.departmentCode || 'DEPT'})`,
+        label: packingLabel(d.name, d.departmentCode),
       }));
   }, [departments, selectedDivisionId, form]);
 
@@ -2513,71 +2518,6 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   }, [loadNippleStock]);
 
   const [entryModalOpen, setEntryModalOpen] = useState<boolean>(false);
-  const [isModalMinimized, setIsModalMinimized] = useState<boolean>(false);
-  const [isModalMaximized, setIsModalMaximized] = useState<boolean>(false);
-  const [modalPos, setModalPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [isDraggingModal, setIsDraggingModal] = useState<boolean>(false);
-  const dragStartRef = useRef<{ startX: number; startY: number; initX: number; initY: number }>({
-    startX: 0,
-    startY: 0,
-    initX: 0,
-    initY: 0,
-  });
-
-  // Handle grabbing the modal window header to move around like a desktop window
-  const handleHeaderMouseDown = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      const target = e.target as HTMLElement;
-      if (
-        target.closest('button') ||
-        target.closest('input') ||
-        target.closest('select') ||
-        target.closest('.ant-btn') ||
-        target.closest('.ant-select') ||
-        isModalMaximized
-      ) {
-        return;
-      }
-      e.preventDefault();
-      setIsDraggingModal(true);
-      dragStartRef.current = {
-        startX: e.clientX,
-        startY: e.clientY,
-        initX: modalPos.x,
-        initY: modalPos.y,
-      };
-    },
-    [isModalMaximized, modalPos]
-  );
-
-  useEffect(() => {
-    if (!isDraggingModal) return;
-
-    document.body.style.cursor = 'grabbing';
-    document.body.style.userSelect = 'none';
-
-    const handleMouseMove = (e: MouseEvent) => {
-      const dx = e.clientX - dragStartRef.current.startX;
-      const dy = e.clientY - dragStartRef.current.startY;
-      setModalPos({
-        x: dragStartRef.current.initX + dx,
-        y: dragStartRef.current.initY + dy,
-      });
-    };
-
-    const handleMouseUp = () => {
-      setIsDraggingModal(false);
-    };
-
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, [isDraggingModal]);
   const [registerSearchText, setRegisterSearchText] = useState<string>('');
   const [packingActivityLogs, setPackingActivityLogs] = useState<PackingActivityLogDto[]>(
     () => (tabSessionCache.get<RecentLogsCache>(RECENT_CACHE_KEY)?.activity as PackingActivityLogDto[]) || []);
@@ -4536,7 +4476,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     [form, fgItems, conversionFactors, warehouses, expandBomForMasterItem, shifts, message, masterItems]
   );
 
-  const handleCancelEdit = useCallback(() => {
+  const handleCancelEdit = useCallback((silent = false) => {
     setEditingEntryId(null);
     editOwnConsumptionRef.current = null;
     setSelectedPackingDeptId('');
@@ -4544,7 +4484,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     const autoNo = `PKG-${dayjs().format('YYYY')}-${String(Math.floor(Math.random() * 900) + 100).padStart(4, '0')}`;
     setCurrentBatchNo(autoNo);
     form.setFieldsValue({ packingNo: autoNo });
-    message.info('Edit mode cancelled');
+    if (!silent) message.info('Edit mode cancelled');
   }, [form, message]);
 
   const handleDeleteEntry = useCallback(
@@ -7802,16 +7742,36 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           });
         })();
 
-    const itemOptions = normalizePackingFgItems(availableFgs).map((f) => ({ value: f.id, label: `${f.itemCode} — ${f.name}` }));
+    const divisionValue = selectedDivisionId || form.getFieldValue('divisionId') || undefined;
+    const shiftValue = selectedShiftId || form.getFieldValue('shiftId') || shifts[0]?.id;
+    const itemOptions = normalizePackingFgItems(availableFgs).map((f) => ({
+      value: f.id, label: packingLabel(f.name, f.itemCode),
+    }));
     if (primaryItem.itemId && !itemOptions.some((o) => o.value === primaryItem.itemId)) {
       const fallback = DEFAULT_SPOKE_FINISHED_GOODS.find((f) => f.id === primaryItem.itemId);
-      const label = fallback
-        ? `${fallback.itemCode} — ${fallback.name}`
-        : (primaryItem.itemCode ? `${primaryItem.itemCode} — ${primaryItem.itemName || 'Selected Finished Good'}` : (primaryItem.itemName || 'Selected Finished Good'));
-      itemOptions.unshift({ value: primaryItem.itemId, label });
+      itemOptions.unshift({
+        value: primaryItem.itemId,
+        label: packingLabel(fallback?.name || primaryItem.itemName || 'Selected Finished Good', fallback?.itemCode || primaryItem.itemCode),
+      });
     }
 
-    const FIXED_DAILY_TARGET_CARTONS = getSavedPackingTargetConfig().baseCartons || 125; // 8h Shift Fixed Target (125 CTN = 1,250 GRS = 180,000 PCS)
+    const fieldState = (value: unknown) => value ? 'packing-filled' : 'packing-empty';
+    const sheetStyle = {
+      '--packing-label': antToken.colorTextSecondary,
+      '--packing-empty-bg': antToken.colorErrorBg,
+      '--packing-empty-border': antToken.colorErrorBorder,
+      '--packing-filled-bg': antToken.colorSuccessBg,
+      '--packing-filled-border': antToken.colorSuccessBorder,
+      '--packing-focus': antToken.colorPrimary,
+      '--packing-surface': antToken.colorBgContainer,
+      '--packing-track': antToken.colorFillAlter,
+      '--packing-outline': antToken.colorBorder,
+      '--packing-solid': antToken.colorTextLightSolid,
+      '--packing-shadow': antToken.boxShadowSecondary,
+      '--packing-hover': antToken.colorPrimaryBg,
+      '--packing-hover-border': antToken.colorPrimaryHover,
+      '--packing-hover-text': antToken.colorPrimaryText,
+    } as React.CSSProperties;
 
     // Unified activity rows: physical packing entries + transaction-dated movement events (Nipple Completed & Shifted to SOC)
     const scope = packingSocNo ? `${packingFilterSig}|${packingSocNo}` : packingFilterSig;
@@ -8422,11 +8382,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 type="text"
                 size="small"
                 icon={<EditOutlined style={{ color: '#d97706', fontSize: 15 }} />}
+                disabled={entryModalOpen}
                 onClick={() => {
                   handleEditEntry(r);
                   setEntryModalOpen(true);
-                  setIsModalMinimized(false);
-                  setModalPos({ x: 0, y: 0 });
                 }}
               />
             </Tooltip>
@@ -8915,6 +8874,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           <Button
             size="small"
             icon={<PlusOutlined />}
+            disabled={entryModalOpen}
             onClick={(e) => {
               e.stopPropagation();
               clearEntryForm();
@@ -8951,8 +8911,6 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 targetCartons: sessionBaseTarget,
               });
               setEntryModalOpen(true);
-              setIsModalMinimized(false);
-              setModalPos({ x: 0, y: 0 });
             }}
             style={{ fontWeight: 700, color: '#059669', borderColor: '#bbf7d0', background: '#f0fdf4' }}
           >
@@ -9214,12 +9172,11 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
               <Button
                 type="primary"
                 icon={<PlusOutlined />}
+                disabled={entryModalOpen}
                 onClick={() => {
                   clearEntryForm();
                   setLockedSession(null);
                   setEntryModalOpen(true);
-                  setIsModalMinimized(false);
-                  setModalPos({ x: 0, y: 0 });
                 }}
                 style={{
                   background: '#059669',
@@ -9886,11 +9843,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                               type="text"
                               size="small"
                               icon={<EditOutlined style={{ color: '#d97706' }} />}
+                              disabled={entryModalOpen}
                               onClick={() => {
                                 handleEditEntry(r);
                                 setEntryModalOpen(true);
-                                setIsModalMinimized(false);
-                                setModalPos({ x: 0, y: 0 });
                               }}
                             />
                           </Tooltip>
@@ -10049,247 +10005,26 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           />
         </Card>
 
-        {/* ── Minimized Floating Dock Bar ── */}
-        {entryModalOpen && isModalMinimized && (
-          <div
-            onClick={() => setIsModalMinimized(false)}
-            style={{
-              position: 'fixed',
-              bottom: 24,
-              right: 28,
-              zIndex: 1050,
-              background: 'var(--theme-card-bg, #0f172a)',
-              border: '2px solid #0284c7',
-              borderRadius: 14,
-              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.45)',
-              padding: '10px 18px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 14,
-              cursor: 'pointer',
-              backdropFilter: 'blur(8px)',
-              transition: 'all 0.2s ease',
-            }}
-          >
-            <div style={{
-              width: 36,
-              height: 36,
-              borderRadius: 8,
-              background: '#e0f2fe',
-              color: '#0284c7',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: 18,
-              fontWeight: 800,
-            }}>
-              📦
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--theme-heading, #38bdf8)' }}>
-                  {editingEntryId ? `Editing: ${currentBatchNo}` : `Packing Batch: ${currentBatchNo || 'PKG-2026'}`}
-                </span>
-                <Tag color="blue" style={{ fontWeight: 800, margin: 0 }}>
-                  {masterItems[0]?.cartons || 50} Cartons
-                </Tag>
-                {selectedCustomer && (
-                  <Tag color="cyan" style={{ fontWeight: 700, margin: 0, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {selectedCustomer}
-                  </Tag>
-                )}
-              </div>
-              <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', marginTop: 2 }}>
-                Form Minimized — Click anywhere here to resume work
-              </span>
-            </div>
-            <Button
-              type="primary"
-              size="small"
-              icon={<ExpandAltOutlined />}
-              style={{
-                fontWeight: 700,
-                borderRadius: 6,
-                background: '#0284c7',
-                boxShadow: '0 2px 6px rgba(2, 132, 199, 0.4)',
-              }}
-              onClick={(e) => {
-                e.stopPropagation();
-                setIsModalMinimized(false);
-              }}
-            >
-              Restore
-            </Button>
-          </div>
-        )}
-
-        {/* ── Entry Form Modal (Opens on '+ New Packing Production Entry' or 'Edit') ── */}
-        <Modal
-          open={entryModalOpen && !isModalMinimized}
-          zIndex={1300}
+        <EngineeringSheetModal
+          open={entryModalOpen}
+          title={editingEntryId ? `Edit Packing Production Entry — Batch ${currentBatchNo}` : 'New Packing Production Entry'}
+          minimizedTitle={`Packing · ${currentBatchNo}`}
+          width={1360}
+          height={860}
           onCancel={() => {
             setEntryModalOpen(false);
-            setIsModalMinimized(false);
-            setIsModalMaximized(false);
-            setModalPos({ x: 0, y: 0 });
-            handleCancelEdit();
+            handleCancelEdit(true);
+            clearEntryForm(form.getFieldValue('packingNo'));
           }}
-          width={isModalMaximized ? 'calc(100vw - 32px)' : 1360}
-          footer={null}
-          destroyOnClose={false}
-          closable={false}
-          maskClosable={false}
-          style={{
-            top: isModalMaximized ? 8 : 18,
-            maxWidth: isModalMaximized ? 'calc(100vw - 32px)' : '95vw',
-            paddingBottom: isModalMaximized ? 8 : 24,
-            transition: isDraggingModal ? 'none' : 'width 0.2s ease, top 0.2s ease',
-          }}
-          styles={{
-            body: isModalMaximized
-              ? { maxHeight: 'calc(98vh - 65px)', overflowY: 'auto' }
-              : { maxHeight: 'calc(90vh - 75px)', overflowY: 'auto' },
-            mask: {
-              zIndex: 1290,
-            },
-            wrapper: {
-              zIndex: 1300,
-            },
-          }}
-          modalRender={(modal) => (
-            <div
-              style={{
-                transform: isModalMaximized ? 'none' : `translate(${modalPos.x}px, ${modalPos.y}px)`,
-                transition: isDraggingModal ? 'none' : 'transform 0.1s ease',
-              }}
-            >
-              {modal}
-            </div>
-          )}
-          title={
-            <div
-              onMouseDown={handleHeaderMouseDown}
-              onDoubleClick={() => setIsModalMaximized((prev) => !prev)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                paddingRight: 8,
-                cursor: isModalMaximized ? 'default' : 'grab',
-                userSelect: 'none',
-              }}
-            >
-              <Space size={10} align="center">
-                <div style={{ background: editingEntryId ? '#e0f2fe' : '#ecfdf5', color: editingEntryId ? '#0284c7' : '#059669', padding: '6px 10px', borderRadius: 8, fontSize: 18 }}>
-                  {editingEntryId ? <EditOutlined /> : <PlusOutlined />}
-                </div>
-                <div>
-                  <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--theme-heading, var(--theme-text, #0f172a))' }}>
-                    {editingEntryId ? `Edit Packing Production Entry — Batch ${currentBatchNo}` : 'New Packing Production Entry'}
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--theme-text-muted, #94a3b8)' }}>
-                    {editingEntryId ? 'Adjust carton quantities, customer or details and click Update' : 'Fill packing parameters, select Finished Good item and verify BOM component stock deduction'}
-                  </div>
-                </div>
-                {!isModalMaximized && (
-                  <Tag color="default" style={{ fontSize: 11, fontWeight: 700, marginLeft: 6, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <HolderOutlined /> Drag Window
-                  </Tag>
-                )}
-              </Space>
-
-              {/* Window Controls: Minimize, Maximize/Restore, Close */}
-              <div
-                style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-                onMouseDown={(e) => e.stopPropagation()}
-              >
-                {editingEntryId && (
-                  <Tag color="processing" style={{ fontWeight: 800, fontSize: 12, marginRight: 6 }}>
-                    EDITING BATCH: {currentBatchNo}
-                  </Tag>
-                )}
-
-                {/* Minimize Button */}
-                <Tooltip title="Minimize Window (Keep work & data preserved)">
-                  <Button
-                    type="text"
-                    icon={<MinusOutlined style={{ fontSize: 15 }} />}
-                    onClick={() => setIsModalMinimized(true)}
-                    style={{
-                      width: 32,
-                      height: 32,
-                      borderRadius: 6,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: 'var(--theme-text, #64748b)',
-                    }}
-                  />
-                </Tooltip>
-
-                {/* Maximize / Restore Button */}
-                <Tooltip title={isModalMaximized ? 'Restore Normal Window' : 'Maximize Window'}>
-                  <Button
-                    type="text"
-                    icon={isModalMaximized ? <FullscreenExitOutlined style={{ fontSize: 15 }} /> : <FullscreenOutlined style={{ fontSize: 15 }} />}
-                    onClick={() => setIsModalMaximized((prev) => !prev)}
-                    style={{
-                      width: 32,
-                      height: 32,
-                      borderRadius: 6,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: 'var(--theme-text, #64748b)',
-                    }}
-                  />
-                </Tooltip>
-
-                {/* Close Button */}
-                <Tooltip title="Close Window">
-                  <Button
-                    type="text"
-                    icon={<CloseOutlined style={{ fontSize: 15 }} />}
-                    onClick={() => {
-                      setEntryModalOpen(false);
-                      setIsModalMinimized(false);
-                      setIsModalMaximized(false);
-                      setModalPos({ x: 0, y: 0 });
-                      handleCancelEdit();
-                    }}
-                    style={{
-                      width: 32,
-                      height: 32,
-                      borderRadius: 6,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: '#ef4444',
-                    }}
-                  />
-                </Tooltip>
-              </div>
-            </div>
-          }
+          footer={[
+            <SheetCancelButton key="cancel" />,
+            <Button key="reset" onClick={handleResetForm}>Clear Form</Button>,
+            <Button key="save" type="primary" icon={<SaveOutlined />} loading={saving} onClick={handleOpenSaveReviewModal}>
+              {editingEntryId ? 'Update Packing Production Entry' : 'Save Packing Production Entry'}
+            </Button>,
+          ]}
         >
-          {editingEntryId && (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginBottom: 12, borderRadius: 8, border: '1.5px solid #fde047' }}
-              message={
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                  <span>
-                    ✏️ <strong>Editing Packing Entry:</strong> Updating Batch <code style={{ fontWeight: 800 }}>{currentBatchNo}</code>. Adjust carton quantities, customer or details below and click <strong>"Update Packing Production Entry"</strong>.
-                  </span>
-                  <Button size="small" onClick={handleCancelEdit} style={{ fontWeight: 700 }}>
-                    Cancel Edit
-                  </Button>
-                </div>
-              }
-            />
-          )}
-
+        <div className="packing-entry-sheet" style={sheetStyle}>
           {lockedSession?.isLocked && (
             <Alert
               type="info"
@@ -10297,14 +10032,14 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
               style={{
                 marginBottom: 12,
                 borderRadius: 8,
-                border: '1.5px solid #0284c7',
-                background: 'rgba(2, 132, 199, 0.08)',
+                border: `1.5px solid ${antToken.colorPrimaryBorder}`,
+                background: antToken.colorPrimaryBg,
               }}
               message={
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                   <span>
-                    🔒 <strong>Adding Batch to Session:</strong> {lockedSession.displayDate} · Shift: <strong>{formatPackingShiftLabel(lockedSession.shiftName, shifts)}</strong> ({lockedSession.overtimeHours || 0}h OT) · Division: <strong>{lockedSession.divisionName || 'Spoke Division'}</strong> · Target: <strong>{lockedSession.targetCartons} Cartons</strong>.
-                    <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 500 }}>
+                    <strong>Adding Batch to Session:</strong> {entryDate?.format('DD/MM/YYYY')} · Shift: <strong>{formatPackingShiftLabel(lockedSession.shiftName, shifts)}</strong> ({lockedSession.overtimeHours || 0}h OT) · Division: <strong>{lockedSession.divisionName || 'Spoke Division'}</strong> · Target: <strong>{lockedSession.targetCartons} Cartons</strong>.
+                    <span style={{ marginLeft: 8, fontSize: 12, color: antToken.colorTextSecondary, fontWeight: 500 }}>
                       (Date, Shift, OT, Target, and Division are locked so session hours and totals are not doubled.)
                     </span>
                   </span>
@@ -10320,52 +10055,47 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           style={{
             borderRadius: 8,
             border: 'none',
-            background: 'var(--theme-card-bg)',
-            marginBottom: 12,
+            background: antToken.colorBgContainer,
+            marginBottom: 20,
             boxShadow: 'none',
           }}
         >
           {/* Row 1: Production Session Controls (1=Division, 2=Packing Department, 3=Date, 4=Shift, 5=OT, 6=Shift Target) */}
-          <Row gutter={[12, 10]} align="bottom">
+          <Row gutter={[20, 20]} align="bottom">
             {/* 1. Division */}
-            <Col xs={24} sm={6} lg={3}>
+            <Col xs={24} sm={8} xl={3}>
               <div>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: selectedDivisionId ? '#059669' : '#ef4444', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <span>🏢 Division</span>
-                  {selectedDivisionId ? <span style={{ color: '#10b981', fontWeight: 900 }}>✔</span> : <span style={{ color: '#ef4444', fontWeight: 900 }}>*</span>}
-                </span>
+                <span className="packing-label">Division</span>
                 <Select
+                  className={fieldState(divisionValue)}
                   showSearch
                   disabled={allowedDivisions.locked && !!selectedDivisionId}
                   optionFilterProp="label"
                   placeholder="Select Division..."
                   popupMatchSelectWidth={false}
-                  style={{ width: '100%', fontWeight: 700, borderColor: selectedDivisionId ? '#10b981' : undefined }}
-                  value={selectedDivisionId || form.getFieldValue('divisionId') || undefined}
+                  style={{ width: '100%', fontWeight: 700 }}
+                  value={divisionValue}
                   onChange={(val) => handleDivisionChange(val)}
                   options={formDivisionOptions.map((d) => ({
                     value: d.id,
-                    label: `${d.name} (${d.divisionCode || 'DIV'})`,
+                    label: packingLabel(d.name, d.divisionCode),
                   }))}
                 />
               </div>
             </Col>
 
             {/* 2. Select Packing Department (Mandatory Dropdown) */}
-            <Col xs={24} sm={6} lg={5}>
+            <Col xs={24} sm={8} xl={5}>
               <div>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: selectedPackingDeptId ? '#059669' : '#ef4444', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <span>📦 Packing Dept</span>
-                  {selectedPackingDeptId ? <span style={{ color: '#10b981', fontWeight: 900 }}>✔</span> : <span style={{ color: '#ef4444', fontWeight: 900 }}>*</span>}
-                </span>
+                <span className="packing-label">Packing Department</span>
                 <Select
+                  className={fieldState(selectedPackingDeptId)}
                   showSearch
-                  status={!selectedPackingDeptId ? 'error' : undefined}
                   disabled={false}
                   optionFilterProp="label"
-                  placeholder="Select Packing Dept (Required)..."
+                  placeholder="Select a department"
                   popupMatchSelectWidth={false}
-                  style={{ width: '100%', fontWeight: 700, borderColor: selectedPackingDeptId ? '#10b981' : undefined }}
+                  style={{ width: '100%', fontWeight: 700 }}
                   value={selectedPackingDeptId || undefined}
                   onChange={(val) => {
                     setSelectedPackingDeptId(val || '');
@@ -10388,14 +10118,13 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             </Col>
 
             {/* 3. Date */}
-            <Col xs={24} sm={6} lg={3}>
+            <Col xs={24} sm={8} xl={3}>
               <div>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-text-muted, #94a3b8)', marginBottom: 4, display: 'block' }}>
-                  📅 Date
-                </span>
+                <span className="packing-label">Date</span>
                 <DatePicker
+                  className={fieldState(entryDate)}
                   style={{ width: '100%', fontWeight: 600 }}
-                  format="YYYY-MM-DD"
+                  format="DD/MM/YYYY"
                   value={entryDate}
                   disabled={!!lockedSession?.isLocked}
                   onChange={handleEntryDateChange}
@@ -10404,14 +10133,13 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             </Col>
 
             {/* 4. Shift */}
-            <Col xs={24} sm={6} lg={4}>
+            <Col xs={24} sm={8} xl={4}>
               <div>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-text-muted, #94a3b8)', marginBottom: 4, display: 'block' }}>
-                  ⏱️ Shift
-                </span>
+                <span className="packing-label">Shift</span>
                 <Select
+                  className={fieldState(shiftValue)}
                   style={{ width: '100%', fontWeight: 600 }}
-                  value={selectedShiftId || form.getFieldValue('shiftId') || shifts[0]?.id}
+                  value={shiftValue}
                   disabled={!!lockedSession?.isLocked}
                   onChange={(val) => {
                     setSelectedShiftId(val);
@@ -10427,11 +10155,9 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             </Col>
 
             {/* 5. Overtime (OT) */}
-            <Col xs={12} sm={3} lg={2}>
+            <Col xs={12} sm={4} xl={2}>
               <div>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: '#b45309', marginBottom: 4, display: 'block' }}>
-                  ⌛ OT
-                </span>
+                <span className="packing-label">OT</span>
                 <Select
                   style={{ width: '100%', fontWeight: 700 }}
                   value={overtimeHours}
@@ -10452,70 +10178,38 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             </Col>
 
             {/* 6. Shift Target (Cartons) — Spans right with conversions */}
-            <Col xs={24} sm={12} lg={7}>
+            <Col xs={24} sm={12} xl={7}>
               <div>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: '#10b981', marginBottom: 4, display: 'block' }}>
-                  🎯 Shift Target (Formula-Locked)
-                </span>
+                <span className="packing-label">Shift Target</span>
                 <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  background: 'rgba(5, 150, 105, 0.12)',
-                  padding: '5px 12px',
-                  borderRadius: 6,
-                  border: '1.5px solid rgba(5, 150, 105, 0.45)',
-                  height: 32,
-                  boxSizing: 'border-box',
+                  display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 12px',
+                  justifyContent: 'space-between', minHeight: 42, padding: '4px 12px',
+                  borderRadius: 8, background: antToken.colorFillAlter, fontWeight: 700,
                 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
-                    <span
-                      style={{
-                        fontWeight: 900,
-                        fontSize: 13,
-                        padding: '1px 8px',
-                        borderRadius: 4,
-                        background: 'var(--theme-surface-alt, rgba(16, 185, 129, 0.18))',
-                        color: '#10b981',
-                        border: '1px solid rgba(16, 185, 129, 0.4)',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      🔒 125 Cartons (8h)
+                  <span>{formatNumber(targetInCartons, targetInCartons % 1 === 0 ? 0 : 1)} Cartons</span>
+                  <span style={{ fontSize: 12, color: antToken.colorTextSecondary }}>
+                    {formatNumber(targetInGross, targetInGross % 1 === 0 ? 0 : 1)} GRS · {formatNumber(targetInPcs, 0)} PCS
+                  </span>
+                  {overtimeHours > 0 && (
+                    <span style={{ fontSize: 11, color: antToken.colorTextSecondary }}>
+                      {baseTargetCartons} base + {formatNumber(overtimeTargetCartons, 1)} overtime
                     </span>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', minWidth: 0 }}>
-                    <span style={{ fontSize: 11.5, fontWeight: 800, color: '#10b981', whiteSpace: 'nowrap' }}>
-                      = {formatNumber(targetInCartons, targetInCartons % 1 === 0 ? 0 : 1)} Cartons Total Target
-                    </span>
-                    <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--theme-text-muted, #94a3b8)', whiteSpace: 'nowrap' }}>
-                      {overtimeHours > 0 ? (
-                        <span style={{ color: '#f59e0b', marginRight: 3 }}>
-                          125 Base (8h) + {formatNumber(overtimeTargetCartons, 1)} ({overtimeHours}h OT) ·
-                        </span>
-                      ) : null}
-                      {formatNumber(targetInGross, targetInGross % 1 === 0 ? 0 : 1)} GRS ({formatNumber(targetInPcs, 0)} PCS)
-                    </div>
-                  </div>
+                  )}
                 </div>
               </div>
             </Col>
           </Row>
 
-          <Divider style={{ margin: '10px 0' }} />
+          <Divider style={{ margin: '20px 0' }} />
 
-          {/* Row 2: Batch No, Customer, SOC #, Bag Style, Line with Top-Aligned Headings */}
           {/* Row 2: Batch No, Customer, SOC # (enlarged), Bag Style, Line with Top-Aligned Headings */}
-          <Row gutter={[12, 10]} align="bottom">
+          <Row gutter={[20, 20]} align="bottom">
             {/* Batch # */}
-            <Col xs={24} sm={6} lg={3}>
+            <Col xs={24} sm={8} xl={3}>
               <div>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--theme-text-muted, #94a3b8)', marginBottom: 4, display: 'block' }}>
-                  🏷️ Batch #
-                </span>
+                <span className="packing-label">Batch Number</span>
                 <Input
-                  style={{ fontWeight: 800, borderRadius: 6, width: '100%' }}
+                  style={{ fontWeight: 700, borderRadius: 6, width: '100%' }}
                   value={currentBatchNo}
                   onChange={(e) => {
                     setCurrentBatchNo(e.target.value);
@@ -10526,18 +10220,15 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             </Col>
 
             {/* Customer */}
-            <Col xs={24} sm={10} lg={6}>
+            <Col xs={24} sm={8} xl={6}>
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                  <span style={{ fontSize: 11.5, fontWeight: 700, color: selectedCustomer ? '#059669' : '#ef4444', display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <span>👤 Customer / Target</span>
-                    {selectedCustomer ? <span style={{ color: '#10b981', fontWeight: 900 }}>✔</span> : <span style={{ color: '#ef4444', fontWeight: 900 }}>*</span>}
-                  </span>
+                  <span className="packing-label">Customer / Target</span>
                   <Button
                     type="text"
                     size="small"
-                    icon={<SyncOutlined spin={customersLoading} style={{ fontSize: 10, color: '#38bdf8' }} />}
-                    style={{ padding: '0 4px', height: 18, fontSize: 10.5, color: '#38bdf8', fontWeight: 600 }}
+                    icon={<SyncOutlined spin={customersLoading} style={{ fontSize: 10, color: antToken.colorPrimaryText }} />}
+                    style={{ padding: '0 4px', height: 18, fontSize: 10.5, color: antToken.colorPrimaryText, fontWeight: 600 }}
                     onClick={() => loadCustomers(true)}
                     title="Refresh Customer List"
                   >
@@ -10545,13 +10236,13 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   </Button>
                 </div>
                 <Select
+                  className={fieldState(selectedCustomer)}
                   showSearch
                   allowClear
-                  status={!selectedCustomer ? 'error' : undefined}
                   optionFilterProp="label"
                   placeholder={customersLoading ? 'Loading...' : 'Select Customer / Safety Stock (Required)...'}
                   popupMatchSelectWidth={false}
-                  style={{ width: '100%', fontWeight: 700, borderColor: selectedCustomer ? '#10b981' : undefined }}
+                  style={{ width: '100%', fontWeight: 700 }}
                   value={selectedCustomer}
                   loading={customersLoading}
                   onChange={handleCustomerChange}
@@ -10561,14 +10252,9 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             </Col>
 
             {/* SOC # — Enlarged width (lg={6}) so full order number and cartons are clearly visible */}
-            <Col xs={24} sm={8} lg={6}>
+            <Col xs={24} sm={8} xl={6}>
               <div>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: (selectedCustomer !== 'SAFETY STOCK' && !socNo) ? antToken.colorError : antToken.colorSuccess, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <span>
-                    SOC {packingSocChoices.length > 0 ? `(${packingSocChoices.length} available)` : ''}
-                  </span>
-                  {(selectedCustomer !== 'SAFETY STOCK' && !socNo) ? <span style={{ color: antToken.colorError, fontWeight: 900 }}>*</span> : <span style={{ color: antToken.colorSuccess, fontWeight: 900 }}>✔</span>}
-                </span>
+                <span className="packing-label">SOC {packingSocChoices.length > 0 ? `(${packingSocChoices.length} available)` : ''}</span>
                 {selectedCustomer === 'SAFETY STOCK' ? (
                   <Input
                     disabled
@@ -10577,7 +10263,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   />
                  ) : (
                   <Select
-                    status={!socNo ? 'error' : undefined}
+                    className={fieldState(socNo)}
                     showSearch optionFilterProp="label"
                     placeholder={masterItems[0]?.itemId ? 'Select an eligible SOC' : 'Select a finished good first'}
                     style={{ width: '100%', fontWeight: 700 }}
@@ -10595,19 +10281,16 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             </Col>
 
             {/* Bag Style — Direct typing & Enter to add custom style with persistent storage */}
-            <Col xs={12} sm={6} lg={4}>
+            <Col xs={12} sm={8} xl={4}>
               <div>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: selectedBagStyle ? '#059669' : '#ef4444', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <span>🛍️ Bag Style {bagStyleOptions.length > 0 ? `(${bagStyleOptions.length})` : ''}</span>
-                  {selectedBagStyle ? <span style={{ color: '#10b981', fontWeight: 900 }}>✔</span> : <span style={{ color: '#ef4444', fontWeight: 900 }}>*</span>}
-                </span>
+                <span className="packing-label">Packing Style</span>
                 <Select
+                  className={fieldState(selectedBagStyle)}
                   allowClear
                   showSearch
-                  status={!selectedBagStyle ? 'error' : undefined}
-                  placeholder="Type or Select Style (Required)..."
+                  placeholder="Type or select a style"
                   popupMatchSelectWidth={false}
-                  style={{ width: '100%', fontWeight: 600, borderColor: selectedBagStyle ? '#10b981' : undefined }}
+                  style={{ width: '100%', fontWeight: 600 }}
                   value={selectedBagStyle}
                   searchValue={bagStyleSearch}
                   onSearch={(text) => setBagStyleSearch(text)}
@@ -10653,7 +10336,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                       const exists = bagStyleOptions.some(o => o.value.toLowerCase() === trimmed.toLowerCase());
                       if (!exists) {
                         return [
-                          { value: trimmed, label: `✨ + Add "${trimmed}" as New Style` },
+                          { value: trimmed, label: `+ Add "${trimmed}" as New Style` },
                           ...bagStyleOptions,
                         ];
                       }
@@ -10666,7 +10349,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                       <Divider style={{ margin: '6px 0' }} />
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px 6px' }}>
                         <Input
-                          size="small"
+                          style={{ height: 42, borderRadius: 8 }}
                           placeholder="Type new style name (e.g. MH Packing)..."
                           value={newBagStyleInput}
                           onChange={(e) => setNewBagStyleInput(e.target.value)}
@@ -10679,7 +10362,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                           icon={<PlusOutlined />}
                           onClick={handleAddCustomBagStyle}
                         >
-                          + Add Style
+                          Add Style
                         </Button>
                       </div>
                     </>
@@ -10689,29 +10372,26 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             </Col>
 
             {/* Packing Line */}
-            <Col xs={12} sm={6} lg={5}>
+            <Col xs={12} sm={8} xl={5}>
               <div>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: selectedLine ? '#059669' : '#ef4444', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <span>🏭 Packing Line</span>
-                  {selectedLine ? <span style={{ color: '#10b981', fontWeight: 900 }}>✔</span> : <span style={{ color: '#ef4444', fontWeight: 900 }}>*</span>}
-                </span>
+                <span className="packing-label">Packing Station</span>
                 <Select
+                  className={fieldState(selectedLine)}
                   allowClear
-                  status={!selectedLine ? 'error' : undefined}
-                  placeholder="Select Packing Line (Required)..."
+                  placeholder="Select a packing station"
                   popupMatchSelectWidth={false}
-                  style={{ width: '100%', fontWeight: 600, borderColor: selectedLine ? '#10b981' : undefined }}
+                  style={{ width: '100%', fontWeight: 600 }}
                   value={selectedLine}
                   onChange={(val) => {
                     setSelectedLine(val);
                     form.setFieldsValue({ packingStation: val });
                   }}
                   options={[
-                    { value: 'Spoke Boxing & Nipple Station A', label: 'Spoke Boxing & Nipple Station A' },
+                    { value: 'Spoke Boxing & Nipple Station A', label: packingLabel('Spoke Boxing & Nipple Station', 'A') },
                     { value: 'Hand Packing Line', label: 'Hand Packing Line' },
-                    { value: 'Hand Packing Line 01 (8-Worker Chain)', label: 'Hand Packing Line 01 (8-Worker Chain)' },
-                    { value: 'Line 2 - Manual Assembly', label: 'Line 2 - Manual Assembly' },
-                    { value: 'Export Packing Line 3', label: 'Export Packing Line 3' },
+                    { value: 'Hand Packing Line 01 (8-Worker Chain)', label: packingLabel('Hand Packing Line (8-Worker Chain)', '01') },
+                    { value: 'Line 2 - Manual Assembly', label: packingLabel('Manual Assembly', 'Line 2') },
+                    { value: 'Export Packing Line 3', label: packingLabel('Export Packing Line', '3') },
                   ]}
                 />
               </div>
@@ -10723,8 +10403,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         {activeSocOrder && activeSocOrder.items && activeSocOrder.items.length > 0 && (
           <div
             style={{
-              background: 'rgba(56, 189, 248, 0.08)',
-              border: '1.5px solid rgba(56, 189, 248, 0.3)',
+              background: antToken.colorPrimaryBg,
+              border: `1.5px solid ${antToken.colorPrimaryBorder}`,
               borderRadius: 8,
               padding: '10px 14px',
               marginBottom: 12,
@@ -10732,14 +10412,14 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
               <Space>
-                <CheckCircleFilled style={{ color: '#38bdf8' }} />
-                <strong style={{ color: '#38bdf8', fontSize: 13 }}>
-                  📋 Requirements for Order {activeSocOrder.orderNumber}:
+                <CheckCircleFilled style={{ color: antToken.colorPrimaryText }} />
+                <strong style={{ color: antToken.colorPrimaryText, fontSize: 13 }}>
+                  Requirements for Order {activeSocOrder.orderNumber}:
                 </strong>
-                <Tag color="blue">{activeSocOrder.status || 'Active'}</Tag>
+                <Tag color="processing">{activeSocOrder.status || 'Active'}</Tag>
               </Space>
-              <span style={{ fontSize: 11.5, color: '#94a3b8' }}>
-                Customer: <strong style={{ color: '#cbd5e1' }}>{selectedCustomer}</strong>
+              <span style={{ fontSize: 11.5, color: antToken.colorTextSecondary }}>
+                Customer: <strong style={{ color: antToken.colorText }}>{selectedCustomer}</strong>
               </span>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
@@ -10768,7 +10448,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                     key={soItem.id || idx}
                     onClick={() => {
                       if (isFullyPacked) {
-                        message.warning(`⚠️ Item ${itemCode} is already 100% packed (${alreadyPackedCartons}/${totalOrderedCartons} Cartons) for SOC #${activeSocOrder.orderNumber}! Extra packing is blocked.`);
+                        message.warning(`Item ${itemCode} is already 100% packed (${alreadyPackedCartons}/${totalOrderedCartons} Cartons) for SOC #${activeSocOrder.orderNumber}! Extra packing is blocked.`);
                         return;
                       }
                       handleProductSelect(primaryItem.key, soItem.itemId || soItem.item?.id, remainingCartons);
@@ -10776,19 +10456,19 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                     style={{
                       cursor: isFullyPacked ? 'not-allowed' : 'pointer',
                       background: isFullyPacked
-                        ? 'rgba(239, 68, 68, 0.12)'
+                        ? antToken.colorErrorBg
                         : (isCurrentSelected
-                            ? 'rgba(56, 189, 248, 0.18)'
+                            ? antToken.colorPrimaryBg
                             : (isPartiallyPacked
-                                ? 'rgba(16, 185, 129, 0.12)'
-                                : 'var(--theme-surface-alt, rgba(56, 189, 248, 0.05))')),
+                                ? antToken.colorSuccessBg
+                                : antToken.colorFillAlter)),
                       border: isFullyPacked
-                        ? '1.5px solid #ef4444'
+                        ? `1.5px solid ${antToken.colorErrorBorder}`
                         : (isCurrentSelected
-                            ? '1.5px solid #0284c7'
+                            ? `1.5px solid ${antToken.colorPrimaryBorder}`
                             : (isPartiallyPacked
-                                ? '1px solid #10b981'
-                                : '1px solid var(--theme-border, rgba(56, 189, 248, 0.25))')),
+                                ? `1px solid ${antToken.colorSuccessBorder}`
+                                : `1px solid ${antToken.colorBorder}`)),
                       borderRadius: 6,
                       padding: '8px 14px',
                       fontSize: 12,
@@ -10797,35 +10477,35 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                      <span style={{ fontWeight: 800, color: isFullyPacked ? '#ef4444' : (isCurrentSelected ? '#0284c7' : 'var(--theme-heading, var(--theme-text, #0f172a))'), fontSize: 13 }}>
+                      <span style={{ fontWeight: 700, color: isFullyPacked ? antToken.colorErrorText : (isCurrentSelected ? antToken.colorPrimaryText : antToken.colorTextHeading), fontSize: 13 }}>
                         {itemCode} — {isFullyPacked ? '0 Cartons Left' : `${remainingCartons} Cartons Left`}
                       </span>
                       {isFullyPacked ? (
-                        <Tag color="error" style={{ margin: 0, fontSize: 10.5, fontWeight: 800 }}>
-                          ⛔ 100% Fully Packed
+                        <Tag color="error" style={{ margin: 0, fontSize: 10.5, fontWeight: 700 }}>
+                          100% Fully Packed
                         </Tag>
                       ) : (
-                        <Tag color={isPartiallyPacked ? 'green' : (fgFactors.isCS ? 'purple' : 'cyan')} style={{ margin: 0, fontSize: 10.5, fontWeight: 700 }}>
-                          {isPartiallyPacked ? `⏳ Bal: ${remainingCartons} CTN` : `${totalOrderedCartons} CTN`}
+                        <Tag color={isPartiallyPacked ? 'success' : 'processing'} style={{ margin: 0, fontSize: 10.5, fontWeight: 700 }}>
+                          {isPartiallyPacked ? `Bal: ${remainingCartons} CTN` : `${totalOrderedCartons} CTN`}
                         </Tag>
                       )}
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: 11, color: isFullyPacked ? '#ef4444' : 'var(--theme-text-secondary, #64748b)' }}>
+                      <span style={{ fontSize: 11, color: isFullyPacked ? antToken.colorErrorText : antToken.colorTextSecondary }}>
                         Ordered: <strong>{totalOrderedCartons} CTN</strong> ({qtyGross.toLocaleString()} GRS)
                       </span>
                       {alreadyPackedCartons > 0 && (
-                        <span style={{ fontSize: 11, color: isFullyPacked ? '#ef4444' : '#0284c7', fontWeight: 600 }}>
+                        <span style={{ fontSize: 11, color: isFullyPacked ? antToken.colorErrorText : antToken.colorPrimaryText, fontWeight: 600 }}>
                           Packed: <strong>{alreadyPackedCartons} CTN</strong>
                         </span>
                       )}
                       {dispatchedCartons > 0 && (
-                        <span style={{ fontSize: 11, color: '#f97316', fontWeight: 600 }}>
+                        <span style={{ fontSize: 11, color: antToken.colorWarningText, fontWeight: 600 }}>
                           Dispatched: <strong>{dispatchedCartons} CTN</strong>
                         </span>
                       )}
                     </div>
-                    <div style={{ fontSize: 10.5, color: 'var(--theme-text-muted, #94a3b8)', maxWidth: 320, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 2 }}>
+                    <div style={{ fontSize: 10.5, color: antToken.colorTextSecondary, maxWidth: 320, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 2 }}>
                       {itemName}
                     </div>
                   </div>
@@ -10839,10 +10519,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           <Alert
             type="warning"
             showIcon
-            style={{ marginBottom: 12, borderRadius: 8, background: 'rgba(234, 179, 8, 0.1)', border: '1px solid rgba(234, 179, 8, 0.3)' }}
-            message={<strong style={{ color: '#eab308' }}>🛡️ Safety Stock Mode Active</strong>}
+            style={{ marginBottom: 12, borderRadius: 8, background: antToken.colorWarningBg, border: `1px solid ${antToken.colorWarningBorder}` }}
+            message={<strong style={{ color: antToken.colorWarningText }}>Safety Stock Mode Active</strong>}
             description={
-              <div style={{ fontSize: 12, color: '#cbd5e1' }}>
+              <div style={{ fontSize: 12, color: antToken.colorText }}>
                 Packing directly into general Safety Stock inventory (no customer order required). All Finished Good items are unlocked. You can later allocate this packed stock to customer SOCs via the "Move Safety Stock to SOC" tool.
               </div>
             }
@@ -10854,33 +10534,31 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           size="small"
           bordered={false}
           title={
-            <span style={{ fontWeight: 800, fontSize: 14, color: 'var(--theme-text)' }}>
+            <span style={{ fontWeight: 700, fontSize: 14, color: antToken.colorText }}>
               Finished Good Carton
             </span>
           }
           style={{
             borderRadius: 8,
             border: 'none',
-            background: 'var(--theme-card-bg)',
-            marginBottom: 12,
+            background: antToken.colorBgContainer,
+            marginBottom: 20,
             boxShadow: 'none',
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', flex: '1 1 300px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 260px', minWidth: 200 }}>
-                <span style={{ fontWeight: 700, fontSize: 13, color: primaryItem.itemId ? '#059669' : '#ef4444', minWidth: 65, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <span>FG Item:</span>
-                  {primaryItem.itemId ? <span style={{ color: '#10b981', fontWeight: 900 }}>✔</span> : <span style={{ color: '#ef4444', fontWeight: 900 }}>*</span>}
-                </span>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 20 }}>
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: 20, flexWrap: 'wrap', flex: '1 1 460px' }}>
+              <div style={{ flex: '1 1 320px', minWidth: 0 }}>
+                <span className="packing-label">Finished Good Item</span>
                 <Select
+                  className={fieldState(primaryItem.itemId)}
+                  popupMatchSelectWidth={false}
                   showSearch
-                  status={!primaryItem.itemId ? 'error' : undefined}
                   optionFilterProp="label"
-                  placeholder="Select Finished Good Item (Required)..."
+                  placeholder="Select a finished good"
                   value={primaryItem.itemId || undefined}
                   onChange={(newId) => handleProductSelect(primaryItem.key, newId)}
-                  style={{ width: '100%', fontWeight: 700, borderColor: primaryItem.itemId ? '#10b981' : undefined }}
+                  style={{ width: '100%', fontWeight: 700 }}
                   options={itemOptions}
                 />
               </div>
@@ -10902,13 +10580,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 const isFullyPacked = Boolean(soItem && totalOrderedCartons > 0 && remainingCartons === 0);
 
                 return (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                    <span style={{ fontWeight: 700, fontSize: 13, color: (primaryItem.cartons && primaryItem.cartons > 0) ? '#059669' : '#ef4444', display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <span>Cartons:</span>
-                      {(primaryItem.cartons && primaryItem.cartons > 0) ? <span style={{ color: '#10b981', fontWeight: 900 }}>✔</span> : <span style={{ color: '#ef4444', fontWeight: 900 }}>*</span>}
-                    </span>
+                  <div>
+                    <span className="packing-label">Cartons</span>
                     <InputNumber
-                      status={(!primaryItem.cartons || primaryItem.cartons <= 0) ? 'error' : undefined}
+                      className={fieldState(Number(primaryItem.cartons) > 0)}
                       controls={false}
                       min={0}
                       max={remainingCartons !== undefined ? remainingCartons : undefined}
@@ -10922,18 +10597,18 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                             title: 'SOC Packing Limit Exceeded',
                             content: (
                               <div style={{ fontSize: 13, lineHeight: 1.6 }}>
-                                <p style={{ color: '#ef4444', fontWeight: 700, fontSize: 15, margin: '6px 0' }}>
+                                <p style={{ color: antToken.colorErrorText, fontWeight: 700, fontSize: 15, margin: '6px 0' }}>
                                   Over-packing is strictly prohibited!
                                 </p>
                                 <p>
                                   You entered <strong>{entered} Cartons</strong>, but only <strong>{remainingCartons} Cartons</strong> remain to be packed for <strong>{primaryItem.itemCode}</strong> under <strong>SOC #{socNo}</strong>.
                                 </p>
-                                <div style={{ background: '#f8fafc', padding: '10px 14px', borderRadius: 6, margin: '10px 0', border: '1px solid #e2e8f0' }}>
+                                <div style={{ background: antToken.colorFillAlter, padding: '10px 14px', borderRadius: 6, margin: '20px 0', border: `1px solid ${antToken.colorBorder}` }}>
                                   <div>SOC Requirement: <strong>{totalOrderedCartons} Cartons</strong> ({qtyGross.toLocaleString()} Gross)</div>
                                   <div>Already Packed: <strong>{alreadyPackedCartons} Cartons</strong></div>
-                                  <div style={{ color: '#0284c7', fontWeight: 700 }}>Available Balance: <strong>{remainingCartons} Cartons</strong></div>
+                                  <div style={{ color: antToken.colorPrimaryText, fontWeight: 700 }}>Available Balance: <strong>{remainingCartons} Cartons</strong></div>
                                 </div>
-                                <p style={{ margin: 0, color: '#475569' }}>
+                                <p style={{ margin: 0, color: antToken.colorTextSecondary }}>
                                   The packing quantity has been automatically set to the maximum available balance ({remainingCartons} Cartons).
                                 </p>
                               </div>
@@ -10947,15 +10622,13 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                       }}
                       style={{
                         width: 90,
-                        fontWeight: 800,
+                        fontWeight: 700,
                         fontSize: 14,
-                        borderColor: isFullyPacked ? '#ef4444' : ((primaryItem.cartons && primaryItem.cartons > 0) ? '#10b981' : undefined),
-                        background: isFullyPacked ? 'rgba(239, 68, 68, 0.08)' : undefined,
                       }}
                     />
                     {isFullyPacked && (
-                      <Tag color="error" style={{ fontWeight: 800, margin: 0 }}>
-                        ⛔ 100% Packed
+                      <Tag color="error" style={{ fontWeight: 700, margin: 0 }}>
+                        100% Packed
                       </Tag>
                     )}
                   </div>
@@ -10963,31 +10636,42 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
               })()}
             </div>
 
-            {/* Dual Calculation Tag from Mockup */}
+            <div style={{ flex: '0 1 230px' }}>
+              <span className="packing-label">Operator</span>
+              <Select
+                disabled
+                aria-label="Operator"
+                popupMatchSelectWidth={false}
+                style={{ width: '100%' }}
+                value={currentUserName}
+                options={[{ value: currentUserName, label: packingLabel(currentUserName, loggedUser?.employeeCode || loggedUser?.username) }]}
+              />
+            </div>
+
             <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
-                background: 'var(--theme-surface-alt, #0f172a)',
-                border: '1px solid var(--theme-border, #334155)',
+                background: antToken.colorFillAlter,
+                border: `1px solid ${antToken.colorBorder}`,
                 borderRadius: 6,
                 padding: '6px 16px',
                 fontSize: 14,
-                fontWeight: 800,
-                color: 'var(--theme-heading, var(--theme-text, #0f172a))',
+                fontWeight: 700,
+                color: antToken.colorTextHeading,
                 letterSpacing: '0.01em',
-                flexShrink: 0,
+                flexWrap: 'wrap', minHeight: 42,
               }}
             >
               <span>
-                <strong>{primaryItem.cartons || 0} Cartons</strong> = {primaryItem.gross || 0} Gross = {formatNumber(primaryItem.quantityPcs || 0, 0)} PCS
+                <strong>{primaryItem.cartons || 0} Cartons</strong> = {primaryItem.gross || 0} GRS = {formatNumber(primaryItem.quantityPcs || 0, 0)} PCS
               </span>
               {(() => {
                 const fgFactors = getItemPackagingFactors(primaryItem.itemCode, primaryItem.itemName);
                 return (
-                  <Tag color={fgFactors.isCS ? 'purple' : 'blue'} style={{ fontSize: 11, fontWeight: 700, margin: 0 }}>
-                    📦 {fgFactors.standardLabel}
+                  <Tag color="processing" style={{ fontSize: 11, fontWeight: 700, margin: 0 }}>
+                    {fgFactors.standardLabel}
                   </Tag>
                 );
               })()}
@@ -10995,16 +10679,16 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           </div>
 
           {/* Current Packed FG Stock in Store (Dynamically reflects CS vs Standard packaging) */}
-          <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, fontSize: 12.5, color: '#10b981', background: 'rgba(16, 185, 129, 0.08)', padding: '6px 12px', borderRadius: 6, border: '1px solid rgba(16, 185, 129, 0.25)' }}>
+          <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, fontSize: 12.5, color: antToken.colorSuccessText, background: antToken.colorSuccessBg, padding: '6px 12px', borderRadius: 6, border: `1px solid ${antToken.colorSuccessBorder}` }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <CheckCircleFilled style={{ color: '#16a34a', fontSize: 15 }} />
-              <span style={{ color: 'var(--theme-text, #cbd5e1)' }}>Current Packed Stock in FG Store ({destWhName}):</span>
-              <strong style={{ color: '#10b981', fontSize: 13 }}>
+              <CheckCircleFilled style={{ color: antToken.colorSuccessText, fontSize: 15 }} />
+              <span style={{ color: antToken.colorText }}>Current Packed Stock in FG Store ({destWhName}):</span>
+              <strong style={{ color: antToken.colorSuccessText, fontSize: 13 }}>
                 {fgStockCartons} Cartons ({fgStockGross} Gross / {formatNumber(fgStockPcsDisplay, 0)} PCS)
               </strong>
             </div>
-            <Tag color={primaryFgFactors.isCS ? 'purple' : 'cyan'} style={{ margin: 0, fontWeight: 700, fontSize: 11 }}>
-              📦 {primaryFgFactors.standardLabel}
+            <Tag color="processing" style={{ margin: 0, fontWeight: 700, fontSize: 11 }}>
+              {primaryFgFactors.standardLabel}
             </Tag>
           </div>
 
@@ -11039,32 +10723,32 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   gap: 8,
                   fontSize: 12,
                   background: isFullyPacked
-                    ? 'rgba(239, 68, 68, 0.12)'
-                    : (excessCartons > 0 ? 'rgba(245, 158, 11, 0.12)' : 'rgba(56, 189, 248, 0.1)'),
+                    ? antToken.colorErrorBg
+                    : (excessCartons > 0 ? antToken.colorWarningBg : antToken.colorPrimaryBg),
                   padding: '7px 12px',
                   borderRadius: 6,
                   border: isFullyPacked
-                    ? '1.5px solid #ef4444'
-                    : (excessCartons > 0 ? '1px solid #f59e0b' : '1px solid rgba(56, 189, 248, 0.3)'),
+                    ? `1.5px solid ${antToken.colorErrorBorder}`
+                    : (excessCartons > 0 ? `1px solid ${antToken.colorWarningBorder}` : `1px solid ${antToken.colorPrimaryBorder}`),
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span style={{ fontWeight: 800, color: isFullyPacked ? '#ef4444' : (excessCartons > 0 ? '#f59e0b' : '#38bdf8') }}>
-                    📋 Order SOC #{activeSocOrder.orderNumber}:
+                  <span style={{ fontWeight: 700, color: isFullyPacked ? antToken.colorErrorText : (excessCartons > 0 ? antToken.colorWarningText : antToken.colorPrimaryText) }}>
+                    Order SOC #{activeSocOrder.orderNumber}:
                   </span>
-                  <span style={{ color: '#cbd5e1' }}>
+                  <span style={{ color: antToken.colorText }}>
                     Ordered: <strong>{totalOrderedCartons} Cartons</strong> ({qtyGross.toLocaleString()} GRS)
                   </span>
-                  <span style={{ color: '#38bdf8' }}>
+                  <span style={{ color: antToken.colorPrimaryText }}>
                     Already Packed: <strong>{alreadyPackedCartons} Cartons</strong>
                   </span>
-                  <Tag color={isFullyPacked ? 'error' : (excessCartons > 0 ? 'warning' : 'success')} style={{ fontWeight: 800, margin: 0 }}>
-                    {isFullyPacked ? '⛔ 100% Fully Packed (0 left)' : `⏳ Remaining to Pack: ${remainingCartons} Cartons`}
+                  <Tag color={isFullyPacked ? 'error' : (excessCartons > 0 ? 'warning' : 'success')} style={{ fontWeight: 700, margin: 0 }}>
+                    {isFullyPacked ? '100% Fully Packed (0 left)' : `Remaining to Pack: ${remainingCartons} Cartons`}
                   </Tag>
                 </div>
                 {excessCartons > 0 && (
-                  <div style={{ color: '#ef4444', fontWeight: 800 }}>
-                    ⚠️ Excess +{excessCartons} Cartons above remaining balance!
+                  <div style={{ color: antToken.colorErrorText, fontWeight: 700 }}>
+                    Excess +{excessCartons} Cartons above remaining balance!
                   </div>
                 )}
               </div>
@@ -11079,10 +10763,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           className="hp-comp-bare-card"
           title={
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ fontWeight: 800, fontSize: 14, color: 'var(--theme-text)' }}>
+              <span style={{ fontWeight: 700, fontSize: 14, color: antToken.colorText }}>
                 BOM Component Deduction Breakdown
               </span>
-              <Tag color={showBomTable ? 'green' : 'default'} style={{ fontWeight: 700, fontSize: 11, borderRadius: 4 }}>
+              <Tag color={showBomTable ? 'success' : 'default'} style={{ fontWeight: 700, fontSize: 11, borderRadius: 4 }}>
                 {showBomTable ? 'Table Open (Visible)' : 'Table Closed (Hidden)'}
               </Tag>
             </div>
@@ -11101,7 +10785,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
               >
                 Refresh BOM & Stock
               </Button>
-              <span style={{ fontSize: 12.5, fontWeight: 700, color: showBomTable ? '#10b981' : 'var(--theme-text-muted, #94a3b8)' }}>
+              <span style={{ fontSize: 12.5, fontWeight: 700, color: showBomTable ? antToken.colorSuccessText : antToken.colorTextSecondary }}>
                 {showBomTable ? 'BOM Table ON' : 'BOM Table OFF'}
               </span>
               <Switch
@@ -11110,7 +10794,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 checkedChildren="ON"
                 unCheckedChildren="OFF"
                 style={{
-                  backgroundColor: showBomTable ? '#10b981' : '#64748b',
+                  backgroundColor: showBomTable ? antToken.colorSuccessText : antToken.colorTextSecondary,
                 }}
               />
             </div>
@@ -11118,7 +10802,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
           style={{
             borderRadius: 8,
             border: 'none',
-            background: 'var(--theme-card-bg)',
+            background: antToken.colorBgContainer,
             marginBottom: 16,
             boxShadow: 'none',
           }}
@@ -11147,14 +10831,14 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                       gap: 10,
                       marginBottom: 12,
                       padding: '8px 14px',
-                      background: 'var(--theme-surface-alt, rgba(56, 189, 248, 0.05))',
+                      background: antToken.colorFillAlter,
                       borderRadius: 8,
-                      border: '1px solid var(--theme-border, rgba(56, 189, 248, 0.2))',
+                      border: `1px solid ${antToken.colorBorder}`,
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                      <span style={{ fontWeight: 800, fontSize: 13, color: 'var(--theme-heading, var(--theme-text, #0f172a))' }}>
-                        ⚙️ Spoke Packing Mode:
+                      <span style={{ fontWeight: 700, fontSize: 13, color: antToken.colorTextHeading }}>
+                        Spoke Packing Mode:
                       </span>
                       <Segmented
                         size="small"
@@ -11171,13 +10855,13 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                           }
                         }}
                         options={[
-                          { label: '📦 Full Set (Inner + Outer + Nipple)', value: 'FULL_SET' },
-                          { label: '🔵 Inner Spokes Only (+ Nipple)', value: 'INNER_ONLY' },
-                          { label: '🟣 Outer Spokes Only (+ Nipple)', value: 'OUTER_ONLY' },
+                          { label: 'Full Set (Inner + Outer + Nipple)', value: 'FULL_SET' },
+                          { label: 'Inner Spokes Only (+ Nipple)', value: 'INNER_ONLY' },
+                          { label: 'Outer Spokes Only (+ Nipple)', value: 'OUTER_ONLY' },
                         ]}
                       />
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 600 }}>
+                    <div style={{ fontSize: 11.5, color: antToken.colorTextSecondary, fontWeight: 600 }}>
                       {currentMode === 'FULL_SET'
                         ? 'Standard Spoke Assembly: 5 GRS Inner + 5 GRS Outer + 10 GRS Nipple'
                         : (currentMode === 'INNER_ONLY'
@@ -11203,75 +10887,75 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                     <div style={{ minWidth: 0 }}>
                       <ComponentItemCell comp={c} />
                       <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <Tag color="volcano" style={{ fontSize: 9.5, fontWeight: 800, padding: '0 5px', margin: 0, lineHeight: 1.4, borderRadius: 3 }}>
-                          📤 OUT
+                        <Tag color="warning" style={{ fontSize: 9.5, fontWeight: 700, padding: '0 5px', margin: 0, lineHeight: 1.4, borderRadius: 3 }}>
+                          OUT
                         </Tag>
                         {isNipple ? (
                           <Tag
-                            color="geekblue"
+                            color="processing"
                             style={{
                               fontSize: 11,
                               fontWeight: 700,
                               padding: '2px 8px',
                               borderRadius: 4,
                               margin: 0,
-                              background: 'rgba(59, 130, 246, 0.12)',
-                              border: '1px solid #3b82f6',
-                              color: '#60a5fa',
+                              background: antToken.colorPrimaryBg,
+                              border: `1px solid ${antToken.colorPrimaryBorder}`,
+                              color: antToken.colorPrimaryText,
                             }}
                           >
-                            🔒 WH-002 — SPI Nipple Packing Warehouse
+                            WH-002 — SPI Nipple Packing Warehouse
                           </Tag>
                         ) : (
                           <Tag
-                            color="cyan"
+                            color="processing"
                             style={{
                               fontSize: 11,
                               fontWeight: 700,
                               padding: '2px 8px',
                               borderRadius: 4,
                               margin: 0,
-                              background: 'rgba(6, 182, 212, 0.12)',
-                              border: '1px solid #06b6d4',
-                              color: '#22d3ee',
+                              background: antToken.colorPrimaryBg,
+                              border: `1px solid ${antToken.colorPrimaryBorder}`,
+                              color: antToken.colorPrimaryText,
                             }}
                           >
-                            🔒 SPI-PL-004 — PL Spoke Plating Department
+                            SPI-PL-004 — PL Spoke Plating Department
                           </Tag>
                         )}
                       </div>
                       {isInner && (
-                        <div style={{ marginTop: 6, padding: '4px 8px', background: c.excludedFromPacking ? 'rgba(148, 163, 184, 0.12)' : 'rgba(56, 189, 248, 0.08)', borderRadius: 5, border: c.excludedFromPacking ? '1px dashed rgba(148, 163, 184, 0.4)' : '1px solid rgba(56, 189, 248, 0.3)' }}>
+                        <div style={{ marginTop: 6, padding: '4px 8px', background: c.excludedFromPacking ? antToken.colorFillAlter : antToken.colorPrimaryBg, borderRadius: 5, border: c.excludedFromPacking ? `1px dashed ${antToken.colorBorder}` : `1px solid ${antToken.colorPrimaryBorder}` }}>
                           <Checkbox
                             checked={!c.excludedFromPacking}
                             onChange={(e) => handleToggleSpokeInclusion(primaryItem.key, 'inner', e.target.checked)}
                           >
-                            <span style={{ fontSize: 11.5, fontWeight: 800, color: c.excludedFromPacking ? 'var(--theme-text-muted, #94a3b8)' : '#0284c7' }}>
-                              {c.excludedFromPacking ? '⏭️ Skip Inner Spoke (Not Packed)' : '✔ Pack Inner Spoke'}
+                            <span style={{ fontSize: 11.5, fontWeight: 700, color: c.excludedFromPacking ? antToken.colorTextSecondary : antToken.colorPrimaryText }}>
+                              {c.excludedFromPacking ? 'Skip Inner Spoke (Not Packed)' : 'Pack Inner Spoke'}
                             </span>
                           </Checkbox>
                         </div>
                       )}
                       {isOuter && (
-                        <div style={{ marginTop: 6, padding: '4px 8px', background: c.excludedFromPacking ? 'rgba(148, 163, 184, 0.12)' : 'rgba(168, 85, 247, 0.08)', borderRadius: 5, border: c.excludedFromPacking ? '1px dashed rgba(148, 163, 184, 0.4)' : '1px solid rgba(168, 85, 247, 0.3)' }}>
+                        <div style={{ marginTop: 6, padding: '4px 8px', background: c.excludedFromPacking ? antToken.colorFillAlter : antToken.colorPrimaryBg, borderRadius: 5, border: c.excludedFromPacking ? `1px dashed ${antToken.colorBorder}` : `1px solid ${antToken.colorPrimaryBorder}` }}>
                           <Checkbox
                             checked={!c.excludedFromPacking}
                             onChange={(e) => handleToggleSpokeInclusion(primaryItem.key, 'outer', e.target.checked)}
                           >
-                            <span style={{ fontSize: 11.5, fontWeight: 800, color: c.excludedFromPacking ? 'var(--theme-text-muted, #94a3b8)' : '#9333ea' }}>
-                              {c.excludedFromPacking ? '⏭️ Skip Outer Spoke (Not Packed)' : '✔ Pack Outer Spoke'}
+                            <span style={{ fontSize: 11.5, fontWeight: 700, color: c.excludedFromPacking ? antToken.colorTextSecondary : antToken.colorPrimaryText }}>
+                              {c.excludedFromPacking ? 'Skip Outer Spoke (Not Packed)' : 'Pack Outer Spoke'}
                             </span>
                           </Checkbox>
                         </div>
                       )}
                       {isNipple && (
-                        <div style={{ marginTop: 6, padding: '4px 8px', background: c.packWithoutNipple ? 'rgba(245, 158, 11, 0.15)' : 'rgba(148, 163, 184, 0.08)', borderRadius: 5, border: c.packWithoutNipple ? '1.5px solid #f59e0b' : '1px dashed rgba(148, 163, 184, 0.3)' }}>
+                        <div style={{ marginTop: 6, padding: '4px 8px', background: c.packWithoutNipple ? antToken.colorWarningBg : antToken.colorFillAlter, borderRadius: 5, border: c.packWithoutNipple ? `1.5px solid ${antToken.colorWarningBorder}` : `1px dashed ${antToken.colorBorder}` }}>
                           <Checkbox
                             checked={!!c.packWithoutNipple}
                             onChange={(e) => handleToggleWithoutNipple(primaryItem.key, c.key, e.target.checked)}
                           >
-                            <span style={{ fontSize: 11.5, fontWeight: 800, color: c.packWithoutNipple ? '#f59e0b' : 'var(--theme-text, #cbd5e1)' }}>
-                              {c.packWithoutNipple ? '⏳ Pack Without Nipple (Hold in Safety Stock)' : 'Pack Without Nipple (Safety Stock Holding)'}
+                            <span style={{ fontSize: 11.5, fontWeight: 700, color: c.packWithoutNipple ? antToken.colorWarningText : antToken.colorText }}>
+                              {c.packWithoutNipple ? 'Pack Without Nipple (Hold in Safety Stock)' : 'Pack Without Nipple (Safety Stock Holding)'}
                             </span>
                           </Checkbox>
                         </div>
@@ -11285,7 +10969,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 key: 'uom',
                 width: 70,
                 align: 'center' as const,
-                render: () => <span style={{ fontWeight: 700, color: 'var(--theme-text-secondary)' }}>GRS</span>,
+                render: () => <span style={{ fontWeight: 700, color: antToken.colorTextSecondary }}>GRS</span>,
               },
               {
                 title: <SplitHead top="Required" bottom="Quantity" align="center" />,
@@ -11296,10 +10980,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   if (c.excludedFromPacking) {
                     return (
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                        <Tag style={{ fontWeight: 800, fontSize: 11, margin: 0, background: 'rgba(148, 163, 184, 0.15)', color: 'var(--theme-text-muted, #94a3b8)' }}>
-                          ⏭️ EXCLUDED
+                        <Tag style={{ fontWeight: 700, fontSize: 11, margin: 0, background: antToken.colorFillAlter, color: antToken.colorTextSecondary }}>
+                          EXCLUDED
                         </Tag>
-                        <span style={{ fontSize: 10.5, color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 600, marginTop: 2 }}>
+                        <span style={{ fontSize: 10.5, color: antToken.colorTextSecondary, fontWeight: 600, marginTop: 2 }}>
                           Not Packed
                         </span>
                       </div>
@@ -11308,10 +10992,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   if (c.packWithoutNipple) {
                     return (
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                        <Tag color="warning" style={{ fontWeight: 800, fontSize: 11, margin: 0 }}>
-                          ⏳ DEFERRED
+                        <Tag color="warning" style={{ fontWeight: 700, fontSize: 11, margin: 0 }}>
+                          DEFERRED
                         </Tag>
-                        <span style={{ fontSize: 10.5, color: '#f59e0b', fontWeight: 700, marginTop: 2 }}>
+                        <span style={{ fontSize: 10.5, color: antToken.colorWarningText, fontWeight: 700, marginTop: 2 }}>
                           ({c.requiredGross} GRS Pending)
                         </span>
                       </div>
@@ -11322,13 +11006,13 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   const reqKg = Math.round((c.requiredPcs || 0) * wpp * 10) / 10;
                   return (
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                      <span style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--hp-value-info, #38bdf8)' }}>
+                      <span style={{ fontWeight: 700, fontSize: 13.5, color: antToken.colorPrimaryText }}>
                         {c.requiredGross} GRS
                       </span>
-                      <span style={{ fontSize: 11.5, color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 600 }}>
+                      <span style={{ fontSize: 11.5, color: antToken.colorTextSecondary, fontWeight: 600 }}>
                         ({formatNumber(c.requiredPcs)} PCS)
                       </span>
-                      <span style={{ fontSize: 11.5, color: '#10b981', fontWeight: 800, marginTop: 2 }}>
+                      <span style={{ fontSize: 11.5, color: antToken.colorSuccessText, fontWeight: 700, marginTop: 2 }}>
                         {formatNumber(reqKg, 1)} KG
                       </span>
                     </div>
@@ -11341,7 +11025,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 width: 105,
                 align: 'center' as const,
                 render: (_: any, c: any) => (
-                  <span style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--theme-text, #cbd5e1)' }}>
+                  <span style={{ fontWeight: 700, fontSize: 13.5, color: antToken.colorText }}>
                     {c.availableGross}
                   </span>
                 ),
@@ -11355,10 +11039,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   if (c.excludedFromPacking) {
                     return (
                       <div>
-                        <span style={{ fontWeight: 800, fontSize: 12.5, color: 'var(--theme-text-muted, #94a3b8)' }}>
+                        <span style={{ fontWeight: 700, fontSize: 12.5, color: antToken.colorTextSecondary }}>
                           0 GRS
                         </span>
-                        <div style={{ fontSize: 10.5, color: 'var(--theme-text-muted, #94a3b8)' }}>
+                        <div style={{ fontSize: 10.5, color: antToken.colorTextSecondary }}>
                           (0 PCS)
                         </div>
                       </div>
@@ -11367,10 +11051,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   if (c.packWithoutNipple) {
                     return (
                       <div>
-                        <span style={{ fontWeight: 800, fontSize: 12.5, color: '#94a3b8' }}>
+                        <span style={{ fontWeight: 700, fontSize: 12.5, color: antToken.colorTextSecondary }}>
                           0 GRS
                         </span>
-                        <div style={{ fontSize: 10.5, color: '#f59e0b', fontWeight: 600 }}>
+                        <div style={{ fontSize: 10.5, color: antToken.colorWarningText, fontWeight: 600 }}>
                           (Deferred {c.requiredGross} GRS)
                         </div>
                       </div>
@@ -11380,14 +11064,14 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   const totalGross = Math.round((c.requiredGross + r.rejectionPcs / conversionFactors.pcsPerGross) * 100) / 100;
                   return (
                     <div>
-                      <span style={{ fontWeight: 800, fontSize: 13, color: 'var(--hp-value-warning, #f59e0b)' }}>
+                      <span style={{ fontWeight: 700, fontSize: 13, color: antToken.colorWarningText }}>
                         {formatNumber(totalGross, totalGross % 1 === 0 ? 0 : 1)} GRS
                       </span>
-                      <div style={{ fontSize: 11, color: 'var(--theme-text-secondary, #94a3b8)', fontWeight: 600 }}>
+                      <div style={{ fontSize: 11, color: antToken.colorTextSecondary, fontWeight: 600 }}>
                         ({formatNumber(r.totalDeductPcs, 0)} PCS)
                       </div>
                       {r.rejectionPcs > 0 && (
-                        <div style={{ fontSize: 10, color: 'var(--hp-value-danger, #ef4444)', fontWeight: 700, marginTop: 1 }}>
+                        <div style={{ fontSize: 10, color: antToken.colorErrorText, fontWeight: 700, marginTop: 1 }}>
                           incl. {formatNumber(r.rejectionPcs, 0)} reject
                         </div>
                       )}
@@ -11404,10 +11088,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   if (c.excludedFromPacking) {
                     return (
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                        <Tag style={{ fontWeight: 800, fontSize: 11, padding: '2px 8px', margin: 0, background: 'rgba(148, 163, 184, 0.15)', color: 'var(--theme-text-muted, #94a3b8)' }}>
-                          ⏭️ EXCLUDED
+                        <Tag style={{ fontWeight: 700, fontSize: 11, padding: '2px 8px', margin: 0, background: antToken.colorFillAlter, color: antToken.colorTextSecondary }}>
+                          EXCLUDED
                         </Tag>
-                        <span style={{ fontSize: 10.5, color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 600, marginTop: 2 }}>
+                        <span style={{ fontSize: 10.5, color: antToken.colorTextSecondary, fontWeight: 600, marginTop: 2 }}>
                           Stock Untouched
                         </span>
                       </div>
@@ -11416,10 +11100,10 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   if (c.packWithoutNipple) {
                     return (
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                        <Tag color="orange" style={{ fontWeight: 800, fontSize: 11, padding: '2px 8px', margin: 0 }}>
-                          ⚠️ WITHOUT NIPPLE
+                        <Tag color="warning" style={{ fontWeight: 700, fontSize: 11, padding: '2px 8px', margin: 0 }}>
+                          WITHOUT NIPPLE
                         </Tag>
-                        <span style={{ fontSize: 10.5, color: '#f59e0b', fontWeight: 700, marginTop: 2 }}>
+                        <span style={{ fontSize: 10.5, color: antToken.colorWarningText, fontWeight: 700, marginTop: 2 }}>
                           Spokes Only · Nipple Deferred
                         </span>
                       </div>
@@ -11436,7 +11120,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                       <Tag
                         color={isAvailable ? 'success' : 'error'}
                         style={{
-                          fontWeight: 800,
+                          fontWeight: 700,
                           fontSize: 11.5,
                           padding: '2px 10px',
                           borderRadius: 4,
@@ -11448,9 +11132,9 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                       <span
                         style={{
                           fontSize: 11,
-                          fontWeight: 800,
+                          fontWeight: 700,
                           marginTop: 3,
-                          color: isAvailable ? '#10b981' : '#ef4444',
+                          color: isAvailable ? antToken.colorSuccessText : antToken.colorErrorText,
                         }}
                       >
                         {isAvailable
@@ -11481,7 +11165,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 render: (_: any, c: BomComponentItem) => {
                   const r = computeRowRejection(c);
                   return r.rejectionPcs > 0 ? (
-                    <Tag color="red" style={{ fontWeight: 800, fontSize: 11.5 }}>
+                    <Tag color="error" style={{ fontWeight: 700, fontSize: 11.5 }}>
                       {formatNumber(r.rejectionPct, 2)}%
                     </Tag>
                   ) : (
@@ -11533,24 +11217,24 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
               const fgDeductPcs = fgOutputPcs + totalScrapPcs;
 
               return (
-                <Table.Summary.Row style={{ background: 'var(--theme-surface-alt, rgba(148, 163, 184, 0.08))' }}>
+                <Table.Summary.Row style={{ background: antToken.colorFillAlter }}>
                   <Table.Summary.Cell index={0}>
-                    <span style={{ fontWeight: 800, color: 'var(--theme-heading, var(--theme-text))', fontSize: 13 }}>
+                    <span style={{ fontWeight: 700, color: antToken.colorTextHeading, fontSize: 13 }}>
                       Total Components Required:
                     </span>
                   </Table.Summary.Cell>
                   <Table.Summary.Cell index={1} align="center">
-                    <span style={{ fontWeight: 700, color: 'var(--theme-text-muted, #94a3b8)' }}>GRS</span>
+                    <span style={{ fontWeight: 700, color: antToken.colorTextSecondary }}>GRS</span>
                   </Table.Summary.Cell>
                   <Table.Summary.Cell index={2} align="center">
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                      <span style={{ fontWeight: 800, fontSize: 13, color: 'var(--hp-value-info, #38bdf8)' }}>
+                      <span style={{ fontWeight: 700, fontSize: 13, color: antToken.colorPrimaryText }}>
                         {formatNumber(fgOutputGross, 0)} GRS
                       </span>
-                      <span style={{ fontSize: 11, color: 'var(--theme-text-muted, #94a3b8)', fontWeight: 600 }}>
+                      <span style={{ fontSize: 11, color: antToken.colorTextSecondary, fontWeight: 600 }}>
                         ({formatNumber(fgOutputPcs, 0)} PCS)
                       </span>
-                      <span style={{ fontSize: 12, color: '#10b981', fontWeight: 800, marginTop: 2 }}>
+                      <span style={{ fontSize: 12, color: antToken.colorSuccessText, fontWeight: 700, marginTop: 2 }}>
                         Total: {formatNumber(Math.round(totalReqKg * 10) / 10, 1)} KG
                       </span>
                     </div>
@@ -11560,26 +11244,26 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   </Table.Summary.Cell>
                   <Table.Summary.Cell index={4} align="center">
                     <div>
-                      <span style={{ fontWeight: 800, fontSize: 13, color: 'var(--hp-value-warning, #f59e0b)' }}>
+                      <span style={{ fontWeight: 700, fontSize: 13, color: antToken.colorWarningText }}>
                         {formatNumber(Math.round(fgDeductGross * 10) / 10, 1)} GRS
                       </span>
-                      <div style={{ fontSize: 11, color: 'var(--theme-text-secondary, #94a3b8)', fontWeight: 600 }}>
+                      <div style={{ fontSize: 11, color: antToken.colorTextSecondary, fontWeight: 600 }}>
                         ({formatNumber(fgDeductPcs, 0)} PCS)
                       </div>
                     </div>
                   </Table.Summary.Cell>
                   <Table.Summary.Cell index={5} align="center">
-                    <Tag color={anyShortage ? 'error' : 'success'} style={{ fontWeight: 800, fontSize: 11.5, margin: 0 }}>
+                    <Tag color={anyShortage ? 'error' : 'success'} style={{ fontWeight: 700, fontSize: 11.5, margin: 0 }}>
                       {anyShortage ? 'SHORTAGE' : 'ALL OK'}
                     </Tag>
                   </Table.Summary.Cell>
                   <Table.Summary.Cell index={6}>
                     {totalScrapPcs > 0 ? (
-                      <span style={{ fontWeight: 700, color: '#ef4444', fontSize: 12 }}>
+                      <span style={{ fontWeight: 700, color: antToken.colorErrorText, fontSize: 12 }}>
                         Part Rejection: {formatNumber(totalScrapPcs, 0)} PCS ({formatNumber(totalScrapKg, 3)} KG)
                       </span>
                     ) : (
-                      <span style={{ color: 'var(--theme-text-muted, #94a3b8)', fontSize: 11.5 }}>No Rejection</span>
+                      <span style={{ color: antToken.colorTextSecondary, fontSize: 11.5 }}>No Rejection</span>
                     )}
                   </Table.Summary.Cell>
                   <Table.Summary.Cell index={7} align="center">
@@ -11601,8 +11285,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
             <div
               style={{
                 padding: '16px 20px',
-                background: 'rgba(16, 185, 129, 0.04)',
-                border: '1px dashed rgba(16, 185, 129, 0.28)',
+                background: antToken.colorSuccessBg,
+                border: `1px dashed ${antToken.colorSuccessBorder}`,
                 borderRadius: 8,
                 display: 'flex',
                 alignItems: 'center',
@@ -11615,21 +11299,21 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                   width: 38,
                   height: 38,
                   borderRadius: 8,
-                  background: 'rgba(16, 185, 129, 0.12)',
+                  background: antToken.colorSuccessBg,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  color: '#10b981',
+                  color: antToken.colorSuccessText,
                   fontSize: 18,
                 }}>
                   <InfoCircleOutlined />
                 </div>
                 <div>
-                  <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--theme-text, #cbd5e1)' }}>
-                    BOM Component Deduction & Scrap Rejection Table is Closed (OFF)
+                  <div style={{ fontWeight: 700, fontSize: 13.5, color: antToken.colorText }}>
+                    Component details are hidden
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--theme-text-muted, #94a3b8)', marginTop: 2 }}>
-                    Components are linked ({primaryItem.components?.length || 0} items). Turn switch ON above if you want to inspect store stock, review deductions, or record scrap rejections.
+                  <div style={{ fontSize: 12, color: antToken.colorTextSecondary, marginTop: 2 }}>
+                    Components are linked ({primaryItem.components?.length || 0} items). Show components to review stock, deductions and scrap.
                   </div>
                 </div>
               </Space>
@@ -11638,47 +11322,19 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                 type="primary"
                 onClick={() => handleToggleBomTable(true)}
                 style={{
-                  background: '#10b981',
-                  borderColor: '#10b981',
-                  fontWeight: 800,
+                  fontWeight: 700,
                   fontSize: 12.5,
                   borderRadius: 6,
-                  boxShadow: '0 2px 6px rgba(16, 185, 129, 0.3)',
+                  boxShadow: antToken.boxShadowSecondary,
                 }}
               >
-                Turn ON & Open Table
+                Show Components
               </Button>
             </div>
           )}
         </Card>
-
-        {/* ── CARD 4: Actions Footer ── */}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12 }}>
-          {editingEntryId && (
-            <Button size="large" onClick={handleCancelEdit} style={{ fontWeight: 700 }}>
-              Cancel Edit
-            </Button>
-          )}
-          <Button size="large" onClick={handleResetForm} style={{ fontWeight: 600 }}>
-            Reset / Clear Form
-          </Button>
-          <Button
-            type="primary"
-            size="large"
-            icon={<SaveOutlined />}
-            loading={saving}
-            onClick={handleOpenSaveReviewModal}
-            style={{
-              background: editingEntryId ? '#0284c7' : '#059669',
-              borderColor: editingEntryId ? '#0284c7' : '#059669',
-              fontWeight: 800,
-              padding: '0 28px',
-            }}
-          >
-            {editingEntryId ? 'Update Packing Production Entry' : 'Save Packing Production Entry'}
-          </Button>
         </div>
-        </Modal>
+        </EngineeringSheetModal>
 
         {/* ── Save Confirmation & Review Modal for Executive View ── */}
         {renderSaveReviewModal()}
