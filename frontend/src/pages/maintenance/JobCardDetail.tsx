@@ -14,7 +14,8 @@ import { JOB_CARD_DATE_TIME_FORMAT, JobCardField, JobCardSheetBody, isExternalTe
 import { MachineProfilePanel } from './MachineProfilePanel';
 import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { SparePartsPanel } from './SparePartsPanel';
-import { confirmJobCardCost, formatPkr, partsCostOf } from './jobCardCost';
+import { WaitingForPartsModal } from './WaitingForPartsModal';
+import { confirmJobCardCost, formatPkr, isRequestedPart, partsCostOf } from './jobCardCost';
 import { closeTimeError, defaultCloseTime, downtimeEndMs, JobCardCloseTimeFields, jobCardDowntimeMinutes } from './jobCardDowntime';
 import dayjs, { type Dayjs } from 'dayjs';
 
@@ -113,6 +114,7 @@ export const JobCardDetail: React.FC = () => {
   const [startOpen, setStartOpen] = useState(false);
   const [completeOpen, setCompleteOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [waitOpen, setWaitOpen] = useState(false);
   const [closeTime, setCloseTime] = useState<Dayjs | null>(null);
   const [reviewAction, setReviewAction] = useState<null | { label: string; endpoint: string; permission: string }>(null);
   const [rootCategories, setRootCategories] = useState<OrgOption[]>([]);
@@ -238,6 +240,7 @@ export const JobCardDetail: React.FC = () => {
     if (action.endpoint === 'assign') { void openAssign(); return; }
     if (action.endpoint === 'start') { void openStart(); return; }
     if (action.endpoint === 'complete') { openComplete(); return; }
+    if (action.endpoint === 'waiting-for-parts') { setWaitOpen(true); return; }
     if (action.endpoint === 'verify' || action.endpoint === 'reject') { openReview(action); return; }
     setRemarkValue('');
     setCloseTime(defaultCloseTime(card));
@@ -341,7 +344,8 @@ export const JobCardDetail: React.FC = () => {
       const code = item.itemCode || item.item_code || p.partCode || '';
       const name = item.name || p.partName || p.itemName || p.item_name || '';
       const part = `${code ? `${code} ` : ''}${name}`.trim() || 'Part';
-      return typeof p.quantity !== 'undefined' && p.quantity !== null ? `${part} × ${p.quantity}` : part;
+      const line = typeof p.quantity !== 'undefined' && p.quantity !== null ? `${part} × ${Number(p.quantity)}` : part;
+      return isRequestedPart(p) ? `${line} (requested, not issued)` : line;
     }).join(', ');
   })();
   const technicianRemarks = (related.technicians || []).map((t: any) => t.remarks).filter(Boolean) as string[];
@@ -561,6 +565,7 @@ export const JobCardDetail: React.FC = () => {
         <Form.Item name="remarks" label="Initial / Assignment Remarks"><Input.TextArea rows={2} placeholder="Optional remarks for this assignment" /></Form.Item>
       </Form>
     </Modal>
+    <WaitingForPartsModal open={waitOpen} card={card} onClose={() => setWaitOpen(false)} onSaved={() => void load()} />
     <Modal title={prompt?.title} open={!!prompt} confirmLoading={busy} onCancel={() => setPrompt(null)} onOk={confirm} okText={prompt?.action.label} width={CLOSING_ENDPOINTS.includes(prompt?.action.endpoint || '') ? 680 : undefined} okButtonProps={{ danger: prompt?.action.endpoint === 'reject', disabled: CLOSING_ENDPOINTS.includes(prompt?.action.endpoint || '') && Boolean(closeError) }}>
       {CLOSING_ENDPOINTS.includes(prompt?.action.endpoint || '') && <JobCardSheetBody><JobCardCloseTimeFields card={card} value={closeTime} onChange={setCloseTime} /></JobCardSheetBody>}
       <Input.TextArea rows={3} placeholder={prompt?.placeholder} value={remarkValue} onChange={e => setRemarkValue(e.target.value)} autoFocus />

@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsEnum, IsNumber, IsArray, IsBoolean, ArrayMaxSize, MaxLength, Min, IsDateString } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsEnum, IsNumber, IsArray, IsBoolean, IsIn, ArrayMaxSize, MaxLength, Max, Min, IsDateString } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsUuid } from '../../../common/validators';
@@ -245,6 +245,50 @@ export class StartJobCardDto {
   @IsOptional()
   @IsDateString()
   startedAt?: string;
+}
+
+/** Hold a job card for a part that is not available: the part request and the hold are saved together. */
+export class WaitingForPartsDto {
+  @ApiPropertyOptional({ description: 'Requested Store Item; leave empty for a part that is not in the Item Master' })
+  @IsOptional()
+  @IsUuid()
+  itemId?: string;
+
+  @ApiPropertyOptional({ description: 'Requested part name (required without itemId)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255, { message: 'The part name can have up to 255 characters.' })
+  partName?: string;
+
+  @ApiPropertyOptional({ description: 'Requested part / OEM code' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100, { message: 'The part code can have up to 100 characters.' })
+  partCode?: string;
+
+  @ApiProperty({ description: 'Quantity needed' })
+  @Type(() => Number)
+  @Max(9999999, { message: 'The quantity needed is too large.' })
+  @Min(0.0001, { message: 'The quantity needed must be greater than zero.' })
+  @IsNumber({ maxDecimalPlaces: 4 }, { message: 'Enter the quantity needed, with up to 4 decimals.' })
+  quantity: number;
+
+  @ApiPropertyOptional({ description: 'Unit of a part without itemId; a Store Item uses its own base unit' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  uom?: string;
+
+  @ApiPropertyOptional({ enum: ['OUT_OF_STOCK', 'PENDING_PROCUREMENT'] })
+  @IsOptional()
+  @IsIn(['OUT_OF_STOCK', 'PENDING_PROCUREMENT'], { message: 'Select whether the part is out of stock or to be procured.' })
+  stockStatus?: string;
+
+  @ApiProperty({ description: 'Reason for the hold / procurement notes' })
+  @MaxLength(1000, { message: 'The notes can have up to 1,000 characters.' })
+  @IsNotEmpty({ message: 'Enter the reason for the hold or the procurement notes.' })
+  @IsString({ message: 'Enter the reason for the hold or the procurement notes.' })
+  remarks: string;
 }
 
 export class AddJobCardPartDto {

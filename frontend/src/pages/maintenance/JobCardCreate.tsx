@@ -69,7 +69,7 @@ import {
 import './jobCardCreate.css';
 import { useModalDock } from '../../components/shared/GlobalModalWindows';
 import './maintTheme.css';
-import { formatPkr, partLineTotal, partQuantity, partsCostOf, partUnitCost } from './jobCardCost';
+import { formatPkr, isRequestedPart, partLineTotal, partQuantity, partsCostOf, partUnitCost } from './jobCardCost';
 import { downtimeEndMs } from './jobCardDowntime';
 import { JobCardField, MaximizeGlyph, jobCardTechnicianName, useCloseFormGuard, useJobCardFrameVars } from './jobCardFrame';
 
@@ -3448,7 +3448,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                               Qty: {pQty} {pUom}
                             </Tag>
                             <span style={{ fontSize: 11, color: 'var(--theme-text-secondary)' }}>
-                              @ {pUnit === null ? 'No cost' : formatPkr(pUnit)}
+                              {isRequestedPart(pt) ? 'Requested, not issued' : `@ ${pUnit === null ? 'No cost' : formatPkr(pUnit)}`}
                             </span>
                             <strong style={{ color: '#10b981', fontSize: 12 }}>
                               {formatPkr(pTotal)}

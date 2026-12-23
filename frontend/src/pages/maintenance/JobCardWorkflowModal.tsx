@@ -75,9 +75,11 @@ import { usePermission } from '../../hooks/usePermission';
 import { askReason } from '../../utils/askReason';
 import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { useModalDock } from '../../components/shared/GlobalModalWindows';
+import { EMPTY_PART_REQUEST, holdForPart, PartRequestFields, partRequestError } from './partRequest';
 import {
   confirmJobCardCost,
   formatPkr,
+  isRequestedPart,
   LiveLineTotal,
   partCostColumns,
   partLineTotal,
@@ -168,14 +170,6 @@ const CLOSE_CORRECTIVE_CHIPS = [
   'Dismantled, cleaned carbon residue, reassembled and calibrated.',
   'Lubricated bearings, adjusted chain tension, and test ran under load.',
   'Tightened loose electrical terminals and verified phase voltages.',
-];
-
-// Quick shop-floor presets for Waiting for Parts reasons
-const PARTS_REASON_CHIPS = [
-  '📦 Out of stock in main maintenance store',
-  '🚚 Purchase order placed - awaiting supplier shipment',
-  '🛠️ Non-standard size - custom lathe fabrication required',
-  '🚨 Critical OEM electronic module ordered on emergency basis',
 ];
 
 export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
@@ -326,11 +320,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   const [closeRemarks, setCloseRemarks] = useState('');
 
   // PARTS MODE:
-  const [partName, setPartName] = useState('');
-  const [partCode, setPartCode] = useState('');
-  const [partQty, setPartQty] = useState<number>(1);
-  const [partUom, setPartUom] = useState('Pcs');
-  const [partsReason, setPartsReason] = useState('');
+  const [partRequest, setPartRequest] = useState(EMPTY_PART_REQUEST);
+  const [partRequestIssue, setPartRequestIssue] = useState('');
 
   // REVIEW MODE:
   const [reviewAction, setReviewAction] = useState<'verify' | 'reject'>('verify');
@@ -914,8 +905,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       }
     }
 
-    // Automatically increment parts delay counter for Out of Stock or Pending Procurement parts
-    const procurementDelayMinutes = (cardParts || []).reduce((acc: number, p: any) => {
+    // Out of Stock / Pending Procurement parts add an estimated delay only when the card was never put on
+    // hold; a recorded hold already measures the real waiting time.
+    const holdRecorded = (cardHistory || []).some((h: any) => h.toStatus === 'WAITING_FOR_PARTS' || h.toStatus === 'ON_HOLD');
+    const procurementDelayMinutes = holdRecorded ? 0 : (cardParts || []).reduce((acc: number, p: any) => {
       const isOut = p.stockStatus === 'OUT_OF_STOCK' || p.stockStatus === 'PENDING_PROCUREMENT' || p.isProcurementHold;
       if (isOut) {
         return acc + (Number(p.delayMinutes) > 0 ? Number(p.delayMinutes) : 60);
@@ -1911,11 +1904,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     setCloseFailureId(targetCard?.failureCategoryId || '');
     setCloseRemarks(targetCard?.remarks || '');
     setReworkNotes('');
-    setPartName('');
-    setPartCode('');
-    setPartQty(1);
-    setPartUom('Pcs');
-    setPartsReason('');
+    setPartRequest(EMPTY_PART_REQUEST);
+    setPartRequestIssue('');
     setReviewAction('verify');
     setReviewRemarks('');
     setRejectionReason('');
@@ -2340,7 +2330,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       preventiveAction: activeCard.preventiveAction || closePreventiveAction,
       timings: timingMetrics,
       parts: cardParts.map((p: any) => ({
-        partName: p.partName || p.name || p.item?.name || p.item?.itemName || 'Part',
+        partName: `${p.partName || p.name || p.item?.name || p.item?.itemName || 'Part'}${isRequestedPart(p) ? ' (requested, not issued)' : ''}`,
         partCode: p.partCode || p.code || p.item?.itemCode || p.item?.code || '',
         quantity: p.quantity,
         uom: partUnitText(p),
@@ -2432,9 +2422,6 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     if (currentMode === 'close' || currentMode === 'rework') {
       return closeDiagnosis.trim().length > 0 && closeCorrectiveAction.trim().length > 0;
     }
-    if (currentMode === 'parts') {
-      return partName.trim().length > 0 && partQty > 0 && partsReason.trim().length > 0;
-    }
     if (currentMode === 'review') {
       if (reviewAction === 'reject') {
         return rejectionReason.trim().length > 0;
@@ -2450,9 +2437,6 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     startingNotes,
     closeDiagnosis,
     closeCorrectiveAction,
-    partName,
-    partQty,
-    partsReason,
     reviewAction,
     rejectionReason,
   ]);
@@ -2543,22 +2527,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         onSuccess('rework', selectedCardId);
         onClose();
       } else if (currentMode === 'parts') {
-        const formattedRemarks = `Waiting for Spare Part: ${partName.trim()}${partCode.trim() ? ` [${partCode.trim()}]` : ''} - Qty: ${partQty} ${partUom}. Reason: ${partsReason.trim()}`;
-        await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/waiting-for-parts`, {
-          remarks: formattedRemarks,
-        });
-        try {
-          await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/parts`, {
-            partName: partName.trim(),
-            partCode: partCode.trim() || undefined,
-            quantity: partQty,
-            uom: partUom,
-            remarks: `Awaiting spare part - ${partsReason.trim()}`,
-          });
-        } catch {
-          // non-blocking
-        }
-        message.warning(`Job Card ${jobCardNo} status set to WAITING FOR PARTS.`);
+        await holdForPart(selectedCardId, partRequest);
+        message.success(`Job Card ${jobCardNo} is waiting for "${partRequest.partName.trim()}".`);
         onSuccess('parts', selectedCardId);
         onClose();
       } else if (currentMode === 'review') {
@@ -2586,7 +2556,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         onClose();
       }
     } catch (e) {
-      message.error(errorText(e));
+      // The hold form keeps its entries and shows the reason above them.
+      if (currentMode === 'parts') setPartRequestIssue(errorText(e));
+      else message.error(errorText(e));
     } finally {
       setSubmitting(false);
     }
@@ -2615,7 +2587,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       okColor = '#ef4444';
     } else if (currentMode === 'parts') {
       confirmTitle = `Put Job Card #${jobCardNo} on Hold?`;
-      confirmPrompt = `Are you sure you want to pause active repair and mark this job as WAITING FOR PARTS for "${partName}"?`;
+      confirmPrompt = `Are you sure you want to pause active repair and mark this job as WAITING FOR PARTS for "${partRequest.partName.trim()}"?`;
       okText = 'Yes, Put on Hold';
       okColor = '#d97706';
     } else if (currentMode === 'review') {
@@ -2633,13 +2605,18 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     }
 
     return { confirmTitle, confirmPrompt, okText, okColor };
-  }, [currentMode, jobCardNo, partName, reviewAction, rejectionReason]);
+  }, [currentMode, jobCardNo, partRequest.partName, reviewAction, rejectionReason]);
 
   const handleSubmit = () => {
     if (!selectedCardId) return;
     if (currentMode === 'view') {
       onClose();
       return;
+    }
+    if (currentMode === 'parts') {
+      const missing = partRequestError(partRequest);
+      setPartRequestIssue(missing);
+      if (missing) return;
     }
     setConfirmModalOpen(true);
   };
@@ -4522,92 +4499,12 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                         <h5 className="erp-jc-section-title">Spare Part Requirement & Hold Reason</h5>
                       </div>
 
-                      <Row gutter={[12, 10]} style={{ marginBottom: 14 }}>
-                        <Col xs={24} sm={16}>
-                          <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
-                            Missing Spare Part Name <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
-                          </label>
-                          <Input
-                            placeholder="e.g. SKF 6205-2RS Deep Groove Ball Bearing"
-                            value={partName}
-                            onChange={(e) => setPartName(e.target.value)}
-                          />
-                        </Col>
-                        <Col xs={24} sm={8}>
-                          <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
-                            Part Code / OEM Ref:
-                          </label>
-                          <Input
-                            placeholder="e.g. BRG-6205-SKF"
-                            value={partCode}
-                            onChange={(e) => setPartCode(e.target.value)}
-                          />
-                        </Col>
-                      </Row>
-
-                      <Row gutter={12} style={{ marginBottom: 14 }}>
-                        <Col span={12}>
-                          <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
-                            Quantity Required <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
-                          </label>
-                          <InputNumber
-                            min={1}
-                            style={{ width: '100%' }}
-                            value={partQty}
-                            onChange={(v) => setPartQty(v || 1)}
-                          />
-                        </Col>
-                        <Col span={12}>
-                          <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
-                            Unit of Measure (UOM):
-                          </label>
-                          <Select
-                            style={{ width: '100%' }}
-                            value={partUom}
-                            onChange={(v) => setPartUom(v)}
-                            options={[
-                              { value: 'Pcs', label: 'Pcs (Pieces)' },
-                              { value: 'Mtr', label: 'Mtr (Meters)' },
-                              { value: 'Kg', label: 'Kg (Kilograms)' },
-                              { value: 'Set', label: 'Set' },
-                              { value: 'Ltr', label: 'Ltr (Liters)' },
-                              { value: 'Roll', label: 'Roll' },
-                            ]}
-                          />
-                        </Col>
-                      </Row>
-
-                      {/* Quick Chips for Parts Hold */}
-                      <div className="erp-jc-quick-chips-wrapper">
-                        <div className="erp-jc-quick-chips-title">
-                          <ThunderboltOutlined style={{ color: '#f59e0b' }} />
-                          Quick Hold Reason Shortcuts:
-                        </div>
-                        <div className="erp-jc-chips-scroll">
-                          {PARTS_REASON_CHIPS.map((chip, idx) => (
-                            <div
-                              key={idx}
-                              className="erp-jc-quick-chip"
-                              onClick={() => setPartsReason(chip)}
-                            >
-                              {chip}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div>
-                        <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
-                          Reason for Hold / Store Procurement Notes <span style={{ color: 'var(--maint-danger-fg)' }}>*</span>:
-                        </label>
-                        <Input.TextArea
-                          rows={3}
-                          placeholder="Explain why parts are unavailable and expected arrival timeline..."
-                          className={completionClass(partsReason)}
-                          value={partsReason}
-                          onChange={(e) => setPartsReason(e.target.value)}
-                        />
-                      </div>
+                      <PartRequestFields
+                        value={partRequest}
+                        onChange={(next) => { setPartRequest(next); setPartRequestIssue(''); }}
+                        divisionId={cardDivisionId}
+                        error={partRequestIssue}
+                      />
                     </div>
                   )}
 
@@ -4694,6 +4591,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                       <span>
                                         <strong>{p.partName || p.item?.name || p.item?.itemName || 'Spare Part'}</strong>
                                         {p.partCode ? ` (${p.partCode})` : ''}
+                                        {isRequestedPart(p) && <Tag color="orange" style={{ marginInlineStart: 8 }}>Requested</Tag>}
                                       </span>
                                       <Space size={8}>
                                         <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
@@ -5235,9 +5133,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                             const q = Number(p.quantity ?? p.quantityConsumed ?? p.quantityRequested ?? 1);
                             const tot = partLineTotal(p);
                             return (
-                              <Tag key={p.id || idx} color="cyan" style={{ margin: 0, fontSize: 11 }}>
+                              <Tag key={p.id || idx} color={isRequestedPart(p) ? 'orange' : 'cyan'} style={{ margin: 0, fontSize: 11 }}>
                                 {fieldText(p.partName) || fieldText(p.item) || 'Part'} &times; {q} {partUnitText(p, '')}
-                                {tot > 0 ? ` (${formatPkr(tot)})` : ''}
+                                {tot > 0 ? ` (${formatPkr(tot)})` : isRequestedPart(p) ? ' (requested)' : ''}
                               </Tag>
                             );
                           })}
@@ -5285,7 +5183,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                       </div>
                     )}
 
-                    {currentMode === 'parts' && partName && (
+                    {currentMode === 'parts' && partRequest.partName && (
                       <div className="erp-jc-ticket-row">
                         <div className="erp-jc-ticket-label">REQUESTED SPARE PART</div>
                         <div
@@ -5299,7 +5197,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                             fontWeight: 600,
                           }}
                         >
-                          {partName} &bull; Qty: {partQty} {partUom}
+                          {partRequest.partName} &bull; Qty: {partRequest.quantity ?? 0} {partRequest.uom}
                         </div>
                       </div>
                     )}

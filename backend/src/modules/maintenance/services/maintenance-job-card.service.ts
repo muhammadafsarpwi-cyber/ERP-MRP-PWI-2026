@@ -54,6 +54,7 @@ import {
   AssignJobCardDto,
   StartJobCardDto,
   AddJobCardPartDto,
+  WaitingForPartsDto,
   AddWorkLogDto,
   RejectJobCardDto,
   JobCardQueryDto,
@@ -1478,20 +1479,55 @@ export class MaintenanceJobCardService implements OnModuleInit {
     return this.findOne(id);
   }
 
-  async waitingForParts(id: string, userId: string, remarks?: string): Promise<MaintenanceJobCard> {
+  /**
+   * Hold a job card for a part that is not available. The part request, the status change, its
+   * history and the audit row commit together, so a card is never on hold without its request.
+   * The request has no cost and moves no stock until the part is issued.
+   */
+  async waitingForParts(id: string, dto: WaitingForPartsDto, userId: string, ctx?: MaintenanceActorContext): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
+    if (jobCard.currentStatus === JobCardStatus.WAITING_FOR_PARTS) {
+      throw new BadRequestException(`Job card ${jobCard.jobCardNo} is already waiting for parts. Reload it to see the requested parts.`);
+    }
     this.validateTransition(jobCard.currentStatus, JobCardStatus.WAITING_FOR_PARTS);
-    const previousStatus = jobCard.currentStatus;
+    const notes = String(dto.remarks ?? '').trim();
+    if (!notes) throw new BadRequestException('Enter the reason for the hold or the procurement notes.');
+    if (dto.itemId) await this.assertStoreItem(dto.itemId);
+    else if (!dto.partName?.trim()) throw new BadRequestException('Select a Store Item or enter the name of the part you need.');
     const erpUserId = await this.userResolver.resolve(userId);
 
-    this.detachRelations(jobCard);
-    jobCard.currentStatus = JobCardStatus.WAITING_FOR_PARTS;
-    if (remarks) jobCard.remarks = remarks;
-    jobCard.updatedBy = erpUserId;
-    await this.jobCardRepo.save(jobCard);
-
-    await this.recordHistory(id, previousStatus, JobCardStatus.WAITING_FOR_PARTS, erpUserId, remarks || 'Waiting for parts');
-    await this.logActivity(erpUserId, 'JOB_CARD_WAITING_FOR_PARTS', id, jobCard.jobCardNo);
+    await withTransaction(this.dataSource, async (manager) => {
+      const locked = await this.lockJobCard(manager, id);
+      if (locked.currentStatus !== jobCard.currentStatus) {
+        throw new BadRequestException('This job card was changed by another user. Reload it and try again.');
+      }
+      const part = await this.savePartRequestTx(manager, id, erpUserId, {
+        ...dto,
+        stockStatus: dto.stockStatus || 'PENDING_PROCUREMENT',
+        remarks: notes,
+      });
+      const summary = `Waiting for Spare Part: ${part.partName}${part.partCode ? ` [${part.partCode}]` : ''} - Qty: ${Number(part.quantity)} ${part.uomCode}. Reason: ${notes}`;
+      await manager.getRepository(MaintenanceJobCard).update(id, {
+        currentStatus: JobCardStatus.WAITING_FOR_PARTS,
+        remarks: summary,
+        updatedBy: erpUserId,
+      } as any);
+      await manager.save(
+        manager.create(MaintenanceJobCardStatusHistory, {
+          jobCardId: id,
+          fromStatus: locked.currentStatus,
+          toStatus: JobCardStatus.WAITING_FOR_PARTS,
+          changedBy: erpUserId,
+          remarks: summary,
+        }),
+      );
+      await this.auditTx(manager, erpUserId, ctx, {
+        action: 'JOB_CARD_WAITING_FOR_PARTS',
+        jobCard: locked,
+        previousStatus: locked.currentStatus,
+        details: `${summary} No stock issued.`,
+      });
+    });
     return this.findOne(id);
   }
 
@@ -1833,13 +1869,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
         );
         details = `Custom part ${partName} (qty ${dto.quantity}, unit cost ${unitCost}, cost ${totalCost}) recorded; no Store stock or GL movement.`;
       } else {
-        const itemRows: Array<{ name: string; item_code: string | null; uom_id: string | null; uom_code: string | null }> = await manager.query(
-          `SELECT i.name, i.item_code, i.base_uom_id AS uom_id, u.code AS uom_code
-             FROM items i LEFT JOIN uoms u ON u.id = i.base_uom_id
-            WHERE i.id = $1 LIMIT 1`,
-          [dto.itemId],
-        );
-        const item = itemRows?.[0];
+        const item = await this.loadPartItem(manager, dto.itemId!);
         const uomId = dto.uomId && isUUID(dto.uomId) ? dto.uomId : item?.uom_id || null;
 
         if (mode === 'SIN') {
@@ -1887,24 +1917,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
             issue.totalCost === null && totalCost !== null ? ` Store holds no cost for this item, so the entered unit cost ${unitCost} is used (job card cost ${totalCost}).` : ''
           }`;
         } else {
-          part = await partRepo.save(
-            partRepo.create({
-              jobCardId: id,
-              itemId: dto.itemId!,
-              partName: item?.name || dto.partName || 'Spare Part',
-              partCode: item?.item_code || dto.partCode || null,
-              quantity: Number(dto.quantity),
-              uomId,
-              uomCode: item?.uom_code || dto.uom || 'Pcs',
-              unitCost: null,
-              totalCost: null,
-              stockStatus: String(dto.stockStatus).toUpperCase(),
-              issueSource: 'REQUESTED',
-              createdBy: erpUserId,
-              updatedBy: erpUserId,
-              remarks: dto.remarks?.trim() || 'Awaiting stock / procurement',
-            }),
-          );
+          part = await this.savePartRequestTx(manager, id, erpUserId, dto);
           details = `Spare part ${item?.item_code || item?.name} (qty ${dto.quantity}) requested (${String(dto.stockStatus).replace(/_/g, ' ').toLowerCase()}); no stock issued.`;
         }
       }
@@ -1952,6 +1965,48 @@ export class MaintenanceJobCardService implements OnModuleInit {
         reason,
       });
     });
+  }
+
+  private async loadPartItem(
+    manager: EntityManager,
+    itemId: string,
+  ): Promise<{ name: string; item_code: string | null; uom_id: string | null; uom_code: string | null } | undefined> {
+    const rows = await manager.query(
+      `SELECT i.name, i.item_code, i.base_uom_id AS uom_id, u.code AS uom_code
+         FROM items i LEFT JOIN uoms u ON u.id = i.base_uom_id
+        WHERE i.id = $1 LIMIT 1`,
+      [itemId],
+    );
+    return rows?.[0];
+  }
+
+  /** Save a part request line: no stock moves, and it carries no cost until the part is issued. */
+  private async savePartRequestTx(
+    manager: EntityManager,
+    jobCardId: string,
+    erpUserId: string,
+    request: Pick<AddJobCardPartDto, 'itemId' | 'partName' | 'partCode' | 'quantity' | 'uomId' | 'uom' | 'stockStatus' | 'remarks'>,
+  ): Promise<MaintenanceJobCardPart> {
+    const item = request.itemId ? await this.loadPartItem(manager, request.itemId) : undefined;
+    const partRepo = manager.getRepository(MaintenanceJobCardPart);
+    return partRepo.save(
+      partRepo.create({
+        jobCardId,
+        itemId: request.itemId || null,
+        partName: item?.name || request.partName?.trim() || 'Spare Part',
+        partCode: item?.item_code || request.partCode?.trim() || null,
+        quantity: Number(request.quantity),
+        uomId: request.uomId && isUUID(request.uomId) ? request.uomId : item?.uom_id || null,
+        uomCode: item?.uom_code || request.uom?.trim() || 'Pcs',
+        unitCost: null,
+        totalCost: null,
+        stockStatus: String(request.stockStatus).toUpperCase(),
+        issueSource: 'REQUESTED',
+        createdBy: erpUserId,
+        updatedBy: erpUserId,
+        remarks: request.remarks?.trim() || 'Awaiting stock / procurement',
+      }),
+    );
   }
 
   /** Throws unless the item is an active Item Master Store Item. */

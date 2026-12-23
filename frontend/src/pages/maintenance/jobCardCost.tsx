@@ -57,7 +57,8 @@ export const partsCostOf = (parts: any): number =>
 /** Store cost of an item: the selected store's valuation, else the Item Master cost. 0 when Store holds none. */
 export const storeUnitCost = (item: any, valuation?: number | string | null): number => positive(valuation) || positive(item?.costPrice);
 
-const isRequested = (part: any): boolean => String(part?.issueSource || '').toUpperCase() === 'REQUESTED';
+/** Asked for but not issued yet: no cost, and not a part that was used. */
+export const isRequestedPart = (part: any): boolean => String(part?.issueSource || '').toUpperCase() === 'REQUESTED';
 
 /** Unit Cost and Line Total columns shared by every job card parts table. */
 export const partCostColumns = [
@@ -65,7 +66,7 @@ export const partCostColumns = [
     title: 'Unit Cost (PKR)', key: 'unitCost', width: 130, align: 'right' as const,
     render: (_: unknown, part: any) => {
       const unit = partUnitCost(part);
-      if (unit === null) return <Typography.Text type="secondary">{isRequested(part) ? 'On issue' : 'No cost'}</Typography.Text>;
+      if (unit === null) return <Typography.Text type="secondary">{isRequestedPart(part) ? 'On issue' : 'No cost'}</Typography.Text>;
       return <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatPkr(unit)}</span>;
     },
   },

@@ -12,7 +12,7 @@ import { CurrentUser, CurrentUserId } from '../../../common/decorators/user.deco
 import { MaintenanceJobCardService } from '../services';
 import {
   CreateJobCardDto, UpdateJobCardDto, AssignJobCardDto, StartJobCardDto,
-  AddJobCardPartDto, AddWorkLogDto, RejectJobCardDto, JobCardQueryDto, JobCardReasonDto, JobCardCostConfirmationDto,
+  AddJobCardPartDto, WaitingForPartsDto, AddWorkLogDto, RejectJobCardDto, JobCardQueryDto, JobCardReasonDto, JobCardCostConfirmationDto,
 } from '../dto';
 import { MaintenanceActorContext } from '../services/maintenance-job-card.service';
 import { buildActorContext } from '../../procurement/utils/procurement-actor.util';
@@ -277,10 +277,10 @@ export class MaintenanceJobCardController {
 
   @Post(':id/waiting-for-parts')
   @RequirePermission('maintenance.job_card.update')
-  @ApiOperation({ summary: 'Mark job card as waiting for parts' })
+  @ApiOperation({ summary: 'Request a part and hold the job card until it arrives' })
   @ApiParam({ name: 'id', type: String })
-  waitingForParts(@Param('id') id: string, @CurrentUser() user: any, @Body('remarks') remarks?: string) {
-    return this.jobCardService.waitingForParts(id, user.id, remarks);
+  async waitingForParts(@Param('id') id: string, @Body() dto: WaitingForPartsDto, @CurrentUser() user: any, @Req() req: any) {
+    return this.jobCardService.waitingForParts(id, dto, user.id, await this.actor(req));
   }
 
   @Post(':id/resume')
