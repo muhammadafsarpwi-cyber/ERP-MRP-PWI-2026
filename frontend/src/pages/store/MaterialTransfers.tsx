@@ -1,354 +1,153 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { App, Button, Card, Input, Space, Table, Tag, Typography } from 'antd';
 import {
-  Card, Table, Button, Space, Tag, Modal, Form, Input, Select, DatePicker,
-  App, Row, Col, Tabs, Typography,
-} from 'antd';
-import {
-  PlusOutlined, SwapOutlined, PrinterOutlined, CheckCircleOutlined, SearchOutlined,
+  CheckCircleOutlined, FileExcelOutlined, FilePdfOutlined, PlusOutlined, PrinterOutlined, SearchOutlined, SwapOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import dayjs from 'dayjs';
 import apiService from '../../services/api';
 import usePermission from '../../hooks/usePermission';
 import { PageHeader } from '../../components/shared';
-import StoreLineItemsEditor, { StoreLineItem } from './components/StoreLineItemsEditor';
-import StoreVoucherPrintModal, { StoreVoucherData } from './components/StoreVoucherPrintModal';
+import { StorePillTrack } from '../../components/storeDashboard/StoreWatchlist';
+import { nameCode } from '../../components/sales/SheetGuide';
+import { diagonalExpandIcon } from '../sales/salesAnalyticsUi';
+import { apiMessage, StockTransferSheet } from './components/StockTransferSheet';
+import {
+  exportTransfers, formatDay, formatQty, printTransferGatePass, storeName, totalsByUnit, type TransferNote,
+} from './components/stockTransfer';
 
 const { Text } = Typography;
+const STATUS = {
+  ALL: { label: 'All', color: undefined },
+  DRAFT: { label: 'Draft', color: 'default' },
+  POSTED: { label: 'Posted', color: 'success' },
+} as const;
+type StatusKey = keyof typeof STATUS;
+/** What the server returns without a date range. */
+const PERIOD = 'Last 60 days and all drafts';
 
-interface TransferLine {
-  id: string;
-  itemId: string;
-  uomId: string;
-  quantity: number;
-  remarks?: string | null;
-}
-
-interface TransferNote {
-  id: string;
-  mtnNumber: string;
-  fromStoreId: string;
-  toStoreId: string;
-  fromDivisionId?: string | null;
-  toDivisionId?: string | null;
-  transferDate: string;
-  purpose?: string | null;
-  status: string;
-  lines?: TransferLine[];
-}
-
-interface StoreOption {
-  id: string;
-  storeCode: string;
-  storeName: string;
-  divisionId?: string | null;
-}
-
-const statusColors: Record<string, string> = {
-  DRAFT: 'default',
-  POSTED: 'success',
-  CANCELLED: 'error',
-};
-
+/** Stock transfers between stores and divisions (STN). */
 const MaterialTransfers: React.FC = () => {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const { can } = usePermission();
-
-  const [data, setData] = useState<TransferNote[]>([]);
+  const canCreate = can('store.issue.create');
+  const canPost = can('store.issue.post');
+  const [notes, setNotes] = useState<TransferNote[]>([]);
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'ALL' | 'DRAFT' | 'POSTED'>('ALL');
+  const [status, setStatus] = useState<StatusKey>('ALL');
   const [search, setSearch] = useState('');
+  const [sheetOpen, setSheetOpen] = useState(false);
 
-  const [stores, setStores] = useState<StoreOption[]>([]);
-  const [itemsMap, setItemsMap] = useState<Record<string, { itemCode: string; itemName: string }>>({});
-  const [uomsMap, setUomsMap] = useState<Record<string, string>>({});
-
-  const [modalOpen, setModalOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [form] = Form.useForm();
-  const fromStoreWatch = Form.useWatch('fromStoreId', form);
-  const [lineItems, setLineItems] = useState<StoreLineItem[]>([]);
-
-  const [printVoucher, setPrintVoucher] = useState<StoreVoucherData | null>(null);
-
-  const fetchData = useCallback(async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiService.get<any>('/store/transfers', {});
-      setData(Array.isArray(res) ? res : (res?.data || []));
-    } catch {
-      message.error('Failed to load material transfer notes');
+      setNotes(await apiService.get<TransferNote[]>('/store/transfers', { limit: 500 }));
+    } catch (error) {
+      message.error(apiMessage(error, 'The stock transfers could not be loaded. Try again.'));
     } finally {
       setLoading(false);
     }
   }, [message]);
+  useEffect(() => { void load(); }, [load]);
 
-  useEffect(() => {
-    fetchData();
-    Promise.all([
-      apiService.get<any>('/store/stores', { limit: 200 }).catch(() => []),
-      apiService.get<any>('/store/items', { limit: 500 }).catch(() => ({ data: [] })),
-      apiService.get<any>('/uoms', { limit: 200 }).catch(() => []),
-    ]).then(([storeRes, itemRes, uomRes]) => {
-      const storeList = Array.isArray(storeRes) ? storeRes : (storeRes?.data || []);
-      const itemList = Array.isArray(itemRes) ? itemRes : (itemRes?.data || []);
-      const uomList = Array.isArray(uomRes) ? uomRes : (uomRes?.data || []);
-      setStores(storeList);
-      const im: Record<string, { itemCode: string; itemName: string }> = {};
-      itemList.forEach((i: any) => { im[i.id] = { itemCode: i.itemCode, itemName: i.itemName }; });
-      setItemsMap(im);
-      const um: Record<string, string> = {};
-      uomList.forEach((u: any) => { um[u.id] = u.code; });
-      setUomsMap(um);
+  const matches = useMemo(() => {
+    const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+    return notes.filter(note => {
+      const text = [note.mtnNumber, storeName(note.fromStore), storeName(note.toStore), note.purpose,
+        ...note.lines.map(l => `${l.itemName} ${l.itemCode}`)].join(' ').toLowerCase();
+      return words.every(word => text.includes(word));
     });
-  }, [fetchData]);
+  }, [notes, search]);
+  const rows = status === 'ALL' ? matches : matches.filter(note => note.status === status);
 
-  const storeLabel = (id?: string) => {
-    if (!id) return '—';
-    const s = stores.find((st) => st.id === id);
-    return s ? `${s.storeCode} — ${s.storeName}` : id;
-  };
-
-  const openCreateModal = () => {
-    form.resetFields();
-    form.setFieldsValue({
-      mtnNumber: `MTN-${dayjs().format('YYYYMMDD-HHmm')}`,
-      transferDate: dayjs(),
-    });
-    setLineItems([]);
-    setModalOpen(true);
-  };
-
-  const handleSave = async () => {
-    try {
-      const values = await form.validateFields();
-      if (values.fromStoreId === values.toStoreId) {
-        message.error('Source and destination stores must be different');
-        return;
-      }
-      if (lineItems.length === 0) {
-        message.warning('Add at least one item to transfer');
-        return;
-      }
-      setSaving(true);
-      const fromStore = stores.find((s) => s.id === values.fromStoreId);
-      const toStore = stores.find((s) => s.id === values.toStoreId);
-      await apiService.post('/store/transfers', {
-        mtnNumber: values.mtnNumber,
-        fromStoreId: values.fromStoreId,
-        toStoreId: values.toStoreId,
-        fromDivisionId: fromStore?.divisionId || undefined,
-        toDivisionId: toStore?.divisionId || undefined,
-        transferDate: values.transferDate.format('YYYY-MM-DD'),
-        purpose: values.purpose || undefined,
-        lines: lineItems.map((l) => ({
-          itemId: l.itemId,
-          uomId: l.uomId,
-          quantity: Number(l.requestedQuantity),
-          remarks: l.remarks || undefined,
-        })),
-      });
-      message.success('Material transfer note created');
-      setModalOpen(false);
-      fetchData();
-    } catch (err: any) {
-      if (err?.errorFields) return;
-      const msg = err?.response?.data?.message;
-      message.error(Array.isArray(msg) ? msg[0] : (msg || 'Failed to create material transfer note'));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handlePost = async (id: string) => {
-    try {
-      await apiService.patch(`/store/transfers/${id}/post`, {});
-      message.success('Transfer posted — stock moved across stores');
-      fetchData();
-    } catch (err: any) {
-      message.error(err?.response?.data?.message || 'Failed to post transfer');
-    }
-  };
-
-  const openPrint = (record: TransferNote) => {
-    setPrintVoucher({
-      type: 'MTN',
-      documentNumber: record.mtnNumber,
-      date: record.transferDate,
-      status: record.status,
-      storeName: storeLabel(record.fromStoreId),
-      destinationStoreName: storeLabel(record.toStoreId),
-      purpose: record.purpose || undefined,
-      lines: (record.lines || []).map((l, idx) => ({
-        key: l.id || idx,
-        lineNumber: idx + 1,
-        itemCode: itemsMap[l.itemId]?.itemCode,
-        itemName: itemsMap[l.itemId]?.itemName || l.itemId,
-        uomCode: uomsMap[l.uomId],
-        quantity: Number(l.quantity),
-        remarks: l.remarks || undefined,
-      })),
-    });
-  };
-
-  const filteredData = data.filter((mtn) => {
-    if (activeTab !== 'ALL' && mtn.status !== activeTab) return false;
-    if (search.trim()) {
-      const q = search.trim().toLowerCase();
-      return (
-        mtn.mtnNumber?.toLowerCase().includes(q) ||
-        storeLabel(mtn.fromStoreId).toLowerCase().includes(q) ||
-        storeLabel(mtn.toStoreId).toLowerCase().includes(q)
-      );
-    }
-    return true;
+  const announce = (note: TransferNote) => modal.confirm({
+    title: `${note.mtnNumber} posted`,
+    content: `${totalsByUnit(note.lines)} moved from ${note.fromStore?.storeName} to ${note.toStore?.storeName}.`,
+    icon: <CheckCircleOutlined />,
+    okText: 'Print gate pass',
+    cancelText: 'Close',
+    onOk: () => printTransferGatePass(note),
   });
 
+  const postDraft = (note: TransferNote) => modal.confirm({
+    title: `Post ${note.mtnNumber}?`,
+    content: `This moves ${totalsByUnit(note.lines)} from ${storeName(note.fromStore)} to ${storeName(note.toStore)}.`,
+    okText: 'Post transfer',
+    onOk: async () => {
+      try {
+        const posted = await apiService.patch<TransferNote>(`/store/transfers/${note.id}/post`, {});
+        void load();
+        announce(posted);
+      } catch (error) {
+        message.error(apiMessage(error, 'The transfer could not be posted. Try again.'));
+        void load();
+      }
+    },
+  });
+
+  const exportRows = (mode: 'excel' | 'pdf' | 'print') => exportTransfers(rows, [
+    PERIOD, `Status: ${STATUS[status].label}`, search.trim() && `Search: ${search.trim()}`, `${rows.length} transfers`,
+  ].filter(Boolean).join(' · '), mode);
+
   const columns: ColumnsType<TransferNote> = [
-    { title: 'MTN #', dataIndex: 'mtnNumber', key: 'mtnNumber', width: 160, render: (v) => <Text strong>{v}</Text> },
-    { title: 'Date', dataIndex: 'transferDate', key: 'transferDate', width: 115 },
-    { title: 'From Store', dataIndex: 'fromStoreId', key: 'fromStoreId', width: 220, render: (v) => storeLabel(v) },
-    { title: 'To Store', dataIndex: 'toStoreId', key: 'toStoreId', width: 220, render: (v) => storeLabel(v) },
-    { title: 'Purpose', dataIndex: 'purpose', key: 'purpose', width: 180, ellipsis: true, render: (v) => v || '—' },
-    { title: 'Lines', key: 'lines', width: 80, align: 'center', render: (_: any, r) => r.lines?.length || 0 },
-    {
-      title: 'Status',
-      dataIndex: 'status',
-      key: 'status',
-      width: 110,
-      render: (v: string) => <Tag color={statusColors[v] || 'default'}>{v}</Tag>,
-    },
-    {
-      title: 'Actions',
-      key: 'actions',
-      width: 190,
-      render: (_: any, r) => (
-        <Space size="small">
-          <Button size="small" icon={<PrinterOutlined />} onClick={() => openPrint(r)}>
-            Print Slip
-          </Button>
-          {r.status === 'DRAFT' && can('store.issue.post') && (
-            <Button size="small" type="primary" icon={<CheckCircleOutlined />} onClick={() => handlePost(r.id)}>
-              Post
-            </Button>
-          )}
-        </Space>
-      ),
-    },
+    { title: 'STN number', dataIndex: 'mtnNumber', width: 150, render: value => <Text strong>{value}</Text> },
+    { title: 'Date', dataIndex: 'transferDate', width: 120, render: formatDay },
+    { title: 'From', key: 'from', render: (_, note) => storeName(note.fromStore) },
+    { title: 'To', key: 'to', render: (_, note) => storeName(note.toStore) },
+    { title: 'Items', key: 'items', width: 80, align: 'right', render: (_, note) => note.lines.length },
+    { title: 'Quantity', key: 'quantity', align: 'right', render: (_, note) => <Text strong>{totalsByUnit(note.lines)}</Text> },
+    { title: 'Status', dataIndex: 'status', width: 110, render: (value: string) => {
+      const shown = STATUS[value as StatusKey];
+      return <Tag color={shown?.color}>{shown?.label || value}</Tag>;
+    } },
+    { title: 'Actions', key: 'actions', width: 150, render: (_, note) => {
+      if (note.status === 'POSTED') {
+        return <Button size="small" icon={<PrinterOutlined />} onClick={() => printTransferGatePass(note)}>Gate pass</Button>;
+      }
+      return note.status === 'DRAFT' && canPost && note.canSend
+        ? <Button size="small" type="primary" onClick={() => postDraft(note)}>Post transfer</Button> : null;
+    } },
   ];
 
-  const selectedFromStore = stores.find((s) => s.id === fromStoreWatch);
-
-  return (
-    <div>
-      <PageHeader
-        icon={<SwapOutlined />}
-        title="Material Transfer Notes (MTN)"
-        subtitle="Inter-store and inter-division stock transfers with atomic ledger posting"
-        extra={
-          can('store.issue.create') ? (
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>
-              New Transfer
-            </Button>
-          ) : null
-        }
-      />
-      <div style={{ padding: '0 16px' }}>
-        <Card>
-          <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
-            <Col xs={24} sm={12} md={8}>
-              <Input
-                placeholder="Search MTN # or store..."
-                prefix={<SearchOutlined />}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                allowClear
-              />
-            </Col>
-          </Row>
-          <Tabs
-            activeKey={activeTab}
-            onChange={(k) => setActiveTab(k as any)}
-            items={[
-              { key: 'ALL', label: `All (${data.length})` },
-              { key: 'DRAFT', label: `Draft (${data.filter((d) => d.status === 'DRAFT').length})` },
-              { key: 'POSTED', label: `Posted (${data.filter((d) => d.status === 'POSTED').length})` },
-            ]}
-          />
-          <Table
-            columns={columns}
-            dataSource={filteredData}
-            rowKey="id"
-            loading={loading}
-            scroll={{ x: 'max-content' }}
-            pagination={{ pageSize: 15 }}
-          />
-        </Card>
+  return <div className="stn-register">
+    <PageHeader icon={<SwapOutlined />} title="Stock Transfers (STN)" subtitle={`Move stock between stores and divisions. ${PERIOD}`}
+      extra={canCreate || canPost
+        ? <Button type="primary" icon={<PlusOutlined />} onClick={() => setSheetOpen(true)}>New transfer</Button> : null} />
+    <Card>
+      <div className="stn-toolbar">
+        <StorePillTrack label="Transfer status">
+          {(Object.keys(STATUS) as StatusKey[]).map(key => <button key={key} type="button" aria-pressed={status === key} onClick={() => setStatus(key)}>
+            {STATUS[key].label} ({key === 'ALL' ? matches.length : matches.filter(note => note.status === key).length})
+          </button>)}
+        </StorePillTrack>
+        <Input allowClear prefix={<SearchOutlined />} aria-label="Search transfers" placeholder="Search number, store or item"
+          value={search} onChange={e => setSearch(e.target.value)} />
+        <Space wrap>
+          <Button icon={<FileExcelOutlined />} disabled={!rows.length} onClick={() => exportRows('excel')}>Export Excel</Button>
+          <Button icon={<FilePdfOutlined />} disabled={!rows.length} onClick={() => exportRows('pdf')}>Export PDF</Button>
+          <Button icon={<PrinterOutlined />} disabled={!rows.length} onClick={() => exportRows('print')}>Print View</Button>
+        </Space>
       </div>
-
-      <Modal
-        title="Create Material Transfer Note (MTN)"
-        open={modalOpen}
-        onOk={handleSave}
-        onCancel={() => setModalOpen(false)}
-        confirmLoading={saving}
-        width={1050}
-        destroyOnHidden
-      >
-        <Form form={form} layout="vertical">
-          <Row gutter={[16, 8]}>
-            <Col xs={24} sm={12} md={6}>
-              <Form.Item name="mtnNumber" label="MTN Number" rules={[{ required: true }]}>
-                <Input />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={12} md={6}>
-              <Form.Item name="transferDate" label="Transfer Date" rules={[{ required: true }]}>
-                <DatePicker style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={12} md={6}>
-              <Form.Item name="fromStoreId" label="From Store" rules={[{ required: true }]}>
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="Source store"
-                  options={stores.map((s) => ({ value: s.id, label: `${s.storeCode} — ${s.storeName}` }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={12} md={6}>
-              <Form.Item name="toStoreId" label="To Store" rules={[{ required: true }]}>
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="Destination store"
-                  options={stores.map((s) => ({ value: s.id, label: `${s.storeCode} — ${s.storeName}` }))}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Form.Item name="purpose" label="Transfer Purpose / Reference">
-            <Input placeholder="e.g. Inter-division material balancing" />
-          </Form.Item>
-        </Form>
-
-        <StoreLineItemsEditor
-          value={lineItems}
-          onChange={setLineItems}
-          mode="issue"
-          divisionId={selectedFromStore?.divisionId || undefined}
-          storeId={fromStoreWatch}
-        />
-      </Modal>
-
-      <StoreVoucherPrintModal
-        open={!!printVoucher}
-        onClose={() => setPrintVoucher(null)}
-        voucher={printVoucher}
-      />
-    </div>
-  );
+      <Table columns={columns} dataSource={rows} rowKey="id" loading={loading} scroll={{ x: 'max-content' }} pagination={{ pageSize: 15 }}
+        locale={{ emptyText: notes.length ? 'No transfers match these filters' : 'No stock transfers in the last 60 days' }}
+        expandable={{
+          expandIcon: diagonalExpandIcon,
+          expandedRowRender: note => <>
+            {note.purpose && <p style={{ margin: '0 0 12px' }}><Text type="secondary">Purpose:</Text> {note.purpose}</p>}
+            <Table size="small" pagination={false} rowKey="id" dataSource={note.lines} columns={[
+              { title: 'Item', key: 'item', render: (_, line) => nameCode(line.itemName, line.itemCode) },
+              { title: 'Quantity', key: 'quantity', align: 'right', render: (_, line) => `${formatQty(line.quantity)} ${line.uomCode || ''}` },
+            ]} />
+          </>,
+        }} />
+    </Card>
+    {sheetOpen && <StockTransferSheet canCreate={canCreate} canPost={canPost} onClose={() => setSheetOpen(false)} onUncertain={() => void load()}
+      onSaved={note => {
+        setSheetOpen(false);
+        void load();
+        if (note.status === 'POSTED') announce(note);
+        else message.success(`${note.mtnNumber} saved as a draft. No stock has moved yet.`);
+      }} />}
+  </div>;
 };
 
 export default MaterialTransfers;

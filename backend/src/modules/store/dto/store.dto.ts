@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsBoolean, IsNumber, IsArray, ValidateNested, Min, MaxLength, IsDateString, IsIn, ValidateIf, IsInt } from 'class-validator';
+import { IsString, IsOptional, IsBoolean, IsNumber, IsArray, ValidateNested, Min, MaxLength, IsDateString, IsIn, ValidateIf, IsInt, ArrayMinSize, ArrayMaxSize } from 'class-validator';
 import { Type } from 'class-transformer';
 import { IsUUID } from '../../../common/uuid-loose.validator';
 
@@ -985,34 +985,44 @@ export class CreateTransferNoteLineDto {
   remarks?: string;
 }
 
+/** The STN number and both divisions are set by the server. */
 export class CreateTransferNoteDto {
-  @IsString()
-  @MaxLength(50)
-  mtnNumber!: string;
-
   @IsUUID()
   fromStoreId!: string;
 
   @IsUUID()
   toStoreId!: string;
 
-  @IsOptional()
-  @IsUUID()
-  fromDivisionId?: string;
-
-  @IsOptional()
-  @IsUUID()
-  toDivisionId?: string;
-
   @IsDateString()
   transferDate!: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   purpose?: string;
 
   @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
   @ValidateNested({ each: true })
   @Type(() => CreateTransferNoteLineDto)
   lines!: CreateTransferNoteLineDto[];
+}
+
+export class TransferStockQueryDto {
+  @IsUUID()
+  fromStoreId!: string;
+
+  @IsOptional()
+  @IsUUID()
+  toStoreId?: string;
+
+  /** Comma-separated item ids. Without it, the items the source store can send are searched. */
+  @IsOptional()
+  @IsString()
+  itemIds?: string;
+
+  @IsOptional()
+  @IsString()
+  search?: string;
 }

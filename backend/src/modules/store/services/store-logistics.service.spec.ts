@@ -9,7 +9,6 @@ import { StoreTransferNote } from '../entities/store-transfer-note.entity';
 import { StoreTransferNoteLine } from '../entities/store-transfer-note-line.entity';
 import { Store } from '../entities/store.entity';
 import { StockLedgerService } from '../../inventory/services/stock-ledger.service';
-import { InventoryBalanceService } from '../../inventory/services/inventory-balance.service';
 
 describe('StoreLogisticsService', () => {
   let service: StoreLogisticsService;
@@ -21,7 +20,6 @@ describe('StoreLogisticsService', () => {
   let mtnLineRepo: any;
   let storeRepo: any;
   let stockLedgerService: { create: jest.Mock };
-  let balanceService: { updateBalance: jest.Mock };
 
   beforeEach(async () => {
     mockManager = {
@@ -60,7 +58,6 @@ describe('StoreLogisticsService', () => {
       findOne: jest.fn(),
     };
     stockLedgerService = { create: jest.fn() };
-    balanceService = { updateBalance: jest.fn() };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -72,7 +69,6 @@ describe('StoreLogisticsService', () => {
         { provide: getRepositoryToken(StoreTransferNoteLine), useValue: mtnLineRepo },
         { provide: getRepositoryToken(Store), useValue: storeRepo },
         { provide: StockLedgerService, useValue: stockLedgerService },
-        { provide: InventoryBalanceService, useValue: balanceService },
       ],
     }).compile();
 
@@ -140,11 +136,10 @@ describe('StoreLogisticsService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('rejects MTN when source and destination stores are identical', async () => {
+  it('rejects a stock transfer when source and destination stores are identical', async () => {
     await expect(
       service.createTransferNote(
         {
-          mtnNumber: 'MTN-001',
           fromStoreId: 'store-1',
           toStoreId: 'store-1',
           transferDate: '2026-11-14',

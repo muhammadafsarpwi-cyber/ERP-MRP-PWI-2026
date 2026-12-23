@@ -198,7 +198,7 @@ export class StoreMaterialTraceService {
       grns,
       issues,
       returns,
-      transfers: ledgerRows.filter((r: any) => r.reference_type === 'STOCK_TRANSFER'),
+      transfers: ledgerRows.filter((r: any) => ['STOCK_TRANSFER', 'STOCK_TRANSFER_NOTE'].includes(r.reference_type)),
       adjustments: ledgerRows.filter((r: any) => r.reference_type === 'STOCK_ADJUSTMENT'),
       reservations: reservations[0]?.list || [],
       ledger,
@@ -388,9 +388,9 @@ export class StoreMaterialTraceService {
     const rows = await this.dataSource.query(
       `SELECT
         (SELECT COALESCE(SUM(CASE WHEN sl.direction = 'IN' THEN sl.quantity ELSE 0 END), 0)::float
-           FROM stock_ledger sl WHERE sl.item_id = $1 AND sl.company_id = $2 AND sl.reference_type = 'STOCK_TRANSFER'${scope ? ` ${scope}` : ''}) AS transfer_in,
+           FROM stock_ledger sl WHERE sl.item_id = $1 AND sl.company_id = $2 AND sl.reference_type IN ('STOCK_TRANSFER', 'STOCK_TRANSFER_NOTE')${scope ? ` ${scope}` : ''}) AS transfer_in,
         (SELECT COALESCE(SUM(CASE WHEN sl.direction = 'OUT' THEN sl.quantity ELSE 0 END), 0)::float
-           FROM stock_ledger sl WHERE sl.item_id = $1 AND sl.company_id = $2 AND sl.reference_type = 'STOCK_TRANSFER'${scope ? ` ${scope}` : ''}) AS transfer_out,
+           FROM stock_ledger sl WHERE sl.item_id = $1 AND sl.company_id = $2 AND sl.reference_type IN ('STOCK_TRANSFER', 'STOCK_TRANSFER_NOTE')${scope ? ` ${scope}` : ''}) AS transfer_out,
         (SELECT COALESCE(SUM(CASE WHEN sl.direction = 'IN' THEN sl.quantity ELSE 0 END), 0)::float
            FROM stock_ledger sl WHERE sl.item_id = $1 AND sl.company_id = $2 AND sl.reference_type = 'STOCK_ADJUSTMENT'${scope ? ` ${scope}` : ''}) AS adjustment_in,
         (SELECT COALESCE(SUM(CASE WHEN sl.direction = 'OUT' THEN sl.quantity ELSE 0 END), 0)::float

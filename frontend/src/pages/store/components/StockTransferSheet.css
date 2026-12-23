@@ -1,0 +1,103 @@
+/* Stock transfer sheet. Colors come from the --sheet-* and --stn-* theme variables set by the component. */
+.stn-route {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px minmax(0, 1fr);
+  align-items: stretch;
+  margin-bottom: 24px;
+}
+.stn-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid var(--sheet-border);
+  border-radius: 12px;
+  background: var(--sheet-tint);
+}
+.stn-card .ant-form-item { margin: 0; }
+.stn-card .ant-form-item-label { padding-bottom: 6px; }
+.stn-balance { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 16px; min-height: 58px; }
+.stn-balance > div { min-width: 0; }
+.stn-balance strong {
+  display: block;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.stn-balance .stn-before { color: var(--sheet-muted); font-weight: 400; }
+.stn-balance small { font-size: 12px; font-weight: 600; color: var(--sheet-muted); }
+.stn-balance > .anticon { padding-bottom: 9px; color: var(--sheet-muted); }
+.stn-idle { color: var(--sheet-muted); align-self: center; }
+
+/* The same slice, at the same scale, leaves one bar and arrives in the other. */
+.stn-level {
+  display: flex;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--stn-rail);
+}
+.stn-level > span { flex: none; background: var(--stn-held); }
+.stn-level > .stn-leaving { background: var(--stn-leaving); }
+.stn-level > .stn-arriving { background: var(--sheet-accent); }
+.stn-note { font-size: 12px; color: var(--sheet-muted); overflow-wrap: anywhere; }
+
+.stn-moving {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 8px;
+  text-align: center;
+  color: var(--stn-accent-text);
+}
+.stn-moving .anticon { font-size: 24px; }
+.stn-moving strong { font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+
+.stn-lines { display: grid; gap: 12px; margin: 0 0 20px; padding: 0; list-style: none; }
+.stn-line {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1.2fr) minmax(0, 1fr) 176px 42px;
+  gap: 12px 20px;
+  align-items: start;
+  padding: 16px;
+  border: 1px solid var(--sheet-border);
+  border-radius: 12px;
+  background: var(--sheet-paper);
+}
+.stn-line.is-active { border-color: var(--sheet-accent); }
+.stn-line > div { min-width: 0; }
+.stn-line :is(.ant-select, .ant-input-number-group-wrapper) { width: 100%; }
+.stn-line .ant-input-number-input { text-align: right; font-weight: 600; }
+.stn-line .ant-slider { margin: 14px 8px 26px; }
+.stn-line .ant-slider-mark-text { font-size: 12px; white-space: nowrap; }
+.stn-line .ant-slider-mark-text:last-child:not(:first-child) { transform: translateX(-100%) !important; }
+.stn-line .ant-slider-mark-text:first-child { transform: none !important; }
+.stn-line-number { margin-top: 32px; font-weight: 600; color: var(--sheet-muted); }
+.stn-line-remove.ant-btn { margin-top: 22px; }
+.stn-line-stock { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 12px; color: var(--sheet-muted); }
+.stn-line-stock b { font-weight: 600; color: var(--sheet-text); }
+.stn-line-stock .stn-problem { color: var(--stn-problem); font-weight: 600; }
+.stn-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin-bottom: 24px; }
+.stn-foot strong { font-size: 16px; font-weight: 700; }
+
+@container (max-width: 880px) {
+  .stn-line { grid-template-columns: minmax(0, 1fr) 176px; }
+  .stn-line-number, .stn-line-remove.ant-btn { margin: 0; }
+  .stn-line-remove.ant-btn { grid-area: 1 / 2; justify-self: end; }
+  .stn-line > :is(.stn-line-item, .stn-line-stock) { grid-column: 1 / -1; }
+}
+@container (max-width: 700px) {
+  .stn-route { grid-template-columns: minmax(0, 1fr); }
+  .stn-moving { flex-direction: row; gap: 12px; padding: 12px 0; }
+  .stn-moving .anticon { transform: rotate(90deg); }
+}
+
+/* Register behind the sheet */
+.stn-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
+.stn-toolbar > .ant-input-affix-wrapper { flex: 1 1 240px; max-width: 360px; }
+.stn-toolbar > .ant-space { margin-left: auto; }
+.stn-register { font-variant-numeric: tabular-nums; }
