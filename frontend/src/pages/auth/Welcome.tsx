@@ -47,7 +47,6 @@ const Welcome: React.FC = () => {
     () => parseCompanyBrandParts(config.companyName),
     [config.companyName],
   );
-  const logoSrc = config.logoUrl || `${process.env.PUBLIC_URL || ''}/logo.png`;
 
   const reducedMotion = useMemo(
     () =>
@@ -211,15 +210,14 @@ const Welcome: React.FC = () => {
 
       {/* Center Stage Executive Dark-Corporate Glass Console */}
       <div className="erp-welcome-panel">
-        {/* Seamless Rounded Metallic Medallion Logo */}
-        <div className="erp-welcome-logo-wrap" title={brand.fullName}>
-          <div className="erp-welcome-logo-badge">
-            <img
-              className="erp-welcome-logo"
-              src={logoSrc}
-              alt={`${brand.monogram} — ${brand.fullName} logo`}
-            />
-          </div>
+        {/* The same gear as in the corner */}
+        <div
+          className="erp-welcome-emblem"
+          style={GEAR_COLORS}
+          role="img"
+          aria-label={`${brand.monogram} — ${brand.fullName} logo`}
+        >
+          <GearEmblem />
         </div>
 
         {/* Executive Brand Reveal & Luminous White / Neon-Cyan-Purple Calligraphy */}

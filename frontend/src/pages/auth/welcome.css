@@ -330,14 +330,18 @@ html[data-theme='light'] .erp-welcome-root {
   display: none;
 }
 
-/* The gear hangs from the ribbon on a tab of the same material. */
-.erp-welcome-gear {
+.erp-welcome-gear,
+.erp-welcome-emblem {
   --pl-ink: var(--w-ink);
   --pl-soft: color-mix(in srgb, var(--pl-accent) 14%, var(--pl-black));
   --pl-steel-high: color-mix(in srgb, var(--pl-accent) 28%, var(--pl-white));
   --pl-steel-mid: color-mix(in srgb, var(--pl-accent) 88%, var(--pl-black));
   --pl-steel-shade: color-mix(in srgb, var(--pl-accent) 60%, var(--pl-black));
   --pl-steel-low: color-mix(in srgb, var(--pl-accent) 26%, var(--pl-black));
+}
+
+/* Up to 1199px the gear hangs from the ribbon on a tab of the same material. */
+.erp-welcome-gear {
   position: fixed;
   z-index: 13;
   top: 0;
@@ -362,6 +366,37 @@ html[data-theme='light'] .erp-welcome-root {
 .erp-welcome-gear .pwi-login-emblem {
   width: 88px;
   height: 88px;
+  fill: var(--pl-ink);
+}
+
+/* Wide screens leave room beside the center panel: the gear stands free, 28px below the 48px ribbon. */
+@media (min-width: 1200px) {
+  .erp-welcome-root .erp-welcome-top-ribbon {
+    padding-left: 32px;
+  }
+  .erp-welcome-gear {
+    top: calc(48px + 28px);
+    left: 32px;
+    padding: 0;
+  }
+  .erp-welcome-gear::before {
+    display: none;
+  }
+  .erp-welcome-gear .pwi-login-emblem {
+    width: 124px;
+    height: 124px;
+  }
+}
+
+/* The gear above the company name in the center panel. */
+.erp-welcome-emblem {
+  display: inline-block;
+  margin-bottom: 6px;
+}
+
+.erp-welcome-emblem .pwi-login-emblem {
+  width: 68px;
+  height: 68px;
   fill: var(--pl-ink);
 }
 
