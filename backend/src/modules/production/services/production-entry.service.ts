@@ -1925,6 +1925,8 @@ addToDept(org, {
       departmentId: string | null;
       departmentName: string | null;
       targetQuantity?: number | null;
+      /** Highest item target when the machine's item targets differ, else null. */
+      targetQuantityMax?: number | null;
       actualQuantity?: number;
       uom?: string | null;
       achievementPercentage?: number | null;
@@ -2020,14 +2022,24 @@ addToDept(org, {
           entryDate,
           machines.map((m) => m.id),
         );
-      } catch {
+      } catch (err) {
+        this.logger.warn(`Machine target lookup failed: ${(err as Error)?.message}`);
         activeTargets = [];
       }
     }
-    const targetsByMachineId = new Map<string, any>();
+    // Shift target per machine. Item targets that differ give a min to max
+    // range; they are alternatives, so they are never added together, and only
+    // targets in the newest target's unit are compared.
+    const targetsByMachineId = new Map<string, { min: number; max: number; uomId: string; uom: any }>();
     for (const t of activeTargets) {
-      if (t.machineId && !targetsByMachineId.has(t.machineId)) {
-        targetsByMachineId.set(t.machineId, t);
+      if (!t.machineId) continue;
+      const qty = Number(t.targetQuantity);
+      const range = targetsByMachineId.get(t.machineId);
+      if (!range) {
+        targetsByMachineId.set(t.machineId, { min: qty, max: qty, uomId: t.uomId, uom: t.uom });
+      } else if (range.uomId === t.uomId) {
+        range.min = Math.min(range.min, qty);
+        range.max = Math.max(range.max, qty);
       }
     }
 
@@ -2046,20 +2058,23 @@ addToDept(org, {
       const targetRecord = targetsByMachineId.get(m.id);
 
       let targetQuantity: number | null = null;
+      let targetQuantityMax: number | null = null;
       let actualQuantity = 0;
       let uom: string | null = null;
+      const useShiftTarget = () => {
+        targetQuantity = targetRecord ? targetRecord.min : null;
+        targetQuantityMax = targetRecord && targetRecord.max > targetRecord.min ? targetRecord.max : null;
+      };
 
       if (hasEntries) {
         actualQuantity = machineEntries.reduce((sum, e) => sum + Number(e.actualQuantity || 0), 0);
         targetQuantity = machineEntries.reduce((sum, e) => sum + Number(e.targetQuantity || 0), 0);
-        if ((!targetQuantity || targetQuantity === 0) && targetRecord?.targetQuantity) {
-          targetQuantity = Number(targetRecord.targetQuantity);
-        }
+        if (!targetQuantity && targetRecord) useShiftTarget();
         const firstWithUom = machineEntries.find((e: any) => e.uom?.code || e.uom?.symbol);
         uom = (firstWithUom as any)?.uom?.code ?? (firstWithUom as any)?.uom?.symbol ?? targetRecord?.uom?.code ?? null;
       } else {
         actualQuantity = 0;
-        targetQuantity = targetRecord ? Number(targetRecord.targetQuantity) : null;
+        useShiftTarget();
         uom = targetRecord?.uom?.code ?? targetRecord?.uom?.symbol ?? null;
       }
 
@@ -2067,7 +2082,8 @@ addToDept(org, {
         ? Number(((actualQuantity / targetQuantity) * 100).toFixed(2))
         : null;
 
-      const variance = targetQuantity !== null
+      // A range has no single figure to be short of until an item is entered.
+      const variance = targetQuantity !== null && targetQuantityMax === null
         ? Number((actualQuantity - targetQuantity).toFixed(4))
         : null;
 
@@ -2136,6 +2152,7 @@ addToDept(org, {
         departmentId: m.departmentId,
         departmentName: m.department?.name ?? null,
         targetQuantity,
+        targetQuantityMax,
         actualQuantity,
         uom,
         achievementPercentage,

@@ -55,6 +55,8 @@ interface MachineStatusRow {
   departmentId: string | null;
   departmentName: string | null;
   targetQuantity?: number | null;
+  /** Highest item target when the machine's item targets differ, else null. */
+  targetQuantityMax?: number | null;
   actualQuantity?: number;
   uom?: string | null;
   achievementPercentage?: number | null;
@@ -1861,6 +1863,14 @@ const HorizontalMachineRow: React.FC<{
 
   const uom = machine.uom || (hasEntries ? machine.entries[0]?.uom : null) || 'KG';
 
+  // Machines with different item targets show the shift range until an item is entered.
+  const targetMax = machine.targetQuantityMax ?? null;
+  const targetText = target === null
+    ? '—'
+    : targetMax !== null && targetMax > target
+      ? `${formatQty(target)}–${formatQty(targetMax)} ${uom}`
+      : `${formatQty(target)} ${uom}`;
+
   const achievement = machine.achievementPercentage !== undefined && machine.achievementPercentage !== null
     ? machine.achievementPercentage
     : target && target > 0
@@ -1869,7 +1879,7 @@ const HorizontalMachineRow: React.FC<{
 
   const variance = machine.variance !== undefined && machine.variance !== null
     ? machine.variance
-    : target !== null && target !== undefined
+    : target !== null && target !== undefined && targetMax === null
       ? Number((production - target).toFixed(4))
       : null;
 
@@ -2041,8 +2051,8 @@ const HorizontalMachineRow: React.FC<{
         >
           <div>
             <div style={{ fontSize: 9.5, color: token.colorTextSecondary, fontWeight: 600, textTransform: 'uppercase' }}>Target</div>
-            <div style={{ fontSize: 12.5, fontWeight: 800, color: token.colorText, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {target !== null ? `${formatQty(target)} ${uom}` : '—'}
+            <div style={{ fontSize: 12.5, fontWeight: 800, color: token.colorText, overflowWrap: 'anywhere', fontVariantNumeric: 'tabular-nums' }}>
+              {targetText}
             </div>
           </div>
           <div style={{ borderLeft: `1px solid ${token.colorBorderSecondary}`, paddingLeft: 7 }}>
@@ -2229,8 +2239,8 @@ const HorizontalMachineRow: React.FC<{
           <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
             <div>
               <div style={{ fontSize: 11, color: token.colorTextSecondary, fontWeight: 600 }}>Target:</div>
-              <div style={{ fontSize: 15, fontWeight: 800, color: token.colorText }}>
-                {target !== null ? `${formatQty(target)} ${uom}` : '—'}
+              <div style={{ fontSize: 15, fontWeight: 800, color: token.colorText, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                {targetText}
               </div>
             </div>
             <div style={{ borderLeft: `1px solid ${token.colorBorderSecondary}`, height: 26 }} />

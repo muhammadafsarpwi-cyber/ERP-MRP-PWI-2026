@@ -99,8 +99,8 @@ describe('deptFleetWhatsApp', () => {
     expect(text).toContain('General Shift (D)');
     expect(text).toContain('ST-01 — Straightener Machine 01');
 
-    // Target and Shortage should NOT be present in machine rows
-    expect(text).not.toContain('*Target:* 63,000 PCS');
+    // Machine rows print the Machine Targets figure, without a Shortage line
+    expect(text).toContain('*Target:* 63,000 PCS');
     expect(text).not.toContain('*Shortage:*');
 
     // Actual, Achievement, Items should be present

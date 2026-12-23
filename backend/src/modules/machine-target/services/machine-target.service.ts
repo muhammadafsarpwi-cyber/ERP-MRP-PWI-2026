@@ -28,6 +28,7 @@ import {
   MachineTargetQueryDto,
   ResolveMachineTargetQueryDto,
 } from '../dto';
+import { TargetMatch, hasEnded, pickTarget, shiftTargets, targetsInForce } from './target-in-force.util';
 
 export const GENERAL_SHIFT_CODE = 'GENERAL';
 
@@ -55,6 +56,8 @@ export function calculateProratedTarget(
 interface EffectiveResolution {
   target: MachineTarget | null;
   usedGeneralFallback: boolean;
+  /** How the target was matched to the item; null when there is no target. */
+  matchedOn?: TargetMatch | null;
 }
 
 // ─── Import (smart upsert) helpers ──────────────────────────────────────────
@@ -570,13 +573,19 @@ export class MachineTargetService {
       calculatedTarget,
       effectiveFrom: t.effectiveFrom,
       effectiveTo: t.effectiveTo,
+      /** The target's end date has passed; it applies until a newer one is set. */
+      periodEnded: hasEnded(t, query.productionDate),
+      matchedOn: resolution.matchedOn ?? null,
+      /** Item the target is configured on; can differ from the produced item. */
+      targetItemId: t.itemId ?? null,
       status: t.status,
     };
   }
 
   /**
-   * Batch lookup active machine targets for a given shift and date.
-   * Powers the production machine cards and status summaries without N+1 queries.
+   * Targets in force for a shift and date, for many machines in one query.
+   * Same rule as `resolveEffectiveEntity`, so the fleet cards and the entry
+   * form read the same Machine Targets rows. Newest first per machine.
    */
   async findActiveTargetsForShift(
     companyId: string,
@@ -584,28 +593,22 @@ export class MachineTargetService {
     date: string,
     machineIds?: string[],
   ): Promise<MachineTarget[]> {
-    const qb = this.targetRepo
-      .createQueryBuilder('mt')
-      .leftJoinAndSelect('mt.uom', 'uom')
-      .where('mt.companyId = :companyId', { companyId })
-      .andWhere('mt.isActive = true')
-      .andWhere('mt.shiftId = :shiftId', { shiftId })
-      .andWhere('mt.status = :status', { status: MachineTargetStatus.ACTIVE })
-      .andWhere('mt.effectiveFrom <= :date', { date })
-      .andWhere('(mt.effectiveTo >= :date OR mt.effectiveTo IS NULL)', { date });
-
-    if (machineIds && machineIds.length > 0) {
-      qb.andWhere('mt.machineId IN (:...machineIds)', { machineIds });
+    if (machineIds && machineIds.length === 0) return [];
+    const rows = await this.loadActiveTargets(companyId, shiftId, date, { machineIds });
+    const byMachine = new Map<string, MachineTarget[]>();
+    for (const r of rows) {
+      const bucket = byMachine.get(r.machineId);
+      if (bucket) bucket.push(r);
+      else byMachine.set(r.machineId, [r]);
     }
-    qb.orderBy('mt.effectiveFrom', 'DESC');
-    return qb.getMany();
+    return [...byMachine.values()].flatMap((bucket) => shiftTargets(targetsInForce(bucket, date), date));
   }
 
   /**
-   * Core resolution used by Production Entry integration.
-   * Deterministic: ACTIVE + is_active + date inside [effective_from, effective_to].
-   * Exactly one row may match — two matches are a configuration error, zero
-   * falls back to the company's GENERAL shift when allowed.
+   * Core resolution used by Production Entry integration. Machine Targets is
+   * the only source: machine + shift (+ item) on the production date, see
+   * `targetsInForce` for end dates and `pickTarget` for the item order. With no
+   * target on the shift it falls back to the company's GENERAL shift when allowed.
    */
   async resolveEffectiveEntity(
     companyId: string,
@@ -616,59 +619,40 @@ export class MachineTargetService {
     uomId?: string,
     itemId?: string,
   ): Promise<EffectiveResolution> {
-    let candidates: MachineTarget[] = [];
+    const none: EffectiveResolution = { target: null, usedGeneralFallback: false, matchedOn: null };
 
-    if (itemId) {
-      // 1. Try item-specific candidate first
-      candidates = await this.findEffectiveCandidates(companyId, machineId, shiftId, productionDate, uomId, itemId);
-      // 2. If no item-specific target, try generic target (itemId IS NULL)
-      if (candidates.length === 0) {
-        candidates = await this.findEffectiveCandidates(companyId, machineId, shiftId, productionDate, uomId, null);
-      }
-      // 3. If machine has only item-scoped targets and none match this item, fall back to any active target on this machine
-      if (candidates.length === 0) {
-        candidates = await this.findEffectiveCandidates(companyId, machineId, shiftId, productionDate, uomId, undefined);
-      }
-    } else {
-      // No item specified yet (initial machine context):
-      // Try generic target (itemId IS NULL) first
-      candidates = await this.findEffectiveCandidates(companyId, machineId, shiftId, productionDate, uomId, null);
-      // If no generic target, fall back to any active target on this machine
-      if (candidates.length === 0) {
-        candidates = await this.findEffectiveCandidates(companyId, machineId, shiftId, productionDate, uomId, undefined);
-      }
-    }
-
-    if (candidates.length >= 1) {
-      return { target: candidates[0], usedGeneralFallback: false };
-    }
-
-    if (!allowGeneralFallback) return { target: null, usedGeneralFallback: false };
+    const onShift = await this.pickForShift(companyId, machineId, shiftId, productionDate, uomId, itemId);
+    if (onShift) return { ...onShift, usedGeneralFallback: false };
+    if (!allowGeneralFallback) return none;
 
     const generalShift = await this.shiftRepo.findOne({
       where: { companyId, shiftCode: GENERAL_SHIFT_CODE },
     });
-    if (!generalShift || generalShift.id === shiftId) {
-      return { target: null, usedGeneralFallback: false };
-    }
+    if (!generalShift || generalShift.id === shiftId) return none;
 
-    // GENERAL shift fallback
-    if (itemId) {
-      candidates = await this.findEffectiveCandidates(companyId, machineId, generalShift.id, productionDate, uomId, itemId);
-      if (candidates.length === 0) {
-        candidates = await this.findEffectiveCandidates(companyId, machineId, generalShift.id, productionDate, uomId, null);
-      }
-      if (candidates.length === 0) {
-        candidates = await this.findEffectiveCandidates(companyId, machineId, generalShift.id, productionDate, uomId, undefined);
-      }
-    } else {
-      candidates = await this.findEffectiveCandidates(companyId, machineId, generalShift.id, productionDate, uomId, null);
-      if (candidates.length === 0) {
-        candidates = await this.findEffectiveCandidates(companyId, machineId, generalShift.id, productionDate, uomId, undefined);
-      }
-    }
+    const onGeneral = await this.pickForShift(companyId, machineId, generalShift.id, productionDate, uomId, itemId);
+    return onGeneral ? { ...onGeneral, usedGeneralFallback: true } : none;
+  }
 
-    return { target: candidates[0] ?? null, usedGeneralFallback: !!candidates[0] };
+  private async pickForShift(
+    companyId: string,
+    machineId: string,
+    shiftId: string,
+    date: string,
+    uomId?: string,
+    itemId?: string,
+  ): Promise<{ target: MachineTarget; matchedOn: TargetMatch } | null> {
+    const rows = await this.loadActiveTargets(companyId, shiftId, date, { machineIds: [machineId], uomId });
+    const inForce = targetsInForce(rows, date);
+    if (inForce.length === 0) return null;
+
+    // The production-in items only matter when the item has no target of its own.
+    let inputItemIds: Array<string | null | undefined> = [];
+    if (itemId && !inForce.some((t) => t.itemId === itemId)) {
+      const item = await this.itemRepo.findOne({ where: { id: itemId, companyId } });
+      inputItemIds = [item?.productionInItemId, item?.productionInItemId2, item?.productionInItemId3];
+    }
+    return pickTarget(inForce, itemId, inputItemIds);
   }
 
   // ─── Validation helpers ─────────────────────────────────────────────────────
@@ -1290,35 +1274,26 @@ export class MachineTargetService {
     };
   }
 
-  private async findEffectiveCandidates(
+  /**
+   * Switched-on ACTIVE rows of a shift that have started by `date`. Rows past
+   * their end date are included: `targetsInForce` decides which ones still apply.
+   */
+  private async loadActiveTargets(
     companyId: string,
-    machineId: string,
     shiftId: string,
-    productionDate: string,
-    uomId?: string,
-    itemId?: string | null,
+    date: string,
+    scope: { machineIds?: string[]; uomId?: string },
   ): Promise<MachineTarget[]> {
     const qb = this.targetRepo
       .createQueryBuilder('mt')
       .leftJoinAndSelect('mt.uom', 'uom')
-      .leftJoinAndSelect('mt.shift', 'shift')
       .where('mt.companyId = :companyId', { companyId })
-      .andWhere('mt.machineId = :machineId', { machineId })
-      .andWhere('mt.shiftId = :shiftId', { shiftId });
-    if (uomId) qb.andWhere('mt.uomId = :uomId', { uomId });
-    if (itemId !== undefined) {
-      if (itemId === null) {
-        qb.andWhere('mt.itemId IS NULL');
-      } else {
-        qb.andWhere('mt.itemId = :itemId', { itemId });
-      }
-    }
-    qb.andWhere('mt.status = :status', { status: MachineTargetStatus.ACTIVE })
+      .andWhere('mt.shiftId = :shiftId', { shiftId })
+      .andWhere('mt.status = :status', { status: MachineTargetStatus.ACTIVE })
       .andWhere('mt.isActive = true')
-      .andWhere('mt.effectiveFrom <= :date', { date: productionDate })
-      .andWhere('(mt.effectiveTo >= :date2 OR mt.effectiveTo IS NULL)', { date2: productionDate })
-      .orderBy('mt.effectiveFrom', 'DESC')
-      .take(2);
-    return qb.getMany();
+      .andWhere('mt.effectiveFrom <= :date', { date });
+    if (scope.machineIds) qb.andWhere('mt.machineId IN (:...machineIds)', { machineIds: scope.machineIds });
+    if (scope.uomId) qb.andWhere('mt.uomId = :uomId', { uomId: scope.uomId });
+    return qb.orderBy('mt.effectiveFrom', 'DESC').getMany();
   }
 }

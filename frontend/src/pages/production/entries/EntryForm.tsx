@@ -189,6 +189,10 @@ interface MachineTargetResolution {
   } | null;
   effectiveFrom: string;
   effectiveTo: string | null;
+  /** The target's end date has passed; it applies until a newer one is set. */
+  periodEnded?: boolean;
+  /** Item the target is configured on; can be the input wire of the produced item. */
+  targetItemId?: string | null;
 }
 
 /** Same pro-rating formula as the backend's calculateProratedTarget(). */
@@ -845,17 +849,23 @@ const EntryForm: React.FC<EntryFormProps> = ({
           ...(opts?.itemId ? { itemId: opts.itemId } : {}),
         },
       );
+      // A slower answer for an earlier item must not replace the current target.
+      if (lastResolvedKeyRef.current !== key) return;
       setMtResolution(res.data);
       // The machine target's UOM is authoritative for the entry (server enforces it).
       if (res.data.uom?.id) form.setFieldValue('uomId', res.data.uom.id);
     } catch (err: unknown) {
+      if (lastResolvedKeyRef.current !== key) return;
       const axiosErr = err as { response?: { data?: { message?: string | string[] } } };
       const msg = Array.isArray(axiosErr.response?.data?.message)
         ? axiosErr.response!.data!.message!.join(', ')
         : axiosErr.response?.data?.message ?? 'Failed to resolve the machine target';
       setMtError(String(msg));
+      // Never keep showing the target of the previously selected item.
+      setMtResolution(null);
+      lastResolvedKeyRef.current = '';
     } finally {
-      setResolvingMt(false);
+      if (lastResolvedKeyRef.current === key || lastResolvedKeyRef.current === '') setResolvingMt(false);
     }
   }, [form]);
 
@@ -1554,6 +1564,12 @@ const EntryForm: React.FC<EntryFormProps> = ({
     return () => { active = false; };
   }, [mode, entry?.machineId, ctxIds.machineId]);
 
+  // A target set on the input material (flattening targets sit on the wire)
+  // belongs to the department items produced from that material.
+  const itemsMadeFrom = useCallback((inputItemId: string): ItemLk[] => departmentItems.filter((i) =>
+    i.productionInItemId === inputItemId || i.productionInItemId2 === inputItemId || i.productionInItemId3 === inputItemId,
+  ), [departmentItems]);
+
   const machineTargetItems = useMemo(() => {
     if (!machineTargets.length) return [];
     const seen = new Set<string>();
@@ -1577,10 +1593,16 @@ const EntryForm: React.FC<EntryFormProps> = ({
           wireSizeMm: mt.item.wireSizeMm ?? null,
           isManufacturable: true,
         } as any);
+      } else {
+        for (const made of itemsMadeFrom(itId)) {
+          if (seen.has(made.id)) continue;
+          seen.add(made.id);
+          result.push(made);
+        }
       }
     }
     return result;
-  }, [machineTargets, departmentItems, lookups.items, effectiveDeptId, isProductionItem]);
+  }, [machineTargets, departmentItems, lookups.items, effectiveDeptId, isProductionItem, itemsMadeFrom]);
 
   const selectedItem = useMemo(
     () => (machineTargetItems.find((i) => i.id === itemId)) || departmentItems.find((i) => i.id === itemId) || lookups.items.find((i) => i.id === itemId) || null,
@@ -1677,7 +1699,8 @@ const EntryForm: React.FC<EntryFormProps> = ({
       const defaultItem = (resolvedTargetItemId && (
         machineTargetItems.find((i) => i.id === resolvedTargetItemId) ||
         departmentItems.find((i) => i.id === resolvedTargetItemId) ||
-        lookups.items.find((i) => i.id === resolvedTargetItemId)
+        itemsMadeFrom(resolvedTargetItemId)[0] ||
+        lookups.items.find((i) => i.id === resolvedTargetItemId && isProductionItem(i, effectiveDeptId))
       )) || machineTargetItems[0] || departmentItems[0];
 
       if (!defaultItem) return;
@@ -1699,7 +1722,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
         form.setFieldValue('itemId', defaultItem.id);
       }
     }
-  }, [mode, machineTargetItems, departmentItems, machineLinked, mtResolution, isFullDowntime, form, lookups.items]);
+  }, [mode, machineTargetItems, departmentItems, itemsMadeFrom, isProductionItem, effectiveDeptId, machineLinked, mtResolution, isFullDowntime, form, lookups.items]);
 
   const operatorOptions = useMemo(() => {
     const list = lookups.employeesForDepartment(effectiveDeptId);
@@ -4870,6 +4893,11 @@ const EntryForm: React.FC<EntryFormProps> = ({
                       )}
                     </dl>
                   </div>
+                  {machineLinked && mtResolution?.periodEnded && mtResolution.effectiveTo && (
+                    <Text type="secondary" style={{ fontSize: token.fontSizeSM }}>
+                      This target&apos;s end date was {dayjs(mtResolution.effectiveTo).format('DD MMM YYYY')}. It applies until a newer one is set in Machine Targets.
+                    </Text>
+                  )}
 
                   {/* Secondary KPI Row: Rejection % Ring & Weights (KG Perspective) */}
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>

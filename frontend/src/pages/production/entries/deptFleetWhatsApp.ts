@@ -40,6 +40,8 @@ export interface MachineStatusRow {
   departmentId: string | null;
   departmentName: string | null;
   targetQuantity?: number | null;
+  /** Highest item target when the machine's item targets differ, else null. */
+  targetQuantityMax?: number | null;
   actualQuantity?: number;
   uom?: string | null;
   achievementPercentage?: number | null;
@@ -210,6 +212,13 @@ export function buildDepartmentFleetWhatsAppText(params: DeptFleetWhatsAppParams
       );
       machineRows.push(`   *Operator:* ${operators.length > 0 ? operators.join(', ') : '—'}`);
     }
+    const targetMax = Number(m.targetQuantityMax ?? 0);
+    const targetText = target <= 0
+      ? '—'
+      : targetMax > target
+        ? `${formatNumber(target, 0)}–${formatNumber(targetMax, 0)} ${uom}`
+        : `${formatNumber(target, 0)} ${uom}`;
+    machineRows.push(`   *Target:* ${targetText}`);
     machineRows.push(`   *Actual:* ${formatNumber(actual, 0)} ${uom}`);
     machineRows.push(`   *Achievement:* ${achievement.toFixed(2)}% ${achTone}`);
 

@@ -1,3 +1,4 @@
+import { targetsInForce } from './target-in-force.util';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
@@ -267,11 +268,12 @@ describe('MachineTargetService — resolution', () => {
     ).rejects.toThrow(/No active target is configured/);
   });
 
-  it('errors on ambiguous configuration instead of picking randomly', async () => {
+  it('picks the same row every time when two rows tie', async () => {
+    const query = { machineId: MACHINE, shiftId: SHIFT, productionDate: '2026-08-10' } as any;
+    resolveQb([targetRow({ id: 'mt-b' }), targetRow({ id: 'mt-a' })]);
+    expect((await service.resolve(query, COMPANY)).effectiveTargetRecordId).toBe('mt-a');
     resolveQb([targetRow({ id: 'mt-a' }), targetRow({ id: 'mt-b' })]);
-    await expect(
-      service.resolve({ machineId: MACHINE, shiftId: SHIFT, productionDate: '2026-08-10' } as any, COMPANY),
-    ).rejects.toThrow(/Ambiguous/);
+    expect((await service.resolve(query, COMPANY)).effectiveTargetRecordId).toBe('mt-a');
   });
 
   it('honours allowGeneralFallback=false (no silent cross-shift use)', async () => {
@@ -439,17 +441,35 @@ describe('MachineTargetService � PROMPT-10 resolve with item', () => {
     expect(res.usedGeneralFallback).toBe(false);
   });
 
-  it('forwards the itemId filter into the effective-candidate query', async () => {
-    const qb = resolveQb([targetRow()]);
+  it('prefers the target of the requested item over newer targets of other items', async () => {
+    resolveQb([
+      targetRow({ id: 'mt-other', itemId: 'item-other', targetQuantity: '9000', effectiveFrom: '2026-08-05' }),
+      targetRow({ id: 'mt-item', itemId: ITEM }),
+    ]);
     shiftRepo.findOne.mockResolvedValue({ id: SHIFT, companyId: COMPANY, shiftCode: 'SHIFT-A' });
     itemRepo.findOne.mockResolvedValue(activeItem());
 
-    await service.resolve(
+    const res = await service.resolve(
       { machineId: MACHINE, shiftId: SHIFT, itemId: ITEM, productionDate: '2026-08-10' } as any,
       COMPANY,
     );
-    const paramCalls = qb.andWhere.mock.calls.map((c: any[]) => c[1]);
-    expect(paramCalls.some((p: any) => p && p.itemId === ITEM)).toBe(true);
+    expect(res.effectiveTargetRecordId).toBe('mt-item');
+    expect(res.matchedOn).toBe('ITEM');
+  });
+
+  it('uses the target of the input wire after its end date (FT-05: 150 KG, ended 01 Oct)', async () => {
+    resolveQb([
+      targetRow({ id: 'mt-wire', itemId: 'wire', targetQuantity: '150', effectiveFrom: '2026-09-01', effectiveTo: '2026-10-01' }),
+    ]);
+    itemRepo.findOne.mockResolvedValue(activeItem({ productionInItemId: 'wire' }));
+
+    const res = await service.resolve(
+      { machineId: MACHINE, shiftId: SHIFT, itemId: ITEM, productionDate: '2026-12-23' } as any,
+      COMPANY,
+    );
+    expect(res.standardTarget).toBe(150);
+    expect(res.matchedOn).toBe('INPUT_ITEM');
+    expect(res.periodEnded).toBe(true);
   });
 
   it('falls back to the GENERAL shift for the same item when needed', async () => {
@@ -464,6 +484,27 @@ describe('MachineTargetService � PROMPT-10 resolve with item', () => {
     expect(res.usedGeneralFallback).toBe(true);
     expect(res.calculatedTarget).toBe(7500);
     expect(res.targetPerHour).toBe(625);
+  });
+});
+
+describe('targetsInForce', () => {
+  const row = (id: string, itemId: string | null, effectiveFrom: string, effectiveTo: string | null = null) =>
+    ({ id, itemId, effectiveFrom, effectiveTo });
+  const ids = (rows: any[], date: string) => targetsInForce(rows, date).map((r) => r.id);
+
+  it('keeps an ended target until something newer replaces it', () => {
+    expect(ids([row('a', 'x', '2026-09-01', '2026-10-01')], '2026-12-23')).toEqual(['a']);
+    expect(ids([row('a', 'x', '2026-09-01', '2026-10-01'), row('b', 'x', '2026-10-02')], '2026-12-23')).toEqual(['b']);
+    expect(ids([row('a', 'x', '2026-09-01', '2026-10-01'), row('g', null, '2026-10-02')], '2026-12-23')).toEqual(['g']);
+  });
+
+  it('does not let an older generic target replace a newer ended item target', () => {
+    const rows = [row('a', 'x', '2026-09-01', '2026-10-01'), row('g', null, '2026-08-23')];
+    expect(ids(rows, '2026-12-23')).toEqual(['g', 'a']);
+  });
+
+  it('ignores targets that have not started', () => {
+    expect(ids([row('a', 'x', '2026-12-24')], '2026-12-23')).toEqual([]);
   });
 });
 
