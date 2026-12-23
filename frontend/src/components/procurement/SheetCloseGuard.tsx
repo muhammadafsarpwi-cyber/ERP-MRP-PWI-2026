@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Button, Modal, theme } from 'antd';
+import './EngineeringSheetForm.css';
 
 const SheetClose = createContext<(() => void) | undefined>(undefined);
 
@@ -17,10 +18,16 @@ export function SheetCloseGuard({ open, onClose, children }: {
   return <SheetClose.Provider value={requestClose}>
     {children(requestClose)}
     <Modal title="Close Form" open={open && asking} onCancel={keepEditing} centered width={420} zIndex={2500}
-      footer={[
-        <Button key="keep" autoFocus onClick={keepEditing}>Keep Editing</Button>,
-        <Button key="discard" type="primary" danger onClick={() => { setAsking(false); onClose(); }}>Discard & Close</Button>,
-      ]}>
+      wrapClassName="erp-sheet-confirm-wrap sheet-close-guard"
+      styles={{ wrapper: {
+        '--guard-error': token.colorError,
+        '--guard-surface': token.colorBgContainer,
+        '--guard-solid-text': token.colorTextLightSolid,
+      } as React.CSSProperties }}
+      footer={<div className="sheet-close-actions">
+        <Button autoFocus onClick={keepEditing}>Keep Editing</Button>
+        <Button danger className="sheet-discard" onClick={() => { setAsking(false); onClose(); }}>Discard & Close</Button>
+      </div>}>
       <span style={{ color: token.colorTextSecondary }}>
         Are you sure you want to close this form? Any unsaved entries will be lost.
       </span>

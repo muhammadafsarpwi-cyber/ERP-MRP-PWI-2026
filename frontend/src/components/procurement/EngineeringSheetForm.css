@@ -306,3 +306,32 @@
   .po-sheet-line > :is(.po-sheet-discount, .po-sheet-tax) { grid-column: auto; }
   .po-sheet-item, .po-sheet-amount, .po-sheet-line > .sheet-stock { grid-column: 1 / -1; }
 }
+
+/* Close Form question. Colors come from the theme variables that SheetCloseGuard sets. */
+.sheet-close-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
+.sheet-close-guard .sheet-close-actions .ant-btn {
+  height: 42px;
+  padding: 0 22px;
+  border-radius: 8px;
+  font-weight: 600;
+}
+.sheet-close-guard .sheet-close-actions .ant-btn.sheet-discard {
+  border: 1.5px solid var(--guard-error);
+  background: var(--guard-surface);
+  color: var(--guard-error);
+  box-shadow: none;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+.sheet-close-guard .sheet-close-actions .ant-btn.sheet-discard:not(:disabled):is(:hover, :active) {
+  border-color: var(--guard-error);
+  background: var(--guard-error);
+  color: var(--guard-solid-text);
+}
+/* One close icon: only the button reacts to the pointer, not the two elements inside it. */
+.sheet-close-guard .ant-modal-close :is(.ant-modal-close-x, .anticon) {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet-close-guard .sheet-close-actions .ant-btn.sheet-discard { transition: none; }
+}
