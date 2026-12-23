@@ -1,4 +1,5 @@
 import { computeMaintenanceKpis, jobCardDowntimeMinutes } from './maintenance-kpi.util';
+import { parsePktDateTime, recordDowntime } from './job-card-downtime.util';
 import {
   componentLifeAlarm,
   convertProductionToLifeUnit,
@@ -13,6 +14,21 @@ describe('Maintenance Phase 2 - KPIs read CLOSED, downtime from Reported At', ()
     expect(jobCardDowntimeMinutes({ machineId: 'm', maintenanceType: 'BREAKDOWN', currentStatus: 'CLOSED', requestedAt: t(0), closedAt: t(5) })).toBe(300);
     expect(jobCardDowntimeMinutes({ machineId: 'm', maintenanceType: 'BREAKDOWN', currentStatus: 'APPROVED', requestedAt: t(0), approvedAt: t(2) })).toBe(120);
     expect(jobCardDowntimeMinutes({ machineId: 'm', maintenanceType: 'BREAKDOWN', currentStatus: 'IN_PROGRESS', requestedAt: t(0), completedAt: t(2) })).toBeNull();
+  });
+
+  it('measures to the entered closing time, not to the approval the next day', () => {
+    const card = { machineId: 'm', maintenanceType: 'BREAKDOWN', currentStatus: 'CLOSED', requestedAt: t(0) };
+    expect(jobCardDowntimeMinutes({ ...card, closedAt: t(2), approvedAt: t(30) })).toBe(120);
+    // Closed before closed_at followed the entered time: closed_at holds the approval time.
+    expect(jobCardDowntimeMinutes({ ...card, closedAt: t(30), approvedAt: t(30), downtimeEnd: t(2) })).toBe(120);
+  });
+
+  it('records downtime and reads a time without an offset as Pakistan time', () => {
+    const card: any = { requestedAt: t(0) };
+    recordDowntime(card, new Date(t(2)));
+    expect(card).toMatchObject({ downtimeStart: new Date(t(0)), downtimeEnd: new Date(t(2)), downtimeMinutes: 120 });
+    expect(parsePktDateTime('2026-12-22T20:00').toISOString()).toBe('2026-12-22T15:00:00.000Z');
+    expect(parsePktDateTime('2026-12-22T15:00:00.000Z').toISOString()).toBe('2026-12-22T15:00:00.000Z');
   });
 
   it('computes MTTR, MTBF and Availability from closed failures', () => {

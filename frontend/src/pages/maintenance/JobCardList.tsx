@@ -25,6 +25,7 @@ import { askReason } from '../../utils/askReason';
 import { confirmJobCardCost } from './jobCardCost';
 import { TimeMetricsInline } from './JobCardTimeBreakdown';
 import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
+import { downtimeEndMs, jobCardDowntimeMinutes } from './jobCardDowntime';
 import { JobCardViewModal } from './JobCardViewModal';
 import {
   JOB_CARD_BASE, JOB_CARD_STATUSES, JOB_CARD_PRIORITIES, MAINTENANCE_TYPES,
@@ -170,6 +171,18 @@ const technicianNames = (r: JobCard) => {
 
 const formatDuration = (minutes: number): string => (minutes < 1 ? '< 1m' : formatHoursMinutes(minutes));
 
+const pktDateTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Karachi', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+const pktText = (v: string | number | null | undefined) => (v ? `${pktDateTime.format(new Date(v)).replace(',', '')} PKT` : '');
+
+/** Closing time and downtime of an exported row: locked once the work is finished, marked as running before that. */
+const exportTimes = (card: JobCard): [string, string] => {
+  const end = downtimeEndMs(card);
+  const minutes = jobCardDowntimeMinutes(card);
+  return [pktText(end), minutes == null ? '' : `${formatDuration(minutes)}${end == null ? ' (running)' : ''}`];
+};
+
 const JobCardDowntimeCell: React.FC<{ card: JobCard }> = ({ card }) => (
   <>
     <JobCardDowntime card={card} />
@@ -180,13 +193,12 @@ const JobCardDowntimeCell: React.FC<{ card: JobCard }> = ({ card }) => (
 const JobCardDowntime: React.FC<{ card: JobCard }> = ({ card }) => {
   const reqTime = card.requestedAt ? new Date(card.requestedAt).getTime() : null;
   const startTime = card.startedAt ? new Date(card.startedAt).getTime() : null;
-  const endTime = (card.completedAt || card.closedAt) ? new Date(card.completedAt || card.closedAt).getTime() : null;
+  const endTime = downtimeEndMs(card);
   const now = Date.now();
 
-  const isClosed = ['CLOSED', 'APPROVED', 'VERIFIED', 'COMPLETED', 'PENDING_VERIFICATION'].includes(card.currentStatus);
   const isStarted = ['IN_PROGRESS', 'WAITING_FOR_PARTS', 'ON_HOLD'].includes(card.currentStatus);
 
-  if (isClosed && startTime && endTime) {
+  if (startTime && endTime) {
     const repairMins = Math.max(0, Math.round((endTime - startTime) / 60000));
     const totalDownMins = reqTime ? Math.max(0, Math.round((endTime - reqTime) / 60000)) : repairMins;
     return (
@@ -1095,11 +1107,11 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
     try {
       const dataList = await buildExportRows();
       if (!dataList.length) { message.info('No job cards to export'); return; }
-      const header = ['Job Card No', 'Machine', 'Machine Code', 'Complaint', 'Maintenance Type', 'Priority', 'Technicians', 'Department', 'Status', 'Requested'];
+      const header = ['Job Card No', 'Machine', 'Machine Code', 'Complaint', 'Maintenance Type', 'Priority', 'Technicians', 'Department', 'Status', 'Requested', 'Work Completed / Closed', 'Downtime'];
       const esc = (v: any) => { const s = v == null ? '' : String(v); return `"${s.replace(/"/g, '""')}"`; };
       const lines = dataList.map(r => {
         const m = machineDisplay(r);
-        return [r.jobCardNo, m.name, m.code, r.complaint, r.maintenanceType, r.priority, technicianNames(r), r.assignedDepartment?.name || '', r.currentStatus, r.requestedAt ? new Date(r.requestedAt).toLocaleString() : ''].map(esc).join(',');
+        return [r.jobCardNo, m.name, m.code, r.complaint, r.maintenanceType, r.priority, technicianNames(r), r.assignedDepartment?.name || '', r.currentStatus, pktText(r.requestedAt), ...exportTimes(r)].map(esc).join(',');
       });
       const blob = new Blob(['\uFEFF' + [header.join(','), ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
@@ -1119,8 +1131,8 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
       doc.text('Maintenance Job Cards', 40, 40);
       doc.setFontSize(9);
       doc.setTextColor(120);
-      doc.text(`Generated ${new Date().toLocaleString()} \u00B7 ${dataList.length} record(s)`, 40, 55);
-      const head = [['Job Card No', 'Machine', 'Code', 'Complaint', 'Type', 'Priority', 'Assigned To', 'Department', 'Status', 'Requested']];
+      doc.text(`Generated ${pktText(Date.now())} \u00B7 ${dataList.length} record(s)`, 40, 55);
+      const head = [['Job Card No', 'Machine', 'Code', 'Complaint', 'Type', 'Priority', 'Assigned To', 'Department', 'Status', 'Requested', 'Completed / Closed', 'Downtime']];
       const body = dataList.map(r => {
         const m = machineDisplay(r);
         return [
@@ -1133,8 +1145,9 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
           technicianNames(r),
           r.assignedDepartment?.name || '',
           label(r.currentStatus).replace(/_/g, ' '),
-          r.requestedAt ? new Date(r.requestedAt).toLocaleString() : '',
-  ];
+          pktText(r.requestedAt),
+          ...exportTimes(r),
+        ];
 
       });
       autoTable(doc, { head, body, startY: 70, styles: { fontSize: 8, cellPadding: 4 }, headStyles: { fillColor: [31, 41, 55], textColor: 255 }, alternateRowStyles: { fillColor: [245, 245, 245] } });
@@ -1155,9 +1168,10 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
     if (!dataList.length) { message.info('No job cards to export'); return; }
     const rowHtml = dataList.map(r => {
       const m = machineDisplay(r);
-      return `<tr><td>${(r.jobCardNo || '').replace(/[<>&]/g, '')}</td><td>${m.name.replace(/[<>&]/g, '')}</td><td>${m.code.replace(/[<>&]/g, '')}</td><td>${(r.complaint || '').replace(/[<>&]/g, '')}</td><td>${(r.maintenanceType || '').replace(/_/g, ' ')}</td><td>${(r.priority || '').replace(/[<>&]/g, '')}</td><td>${technicianNames(r).replace(/[<>&]/g, '')}</td><td>${((r.assignedDepartment?.name) || '').replace(/[<>&]/g, '')}</td><td>${(r.currentStatus || '').replace(/_/g, ' ')}</td></tr>`;
+      const [closedText, downtimeText] = exportTimes(r);
+      return `<tr><td>${(r.jobCardNo || '').replace(/[<>&]/g, '')}</td><td>${m.name.replace(/[<>&]/g, '')}</td><td>${m.code.replace(/[<>&]/g, '')}</td><td>${(r.complaint || '').replace(/[<>&]/g, '')}</td><td>${(r.maintenanceType || '').replace(/_/g, ' ')}</td><td>${(r.priority || '').replace(/[<>&]/g, '')}</td><td>${technicianNames(r).replace(/[<>&]/g, '')}</td><td>${((r.assignedDepartment?.name) || '').replace(/[<>&]/g, '')}</td><td>${(r.currentStatus || '').replace(/_/g, ' ')}</td><td>${pktText(r.requestedAt)}</td><td>${closedText}</td><td>${downtimeText.replace('<', '&lt;')}</td></tr>`;
     }).join('');
-    const html = `<!doctype html><html><head><title>Maintenance Job Cards</title><style>body{font-family:Arial,sans-serif;margin:24px}h1{font-size:20px;margin-bottom:4px}p{color:#555;margin-bottom:16px}table{border-collapse:collapse;width:100%;font-size:12px}th,td{border:1px solid #ccc;padding:6px 8px;text-align:left}th{background:#f0f0f0}th,tbody tr:nth-child(even){background:#fafafa}@media print{@page{size:landscape;margin:12mm}}</style></head><body><h1>Maintenance Job Cards</h1><p>Generated ${new Date().toLocaleString()} · ${dataList.length} record(s)</p><table><thead><tr><th>Job Card No</th><th>Machine</th><th>Code</th><th>Complaint</th><th>Type</th><th>Priority</th><th>Technicians</th><th>Department</th><th>Status</th></tr></thead><tbody>${rowHtml}</tbody></table><script>window.onload=function(){window.print();}</script></body></html>`;
+    const html = `<!doctype html><html><head><title>Maintenance Job Cards</title><style>body{font-family:Arial,sans-serif;margin:24px}h1{font-size:20px;margin-bottom:4px}p{color:#555;margin-bottom:16px}table{border-collapse:collapse;width:100%;font-size:12px}th,td{border:1px solid #ccc;padding:6px 8px;text-align:left}th{background:#f0f0f0}th,tbody tr:nth-child(even){background:#fafafa}@media print{@page{size:landscape;margin:12mm}}</style></head><body><h1>Maintenance Job Cards</h1><p>Generated ${pktText(Date.now())} · ${dataList.length} record(s)</p><table><thead><tr><th>Job Card No</th><th>Machine</th><th>Code</th><th>Complaint</th><th>Type</th><th>Priority</th><th>Technicians</th><th>Department</th><th>Status</th><th>Requested</th><th>Completed / Closed</th><th>Downtime</th></tr></thead><tbody>${rowHtml}</tbody></table><script>window.onload=function(){window.print();}</script></body></html>`;
     const blob = new Blob([html], { type: 'text/html' });
     const url = URL.createObjectURL(blob);
     const w = window.open(url, '_blank');

@@ -6,16 +6,18 @@
  *  - Waiting for parts : total time spent in WAITING_FOR_PARTS
  *  - On hold           : total time spent in ON_HOLD
  *  - Active working    : total time spent in IN_PROGRESS
- *  - Total closure     : reported -> closed / cancelled (or now while still open)
+ *  - Total closure     : reported -> entered closing time / cancelled (or now while work is still open)
  *
  * All durations are whole minutes. Pure function so it can be unit tested.
  */
+
+import { downtimeEndMs, isWorkFinished } from './job-card-downtime.util';
 
 export interface JobCardTimeMetrics {
   reportedAt: string | null;
   startedAt: string | null;
   endedAt: string | null;
-  /** True while the card is still open: durations run until "now". */
+  /** True while the work is still open: durations run until "now". */
   ongoing: boolean;
   waitingMinutes: number;
   partsHoldMinutes: number;
@@ -32,6 +34,7 @@ export interface TimeMetricsCard {
   closedAt?: Date | string | null;
   approvedAt?: Date | string | null;
   cancelledAt?: Date | string | null;
+  downtimeEnd?: Date | string | null;
   currentStatus?: string | null;
 }
 
@@ -39,8 +42,6 @@ export interface TimeMetricsHistoryRow {
   toStatus: string;
   createdAt: Date | string;
 }
-
-const END_STATUSES = ['CLOSED', 'CANCELLED', 'APPROVED'];
 
 const ms = (v: Date | string | null | undefined): number | null => {
   if (!v) return null;
@@ -57,9 +58,8 @@ export function computeJobCardTimeMetrics(
 ): JobCardTimeMetrics {
   const reported = ms(card.requestedAt) ?? ms(card.createdAt);
   const status = String(card.currentStatus || '').toUpperCase();
-  const ended = END_STATUSES.includes(status);
-  const endTs = ended ? ms(card.cancelledAt) ?? ms(card.closedAt) ?? ms(card.approvedAt) : null;
-  const ongoing = !ended || endTs === null;
+  const endTs = status === 'CANCELLED' ? ms(card.cancelledAt) : isWorkFinished(status) ? downtimeEndMs(card) : null;
+  const ongoing = endTs === null;
   const horizon = endTs ?? now.getTime();
 
   const rows = (history || [])
@@ -71,7 +71,7 @@ export function computeJobCardTimeMetrics(
 
   const totals: Record<string, number> = {};
   rows.forEach((row, i) => {
-    const until = i + 1 < rows.length ? rows[i + 1].at : horizon;
+    const until = Math.min(i + 1 < rows.length ? rows[i + 1].at : horizon, horizon);
     if (until > row.at) totals[row.status] = (totals[row.status] || 0) + (until - row.at);
   });
   const total = (s: string) => Math.round((totals[s] || 0) / 60000);

@@ -510,6 +510,34 @@ describe('MaintenanceJobCardService - Phase 1 (C1 / C2 / C3)', () => {
     });
   });
 
+  describe('Work Completed / Closed Date & Time', () => {
+    beforeEach(() => {
+      Object.assign(card, {
+        currentStatus: JobCardStatus.PENDING_VERIFICATION,
+        requestedAt: new Date('2026-12-01T09:00:00Z'),
+        startedAt: new Date('2026-12-01T09:30:00Z'),
+        completedAt: new Date('2026-12-01T11:15:00Z'),
+      });
+      jest.spyOn(service as any, 'confirmCostForClose').mockResolvedValue('');
+    });
+    const saved = () => repos.get(MaintenanceJobCard).save.mock.calls[0][0];
+
+    it('approving later keeps the entered completion time as the closing time', async () => {
+      await service.verify('jc-1', 'u', undefined, {});
+      expect(saved()).toMatchObject({ closedAt: card.completedAt, downtimeEnd: card.completedAt, downtimeMinutes: 135 });
+      expect(saved().approvedAt.getTime()).toBeGreaterThan(card.completedAt.getTime());
+    });
+
+    it('stores the exact closing time entered at approval', async () => {
+      await service.verify('jc-1', 'u', undefined, { closedAt: '2026-12-01T10:00:00.000Z' });
+      expect(saved()).toMatchObject({ closedAt: new Date('2026-12-01T10:00:00Z'), downtimeMinutes: 60 });
+    });
+
+    it('rejects a closing time before the start time', async () => {
+      await expect(service.verify('jc-1', 'u', undefined, { closedAt: '2026-12-01T08:00:00.000Z' })).rejects.toThrow('cannot be earlier than');
+    });
+  });
+
   describe('Time metrics', () => {
     const t = (hhmm: string) => new Date(`2026-12-01T${hhmm}:00Z`);
     const history = [
@@ -551,6 +579,15 @@ describe('MaintenanceJobCardService - Phase 1 (C1 / C2 / C3)', () => {
       expect(m.partsHoldMinutes).toBe(60);
       expect(m.activeWorkMinutes).toBe(60);
       expect(m.totalClosureMinutes).toBe(150);
+    });
+
+    it('stops the clock at the entered completion time while the card waits for review', () => {
+      const m = computeJobCardTimeMetrics(
+        { requestedAt: t('08:00'), completedAt: t('13:15'), currentStatus: 'PENDING_VERIFICATION' },
+        history.slice(0, 7),
+        t('23:00'),
+      );
+      expect(m).toMatchObject({ ongoing: false, activeWorkMinutes: 180, totalClosureMinutes: 315 });
     });
 
     it('treats an unstarted card as still waiting', () => {

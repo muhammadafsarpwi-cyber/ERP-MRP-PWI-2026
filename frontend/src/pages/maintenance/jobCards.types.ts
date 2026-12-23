@@ -104,6 +104,7 @@ export interface JobCardCompletePayload {
   remarks?: string;
   parts?: JobCardPartRequest[];
   completedAt?: string;
+  closedAt?: string;
   actionAt?: string;
 }
 

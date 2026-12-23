@@ -14,6 +14,7 @@ import { JobCard, JOB_CARD_BASE, label, errorText, rowsOf } from './jobCards.typ
 import { jobCardTechnicianName, partUnitText } from './jobCardFrame';
 import './maintTheme.css';
 import { ShiftPlanHint } from './machineShiftPlan';
+import { downtimeEndMs, formatDowntimeWords, jobCardDowntimeMinutes } from './jobCardDowntime';
 import { TimeMetricsPanel, JobCardTimeMetrics } from './JobCardTimeBreakdown';
 import { fetchJobCardCost, formatRs, sourceTag, JobCardCostSummary } from './jobCardCost';
 
@@ -243,7 +244,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                 <div style={{ fontSize: 12, color: 'var(--theme-text-secondary)' }}>
                   <ClockCircleOutlined style={{ marginRight: 4, color: 'var(--maint-info-fg)' }} />
                   {card.requestedAt ? dayjs(card.requestedAt).format('DD MMM YYYY, hh:mm A') : '—'}
-                  {card.downtimeMinutes ? <strong style={{ color: '#ef4444', marginLeft: 6 }}>({card.downtimeMinutes} mins downtime)</strong> : null}
+                  {downtimeEndMs(card) != null ? <strong style={{ color: 'var(--maint-danger-fg)', marginLeft: 6, fontVariantNumeric: 'tabular-nums' }}>({formatDowntimeWords(jobCardDowntimeMinutes(card) ?? 0)} downtime)</strong> : null}
                 </div>
               </Col>
             </Row>
@@ -348,7 +349,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                             <strong>Started At:</strong> {card.startedAt ? dayjs(card.startedAt).format('DD MMM YYYY, hh:mm A') : '—'}
                           </div>
                           <div style={{ fontSize: 12, color: 'var(--theme-text-secondary)', marginBottom: 4 }}>
-                            <strong>Completed At:</strong> {card.completedAt ? dayjs(card.completedAt).format('DD MMM YYYY, hh:mm A') : '—'}
+                            <strong>Work Completed / Closed At:</strong> {downtimeEndMs(card) != null ? dayjs(downtimeEndMs(card)).format('DD MMM YYYY, hh:mm A') : '—'}
                           </div>
                           <div style={{ fontSize: 12, color: 'var(--theme-text-secondary)' }}>
                             <strong>Verified At:</strong> {card.verifiedAt ? dayjs(card.verifiedAt).format('DD MMM YYYY, hh:mm A') : '—'}

@@ -69,6 +69,7 @@ import {
 import './jobCardCreate.css';
 import { useModalDock } from '../../components/shared/GlobalModalWindows';
 import './maintTheme.css';
+import { downtimeEndMs } from './jobCardDowntime';
 import { JobCardField, MaximizeGlyph, jobCardTechnicianName, useCloseFormGuard, useJobCardFrameVars } from './jobCardFrame';
 
 const { Text } = Typography;
@@ -3330,8 +3331,8 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                     Completed / Closed At
                   </div>
                   <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--theme-text)' }}>
-                    {selectedHistoryCard.completedAt || selectedHistoryCard.closedAt
-                      ? dayjs(selectedHistoryCard.completedAt || selectedHistoryCard.closedAt).format('DD-MMM-YYYY hh:mm A')
+                    {downtimeEndMs(selectedHistoryCard) != null
+                      ? dayjs(downtimeEndMs(selectedHistoryCard)).format('DD-MMM-YYYY hh:mm A')
                       : 'Active / Open'}
                   </div>
                 </div>

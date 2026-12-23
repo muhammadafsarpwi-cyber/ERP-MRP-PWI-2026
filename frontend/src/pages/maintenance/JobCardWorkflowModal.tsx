@@ -76,12 +76,12 @@ import { askReason } from '../../utils/askReason';
 import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { useModalDock } from '../../components/shared/GlobalModalWindows';
 import { confirmJobCardCost } from './jobCardCost';
+import { closeTimeError, defaultCloseTime, downtimeEndMs, JobCardCloseTimeFields } from './jobCardDowntime';
 import { isMaintenanceMaterialItem } from '../../utils/storeItemScope';
 import './jobCardCreate.css';
 import {
   ACTION_TIME_FUTURE_TOLERANCE_MINUTES,
   JOB_CARD_DATE_TIME_FORMAT,
-  JobCardTimeReference,
   completionClass,
   MAXIMIZED_SHEET_HEIGHT,
   SheetFieldLabel,
@@ -328,9 +328,11 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   // Editable lifecycle Action Date & Time (defaults to current dayjs(), supports back-dating)
   const [actionDateTime, setActionDateTime] = useState<Dayjs | null>(() => dayjs());
   const actionTimeEditedRef = useRef(false);
+  /** The entered time is the machine's closing time, which the downtime is measured to. */
+  const isClosingTime = currentMode === 'close' || currentMode === 'rework' || (currentMode === 'review' && reviewAction === 'verify');
   useEffect(() => {
     actionTimeEditedRef.current = false;
-  }, [open, currentMode, selectedCardId]);
+  }, [open, currentMode, selectedCardId, isClosingTime]);
 
   const minAllowedDateInfo = useMemo(() => {
     if (!activeCard) return null;
@@ -340,7 +342,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       const d = dayjs(raw);
       return d.isValid() ? { date: d, label: 'Reported Date & Time' } : null;
     }
-    if (currentMode === 'close' || currentMode === 'rework' || currentMode === 'review') {
+    if (currentMode === 'review') {
       const raw = activeCard.startedAt || activeCard.requestedAt || activeCard.createdAt;
       if (!raw) return null;
       const d = dayjs(raw);
@@ -352,32 +354,36 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   }, [activeCard, currentMode]);
 
   // Default to now, or to the previous step when that was logged slightly ahead of the clock.
+  // An approval starts from the completion time the technician entered, never from the approval time.
   const minAllowedMs = minAllowedDateInfo?.date.valueOf();
   useEffect(() => {
     if (!open || actionTimeEditedRef.current) return;
+    if (isClosingTime) {
+      setActionDateTime(defaultCloseTime(activeCard));
+      return;
+    }
     const now = dayjs();
     setActionDateTime(minAllowedMs !== undefined && minAllowedMs > now.valueOf() ? dayjs(minAllowedMs) : now);
-  }, [open, currentMode, selectedCardId, minAllowedMs]);
+  }, [open, currentMode, selectedCardId, minAllowedMs, isClosingTime, activeCard]);
+
+  const setEnteredTime = (value: Dayjs | null) => {
+    actionTimeEditedRef.current = true;
+    setActionDateTime(value);
+  };
 
   const actionDateTimeError = useMemo(() => {
-    if (!['start', 'close', 'rework', 'review'].includes(currentMode)) return '';
+    if (isClosingTime) return closeTimeError(activeCard, actionDateTime);
+    if (!['start', 'review'].includes(currentMode)) return '';
     if (!actionDateTime || !actionDateTime.isValid()) return 'Date & Time is required.';
     if (actionDateTime.isAfter(dayjs().add(ACTION_TIME_FUTURE_TOLERANCE_MINUTES, 'minute'), 'minute')) {
       return `Date & Time cannot be more than ${ACTION_TIME_FUTURE_TOLERANCE_MINUTES} minutes ahead of the current time.`;
     }
     if (minAllowedDateInfo && actionDateTime.isBefore(minAllowedDateInfo.date, 'minute')) {
-      const fieldLabel =
-        currentMode === 'start'
-          ? 'Work Started Date & Time'
-          : currentMode === 'review'
-          ? reviewAction === 'reject'
-            ? 'Return Date & Time'
-            : 'Approval / Closure Date & Time'
-          : 'Completion Date & Time';
+      const fieldLabel = currentMode === 'start' ? 'Work Started Date & Time' : 'Return Date & Time';
       return `${fieldLabel} cannot be earlier than ${minAllowedDateInfo.label} (${minAllowedDateInfo.date.format(JOB_CARD_DATE_TIME_FORMAT)}).`;
     }
     return '';
-  }, [actionDateTime, currentMode, minAllowedDateInfo, reviewAction]);
+  }, [actionDateTime, activeCard, currentMode, isClosingTime, minAllowedDateInfo]);
 
   const renderActionDateTimeField = (fieldLabel: string) => (
     <div style={{ marginBottom: 14 }}>
@@ -393,10 +399,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         needConfirm={false}
         style={{ width: '100%', fontVariantNumeric: 'tabular-nums' }}
         value={actionDateTime}
-        onChange={(val) => {
-          actionTimeEditedRef.current = true;
-          setActionDateTime(val);
-        }}
+        onChange={setEnteredTime}
         disabledDate={(current) =>
           Boolean(
             current &&
@@ -855,11 +858,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       : currentMode === 'start' && pickedMs
       ? pickedMs
       : null;
-    const compTime = (currentMode === 'close' || currentMode === 'rework') && pickedMs
-      ? pickedMs
-      : (activeCard?.completedAt || activeCard?.closedAt)
-      ? new Date(activeCard?.completedAt || activeCard?.closedAt).getTime()
-      : null;
+    const compTime = isClosingTime && pickedMs ? pickedMs : downtimeEndMs(activeCard);
     const now = Date.now();
 
     // 1. Response / Waiting Time (Open -> Start or Now)
@@ -921,16 +920,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     const netRepairMinutes = Math.max(0, grossRepairMinutes - totalPartsHoldMinutes);
 
     // 5. Total Machine Downtime (wait + grossRepair)
-    const totalDowntimeMinutes = waitMinutes + grossRepairMinutes;
+    const totalDowntimeMinutes = reqTime ? Math.max(0, Math.round(((compTime ?? now) - reqTime) / 60000)) : waitMinutes + grossRepairMinutes;
 
-    // 6. Open-to-Close Ticket Lifecycle (requestedAt -> closedAt/now)
-    let openToCloseMinutes = totalDowntimeMinutes;
-    if (reqTime) {
-      const endLifecycle = (activeCard?.closedAt || activeCard?.approvedAt)
-        ? new Date(activeCard.closedAt || activeCard.approvedAt).getTime()
-        : (activeCard?.completedAt ? new Date(activeCard.completedAt).getTime() : now);
-      openToCloseMinutes = Math.max(0, Math.round((endLifecycle - reqTime) / 60000));
-    }
+    // 6. Open-to-Close Ticket Lifecycle (requestedAt -> closing time, or now while work is open)
+    const openToCloseMinutes = reqTime ? Math.max(0, Math.round(((compTime ?? now) - reqTime) / 60000)) : totalDowntimeMinutes;
 
     return {
       waitMinutes,
@@ -941,7 +934,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       totalDowntimeMinutes,
       openToCloseMinutes,
     };
-  }, [activeCard, cardHistory, cardParts, actionDateTime, currentMode]);
+  }, [activeCard, cardHistory, cardParts, actionDateTime, currentMode, isClosingTime]);
 
   // Overall Ticket Procurement Hold Flag
   const hasProcurementHold = useMemo(() => {
@@ -2513,7 +2506,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/verify`, {
             ...reviewCost,
             remarks: reviewRemarks.trim() || 'Verified and approved by supervisor.',
-            actionAt: actionDateTime?.toISOString(),
+            closedAt: actionDateTime?.toISOString(),
           });
           message.success(`Job Card ${jobCardNo} verified and approved!`);
           onSuccess('verify', selectedCardId);
@@ -3924,11 +3917,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           <h5 className="erp-jc-section-title">Completion Time, Diagnosis &amp; Corrective Action</h5>
                         </div>
 
-                        <JobCardTimeReference
-                          openedAt={activeCard?.requestedAt || activeCard?.createdAt}
-                          startedAt={activeCard?.startedAt}
-                        />
-                        {renderActionDateTimeField('Completion / Close Date & Time')}
+                        <JobCardCloseTimeFields card={activeCard} value={actionDateTime} onChange={setEnteredTime} />
 
                         <div className="jc-field-pair">
                           <div>
@@ -4220,11 +4209,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           <h5 className="erp-jc-section-title">Rework Completion Time, Diagnosis &amp; Corrective Actions</h5>
                         </div>
 
-                        <JobCardTimeReference
-                          openedAt={activeCard?.requestedAt || activeCard?.createdAt}
-                          startedAt={activeCard?.startedAt}
-                        />
-                        {renderActionDateTimeField('Rework Completion Date & Time')}
+                        <JobCardCloseTimeFields card={activeCard} value={actionDateTime} onChange={setEnteredTime} />
 
                         <div className="jc-field-pair">
                           <div>
@@ -4669,9 +4654,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           <h5 className="erp-jc-section-title">Supervisor Decision</h5>
                         </div>
 
-                        {renderActionDateTimeField(
-                          reviewAction === 'reject' ? 'Return Date & Time' : 'Approval / Closure Date & Time',
-                        )}
+                        {reviewAction === 'reject'
+                          ? renderActionDateTimeField('Return Date & Time')
+                          : <JobCardCloseTimeFields card={activeCard} value={actionDateTime} onChange={setEnteredTime} />}
 
                         <div
                           style={{

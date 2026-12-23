@@ -102,7 +102,7 @@ export function SheetFieldLabel({ children, required }: { children: React.ReactN
   );
 }
 
-/** Read-only opened / started timestamps shown above a completion time picker. */
+/** Read-only breakdown and work start times shown above a closing time picker. */
 export function JobCardTimeReference({ openedAt, startedAt }: { openedAt?: string | null; startedAt?: string | null }) {
   const { token } = theme.useToken();
   const show = (iso: string | null | undefined, empty: string) => {
@@ -110,8 +110,8 @@ export function JobCardTimeReference({ openedAt, startedAt }: { openedAt?: strin
     return d?.isValid() ? d.format(JOB_CARD_DATE_TIME_FORMAT) : empty;
   };
   const badges = [
-    { label: 'Opened Date & Time', value: show(openedAt, 'Not recorded') },
-    { label: 'Started Date & Time', value: show(startedAt, 'Not started') },
+    { label: 'Breakdown / Start Time', value: show(openedAt, 'Not recorded') },
+    { label: 'Work Started', value: show(startedAt, 'Not started') },
   ];
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>

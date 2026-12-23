@@ -8,6 +8,7 @@ import type { JobCard } from './jobCards.types';
 import { label } from './jobCards.types';
 import { isExternalTechnicianRow, jobCardTechnicianName } from './jobCardFrame';
 import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
+import { downtimeEndMs } from './jobCardDowntime';
 
 export type JobCardViewMode = 'table' | 'cards' | 'board';
 
@@ -26,14 +27,12 @@ const ms = (v?: string | null) => { if (!v) return null; const n = new Date(v).g
 const boardDate = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric',
 });
-const DONE = new Set(['PENDING_VERIFICATION', 'VERIFIED', 'COMPLETED', 'CLOSED', 'APPROVED']);
 
 const duration = (minutes: number) => (minutes < 0.5 ? '< 1m' : formatHoursMinutes(minutes));
 
 /** Elapsed: reported to finished (or now). Working: logged active work, else started to finished (or now). */
 function cardTimes(c: JobCard, now: number) {
-  const done = DONE.has(c.currentStatus);
-  const end = done ? (ms(c.completedAt) ?? ms(c.closedAt) ?? ms((c as any).approvedAt) ?? now) : now;
+  const end = downtimeEndMs(c) ?? now;
   const reported = ms(c.requestedAt);
   const started = ms(c.startedAt);
   const active = Number((c as any).timeMetrics?.activeWorkMinutes);

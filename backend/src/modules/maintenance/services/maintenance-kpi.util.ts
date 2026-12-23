@@ -1,4 +1,5 @@
 import { JobCardStatus, MaintenanceType } from '../enums';
+import { downtimeEndMs, downtimeStartMs } from './job-card-downtime.util';
 
 /**
  * Maintenance reliability KPIs (H1).
@@ -7,9 +8,10 @@ import { JobCardStatus, MaintenanceType } from '../enums';
  * ended in the retired APPROVED status are treated as closed too, so history
  * recorded before the CLOSED status existed is not lost from the figures.
  *
- * Downtime runs from Reported At (requested_at) to Closed At, so it includes
- * the time the machine waited for a technician, the time on hold or waiting
- * for parts, and the repair itself - the whole time the machine was down.
+ * Downtime runs from Reported At (requested_at) to the entered Work Completed /
+ * Closed time, so it includes the time the machine waited for a technician, the
+ * time on hold or waiting for parts, and the repair itself - the whole time the
+ * machine was down, but not the wait for the supervisor's approval.
  */
 export const CLOSED_JOB_CARD_STATUSES: string[] = [JobCardStatus.CLOSED, JobCardStatus.APPROVED];
 
@@ -36,6 +38,7 @@ export interface KpiJobCard {
   maintenanceType: string;
   currentStatus: string;
   requestedAt: Date | string | null;
+  downtimeEnd?: Date | string | null;
   closedAt?: Date | string | null;
   completedAt?: Date | string | null;
   approvedAt?: Date | string | null;
@@ -53,18 +56,14 @@ export const isClosedJobCard = (status: string | null | undefined): boolean =>
 export const isOpenJobCard = (status: string | null | undefined): boolean =>
   !FINISHED_JOB_CARD_STATUSES.includes(String(status || ''));
 
-/**
- * When the card was closed. CLOSED cards use closed_at; a legacy APPROVED card
- * that never got closed_at falls back to approved_at, then completed_at.
- */
+/** When a closed card's machine was back in service (the entered closing time), or null when the card is not closed. */
 export function jobCardClosedAtMs(card: KpiJobCard): number | null {
-  if (!isClosedJobCard(card.currentStatus)) return null;
-  return toMs(card.closedAt) ?? toMs(card.approvedAt) ?? toMs(card.completedAt);
+  return isClosedJobCard(card.currentStatus) ? downtimeEndMs(card) : null;
 }
 
 /** Downtime in minutes from Reported At to Closed At, or null when the card is not closed. */
 export function jobCardDowntimeMinutes(card: KpiJobCard): number | null {
-  const start = toMs(card.requestedAt);
+  const start = downtimeStartMs(card);
   const end = jobCardClosedAtMs(card);
   if (start === null || end === null || end < start) return null;
   return (end - start) / 60000;

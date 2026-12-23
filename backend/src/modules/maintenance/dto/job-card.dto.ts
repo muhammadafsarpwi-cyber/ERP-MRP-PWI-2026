@@ -340,7 +340,12 @@ export class JobCardCostConfirmationDto {
   @IsString()
   remarks?: string;
 
-  @ApiPropertyOptional({ description: 'Actual action / closure date & time (ISO-8601); defaults to current server time' })
+  @ApiPropertyOptional({ description: 'Work Completed / Closed Date & Time (ISO-8601) the downtime is measured to; defaults to the completion time already on the job card' })
+  @IsOptional()
+  @IsDateString()
+  closedAt?: string;
+
+  @ApiPropertyOptional({ description: 'Approval date & time (ISO-8601); defaults to current server time. On a direct close it is the closing time' })
   @IsOptional()
   @IsDateString()
   actionAt?: string;

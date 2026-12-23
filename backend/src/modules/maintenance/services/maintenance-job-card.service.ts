@@ -35,6 +35,7 @@ import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { ensureComponentLifePmSchema, ensureJobCardCloseoutSchema, ensureMaintenanceStoreLinkSchema } from './maintenance-store-link.schema';
 import { computeJobCardTimeMetrics, JobCardTimeMetrics } from './job-card-time-metrics.util';
+import { downtimeMinutesSql, isWorkFinished, parsePktDateTime, recordDowntime } from './job-card-downtime.util';
 import { syncMachineMaintenanceStatus } from './machine-breakdown.util';
 import { completePmForClosedJobCardTx } from './pm-completion.util';
 import {
@@ -1045,6 +1046,8 @@ export class MaintenanceJobCardService implements OnModuleInit {
         verifiedBy: null,
         cancelledAt: null,
         cancelledBy: null,
+        downtimeEnd: null,
+        downtimeMinutes: null,
         costConfirmedAt: null,
         costConfirmedBy: null,
         confirmedPartsCost: null,
@@ -1247,7 +1250,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       // Closing a PM job card completes the PM schedule that raised it and
       // moves the plan's next due date forward, in the same transaction.
       if (jobCard.currentStatus === JobCardStatus.CLOSED) {
-        await completePmForClosedJobCardTx(manager, jobCard.id);
+        await completePmForClosedJobCardTx(manager, jobCard.id, jobCard.closedAt ?? undefined);
       }
     });
   }
@@ -1418,7 +1421,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       jobCard.currentStatus = JobCardStatus.IN_PROGRESS;
       jobCard.startedAt = now;
       jobCard.startedBy = erpUserId;
-      jobCard.downtimeStart = jobCard.downtimeStart || now;
+      jobCard.downtimeStart = jobCard.requestedAt ?? jobCard.createdAt ?? now;
       if (remarks) jobCard.remarks = remarks;
       jobCard.updatedBy = erpUserId;
       await manager.save(jobCard);
@@ -1516,14 +1519,12 @@ export class MaintenanceJobCardService implements OnModuleInit {
     }
   }
 
-  async complete(id: string, dto: { diagnosis?: string; correctiveAction?: string; preventiveAction?: string; rootCauseCategoryId?: string; failureCategoryId?: string; remarks?: string; parts?: any[]; costConfirmed?: boolean; confirmedTotalCost?: number; completedAt?: string; actionAt?: string }, userId: string): Promise<MaintenanceJobCard> {
+  async complete(id: string, dto: { diagnosis?: string; correctiveAction?: string; preventiveAction?: string; rootCauseCategoryId?: string; failureCategoryId?: string; remarks?: string; parts?: any[]; costConfirmed?: boolean; confirmedTotalCost?: number; completedAt?: string; closedAt?: string; actionAt?: string }, userId: string): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
     this.validateTransition(jobCard.currentStatus, JobCardStatus.PENDING_VERIFICATION);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
-    const minRef = jobCard.startedAt ?? jobCard.requestedAt ?? jobCard.createdAt;
-    const minLabel = jobCard.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time';
-    const completedAt = this.parseActionTimestamp(dto?.completedAt ?? dto?.actionAt, 'Completion Date & Time', minRef, minLabel);
+    const completedAt = this.resolveClosedAt(jobCard, dto?.completedAt ?? dto?.closedAt ?? dto?.actionAt);
     const costNote = await this.confirmCostForClose(jobCard, dto, erpUserId, 'close');
 
     await withTransaction(this.dataSource, async (manager) => {
@@ -1544,11 +1545,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       jobCard.remarks = dto.remarks || jobCard.remarks;
       jobCard.updatedBy = erpUserId;
 
-      if (jobCard.downtimeStart) {
-        const start = new Date(jobCard.downtimeStart);
-        jobCard.downtimeEnd = now;
-        jobCard.downtimeMinutes = Math.max(1, Math.round((now.getTime() - start.getTime()) / 60000));
-      }
+      recordDowntime(jobCard, now);
 
       await manager.save(jobCard);
       await this.syncPartsListTx(manager, id, dto.parts, erpUserId);
@@ -1576,36 +1573,34 @@ export class MaintenanceJobCardService implements OnModuleInit {
     return this.findOne(id);
   }
 
-  async close(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number; actionAt?: string; completedAt?: string }): Promise<MaintenanceJobCard> {
+  async close(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number; closedAt?: string; actionAt?: string; completedAt?: string }): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
     this.validateTransition(jobCard.currentStatus, JobCardStatus.CLOSED);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
-    const minRef = jobCard.startedAt ?? jobCard.requestedAt ?? jobCard.createdAt;
-    const minLabel = jobCard.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time';
-    const actionAt = this.parseActionTimestamp(cost?.actionAt ?? cost?.completedAt, 'Closure Date & Time', minRef, minLabel);
+    const closedAt = this.resolveClosedAt(jobCard, cost?.closedAt ?? cost?.actionAt ?? cost?.completedAt);
     const costNote = await this.confirmCostForClose(jobCard, cost, erpUserId, 'close');
 
     this.detachRelations(jobCard);
     jobCard.currentStatus = JobCardStatus.CLOSED;
-    jobCard.closedAt = actionAt;
+    jobCard.closedAt = closedAt;
+    recordDowntime(jobCard, closedAt);
     jobCard.closedBy = erpUserId;
     jobCard.updatedBy = erpUserId;
     if (remarks) jobCard.remarks = remarks;
-    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, `${remarks || 'Job closed'} ${costNote}`, actionAt);
+    await this.saveTransitionTx(jobCard, previousStatus, erpUserId, `${remarks || 'Job closed'} ${costNote}`, closedAt);
     await this.logActivity(erpUserId, 'JOB_CARD_CLOSED', id, jobCard.jobCardNo);
     this.emitJobCardEvent('MAINT_JOB_CARD_CLOSED', id, userId);
     return this.findOne(id);
   }
 
-  async verify(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number; actionAt?: string; completedAt?: string }): Promise<MaintenanceJobCard> {
+  async verify(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number; closedAt?: string; actionAt?: string; completedAt?: string }): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
     this.validateTransition(jobCard.currentStatus, JobCardStatus.CLOSED);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
-    const minRef = jobCard.startedAt ?? jobCard.requestedAt ?? jobCard.createdAt;
-    const minLabel = jobCard.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time';
-    const actionAt = this.parseActionTimestamp(cost?.actionAt ?? cost?.completedAt, 'Approval / Closure Date & Time', minRef, minLabel);
+    const closedAt = this.resolveClosedAt(jobCard, cost?.closedAt ?? cost?.completedAt);
+    const actionAt = this.parseActionTimestamp(cost?.actionAt, 'Approval Date & Time', closedAt, 'Work Completed / Closed Date & Time');
     const costNote = await this.confirmCostForClose(jobCard, cost, erpUserId, 'approve and close');
 
     this.detachRelations(jobCard);
@@ -1614,7 +1609,8 @@ export class MaintenanceJobCardService implements OnModuleInit {
     jobCard.verifiedBy = erpUserId;
     jobCard.approvedAt = actionAt;
     jobCard.approvedBy = erpUserId;
-    jobCard.closedAt = actionAt;
+    jobCard.closedAt = closedAt;
+    recordDowntime(jobCard, closedAt);
     jobCard.closedBy = erpUserId;
     jobCard.updatedBy = erpUserId;
     if (remarks) jobCard.remarks = remarks;
@@ -1624,21 +1620,21 @@ export class MaintenanceJobCardService implements OnModuleInit {
     return this.findOne(id);
   }
 
-  async approve(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number; actionAt?: string; completedAt?: string }): Promise<MaintenanceJobCard> {
+  async approve(id: string, userId: string, remarks?: string, cost?: { costConfirmed?: boolean; confirmedTotalCost?: number; closedAt?: string; actionAt?: string; completedAt?: string }): Promise<MaintenanceJobCard> {
     const jobCard = await this.findOne(id);
     this.validateTransition(jobCard.currentStatus, JobCardStatus.CLOSED);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
-    const minRef = jobCard.startedAt ?? jobCard.requestedAt ?? jobCard.createdAt;
-    const minLabel = jobCard.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time';
-    const actionAt = this.parseActionTimestamp(cost?.actionAt ?? cost?.completedAt, 'Approval Date & Time', minRef, minLabel);
+    const closedAt = this.resolveClosedAt(jobCard, cost?.closedAt ?? cost?.completedAt);
+    const actionAt = this.parseActionTimestamp(cost?.actionAt, 'Approval Date & Time', closedAt, 'Work Completed / Closed Date & Time');
     const costNote = await this.confirmCostForClose(jobCard, cost, erpUserId, 'approve and close');
 
     this.detachRelations(jobCard);
     jobCard.currentStatus = JobCardStatus.CLOSED;
     jobCard.approvedAt = actionAt;
     jobCard.approvedBy = erpUserId;
-    jobCard.closedAt = actionAt;
+    jobCard.closedAt = closedAt;
+    recordDowntime(jobCard, closedAt);
     jobCard.closedBy = erpUserId;
     jobCard.updatedBy = erpUserId;
     if (remarks) jobCard.remarks = remarks;
@@ -1659,6 +1655,9 @@ export class MaintenanceJobCardService implements OnModuleInit {
 
     this.detachRelations(jobCard);
     jobCard.currentStatus = JobCardStatus.REJECTED;
+    // Returned for rework: the machine counts as down again until the rework is completed.
+    jobCard.downtimeEnd = null;
+    jobCard.downtimeMinutes = null;
     if (dto.reason) jobCard.remarks = dto.reason;
     jobCard.updatedBy = erpUserId;
     await this.saveTransitionTx(jobCard, previousStatus, erpUserId, dto.reason, actionAt);
@@ -1672,9 +1671,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     this.validateTransition(jobCard.currentStatus, JobCardStatus.PENDING_VERIFICATION);
     const previousStatus = jobCard.currentStatus;
     const erpUserId = await this.userResolver.resolve(userId);
-    const minRef = jobCard.startedAt ?? jobCard.requestedAt ?? jobCard.createdAt;
-    const minLabel = jobCard.startedAt ? 'Work Started Date & Time' : 'Reported Date & Time';
-    const actionAt = this.parseActionTimestamp(dto?.completedAt ?? dto?.actionAt, 'Completion Date & Time', minRef, minLabel);
+    const actionAt = this.resolveClosedAt(jobCard, dto?.completedAt ?? dto?.closedAt ?? dto?.actionAt);
     const costNote = await this.confirmCostForClose(jobCard, dto, erpUserId, 'submit');
 
     await withTransaction(this.dataSource, async (manager) => {
@@ -1682,11 +1679,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       jobCard.currentStatus = JobCardStatus.PENDING_VERIFICATION;
       jobCard.completedAt = actionAt;
       jobCard.completedBy = erpUserId;
-      if (jobCard.downtimeStart) {
-        const start = new Date(jobCard.downtimeStart);
-        jobCard.downtimeEnd = actionAt;
-        jobCard.downtimeMinutes = Math.max(1, Math.round((actionAt.getTime() - start.getTime()) / 60000));
-      }
+      recordDowntime(jobCard, actionAt);
       jobCard.updatedBy = erpUserId;
       if (dto?.diagnosis) jobCard.diagnosis = dto.diagnosis;
       if (dto?.correctiveAction) jobCard.correctiveAction = dto.correctiveAction;
@@ -2268,8 +2261,8 @@ export class MaintenanceJobCardService implements OnModuleInit {
 
     const downtimeResult = await this.jobCardRepo
       .createQueryBuilder('jc')
-      .select('SUM(jc.downtimeMinutes)', 'totalDowntimeMinutes')
-      .addSelect('AVG(jc.downtimeMinutes)', 'avgDowntimeMinutes')
+      .select(`SUM(${downtimeMinutesSql('jc')})`, 'totalDowntimeMinutes')
+      .addSelect(`AVG(${downtimeMinutesSql('jc')})`, 'avgDowntimeMinutes')
       .addSelect('COUNT(CASE WHEN jc.maintenanceType = :bt THEN 1 END)', 'breakdownCount')
       .addSelect('COUNT(CASE WHEN jc.maintenanceType = :pt THEN 1 END)', 'preventiveCount')
       .addSelect('COUNT(CASE WHEN jc.maintenanceType = :ct THEN 1 END)', 'correctiveCount')
@@ -2307,7 +2300,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     // downtime measured from Reported At to Closed At.
     const kpiCards = await this.jobCardRepo.find({
       where: { machineId, isActive: true },
-      select: ['id', 'machineId', 'maintenanceType', 'currentStatus', 'requestedAt', 'closedAt', 'approvedAt', 'completedAt'],
+      select: ['id', 'machineId', 'maintenanceType', 'currentStatus', 'requestedAt', 'closedAt', 'approvedAt', 'completedAt', 'downtimeEnd'],
     });
     const reliability = computeMaintenanceKpis(kpiCards as any);
     const mtbf = reliability.mtbfMinutes !== null ? Math.round(reliability.mtbfMinutes / 60) : 0;
@@ -2506,7 +2499,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
 
     const cards = await this.jobCardRepo
       .createQueryBuilder('jc')
-      .select(['jc.id', 'jc.machineId', 'jc.maintenanceType', 'jc.startedAt', 'jc.completedAt', 'jc.requestedAt', 'jc.closedAt', 'jc.approvedAt', 'jc.currentStatus'])
+      .select(['jc.id', 'jc.machineId', 'jc.maintenanceType', 'jc.startedAt', 'jc.completedAt', 'jc.requestedAt', 'jc.closedAt', 'jc.approvedAt', 'jc.downtimeEnd', 'jc.currentStatus'])
       .where('jc.companyId = :companyId AND jc.isActive = true' + f.sql, baseParams)
       .getMany();
     const reliability = computeMaintenanceKpis(cards as any);
@@ -2587,7 +2580,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       }
 
       // Closed = CLOSED (or legacy APPROVED); downtime runs from Reported At to
-      // Closed At so waiting, parts hold and repair time are all counted.
+      // the entered closing time so waiting, parts hold and repair time are all counted.
       void hasCompleted;
       const downward = jobCardDowntimeMinutes(card as any);
       if (downward !== null) {
@@ -2899,7 +2892,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
 
     const cards = await this.jobCardRepo
       .createQueryBuilder('jc')
-      .select(['jc.id', 'jc.machineId', 'jc.maintenanceType', 'jc.startedAt', 'jc.completedAt', 'jc.requestedAt', 'jc.closedAt', 'jc.approvedAt', 'jc.currentStatus'])
+      .select(['jc.id', 'jc.machineId', 'jc.maintenanceType', 'jc.startedAt', 'jc.completedAt', 'jc.requestedAt', 'jc.closedAt', 'jc.approvedAt', 'jc.downtimeEnd', 'jc.currentStatus'])
       .where('jc.companyId = :companyId AND jc.isActive = true' + f.sql, baseParams)
       .getMany();
     const cardIds = cards.map(c => c.id);
@@ -3080,7 +3073,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       .addSelect('COUNT(*)', 'jobCount')
       .addSelect('SUM(CASE WHEN jc.currentStatus IN (:...closedStatuses) THEN 1 ELSE 0 END)', 'approvedCount')
       .addSelect('SUM(CASE WHEN jc.currentStatus IN (:...closedStatuses) THEN 1 ELSE 0 END)', 'closedCount')
-      .addSelect('SUM(jc.downtimeMinutes)', 'totalDowntime')
+      .addSelect(`ROUND(SUM(${downtimeMinutesSql('jc')}))`, 'totalDowntime')
       .where('jc.companyId = :companyId' + machineFilter(), { ...params({ closedStatuses: CLOSED_JOB_CARD_STATUSES }), companyId })
       .andWhere('jc.isActive = true')
       .groupBy('machine.id')
@@ -3094,11 +3087,11 @@ export class MaintenanceJobCardService implements OnModuleInit {
       .createQueryBuilder('jc')
       .select('jc.maintenanceType', 'type')
       .addSelect('COUNT(*)', 'count')
-      .addSelect('AVG(jc.downtimeMinutes)', 'avgDowntime')
-      .addSelect('SUM(jc.downtimeMinutes)', 'totalDowntime')
+      .addSelect(`ROUND(AVG(${downtimeMinutesSql('jc')}))`, 'avgDowntime')
+      .addSelect(`ROUND(SUM(${downtimeMinutesSql('jc')}))`, 'totalDowntime')
       .where('jc.companyId = :companyId' + machineFilter(), { ...params(), companyId })
       .andWhere('jc.isActive = true')
-      .andWhere('jc.downtimeMinutes IS NOT NULL')
+      .andWhere(`${downtimeMinutesSql('jc')} IS NOT NULL`)
       .groupBy('jc.maintenanceType')
       .getRawMany();
 
@@ -3190,6 +3183,22 @@ export class MaintenanceJobCardService implements OnModuleInit {
     }
   }
 
+  /**
+   * The Work Completed / Closed time to store. The entered time is kept as is
+   * (on or after the start time); without one, a card whose work is already
+   * finished keeps its recorded completion time instead of taking the current time.
+   */
+  private resolveClosedAt(jobCard: MaintenanceJobCard, raw?: string): Date {
+    const recorded = jobCard.downtimeEnd ?? jobCard.completedAt;
+    if (!raw && recorded && isWorkFinished(jobCard.currentStatus)) return new Date(recorded);
+    return this.parseActionTimestamp(
+      raw,
+      'Work Completed / Closed Date & Time',
+      jobCard.startedAt ?? jobCard.requestedAt ?? jobCard.createdAt,
+      jobCard.startedAt ? 'Work Started Date & Time' : 'Breakdown / Start Time',
+    );
+  }
+
   private parseActionTimestamp(
     raw: string | undefined,
     fieldLabel: string,
@@ -3203,7 +3212,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       const now = new Date();
       return validMin && validMin.getTime() > now.getTime() ? validMin : now;
     }
-    const parsed = new Date(raw);
+    const parsed = parsePktDateTime(raw);
     if (Number.isNaN(parsed.getTime())) {
       throw new BadRequestException(`Invalid ${fieldLabel}`);
     }
