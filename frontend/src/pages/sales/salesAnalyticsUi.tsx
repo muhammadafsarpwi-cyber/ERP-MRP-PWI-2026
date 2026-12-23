@@ -241,7 +241,7 @@ export const packUnitWord = (packUnit: string): string => (packUnit === 'CTN' ? 
 // ===================== EXPANDABLE ROWS =====================
 
 /** Bold two-way diagonal arrow: outward (↖↘) to expand, inward (↘↖) to collapse. */
-const DiagonalArrowsSvg: React.FC<{ expanded: boolean }> = ({ expanded }) => (
+export const DiagonalArrowsSvg: React.FC<{ expanded: boolean }> = ({ expanded }) => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden focusable="false">
     {expanded ? (
       <>

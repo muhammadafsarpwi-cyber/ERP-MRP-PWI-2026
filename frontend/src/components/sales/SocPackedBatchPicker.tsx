@@ -1,18 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Checkbox, InputNumber, Spin, theme } from 'antd';
+import { Alert, Button, InputNumber, Spin, theme } from 'antd';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
-import { lineSocNo } from '../../utils/socPackingGate';
+import { DiagonalArrowsSvg } from '../../pages/sales/salesAnalyticsUi';
+import { lineRequestedGrs, lineSocNo } from '../../utils/socPackingGate';
 import {
   BatchLine,
+  PackedBatchGroup,
   SocPackedBatch,
-  batchScopeOf,
-  deselectBatch,
+  batchLoadCartons,
+  groupLoad,
+  groupPackedBatches,
   lineBatchKey,
   lineBatchScope,
-  lineCartons,
-  selectBatch,
-  setBatchCartons,
+  linePackUnit,
+  setGroupCartons,
 } from './socPackedBatches.util';
 
 const fmt = (n: number, dp = 2) => (Number(n) || 0).toLocaleString('en-US', { maximumFractionDigits: dp });
@@ -86,27 +88,30 @@ interface SocPackedBatchPickerProps {
 }
 
 /**
- * Packed batches of every SOC item on the Delivery Note, grouped by packing
- * mode. Ticking a batch makes it a delivery line, so outer-only and inner-only
- * cartons always travel on separate lines.
+ * Packed stock of every SOC item on the Delivery Note, one row per packing mode
+ * and packing style. The user enters one total per row; it is split over the
+ * underlying batches, oldest first, and each batch used is its own delivery
+ * line, so the saved note still names every batch.
  */
 const SocPackedBatchPicker: React.FC<SocPackedBatchPickerProps> = ({ lines, onChange, state }) => {
   const { token } = theme.useToken();
   const [showDispatched, setShowDispatched] = useState(false);
+  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(new Set());
   const { batches, failed, reload } = state;
 
-  const groups = useMemo(() => {
+  const groups = useMemo(() => groupPackedBatches(batches ?? []), [batches]);
+  const items = useMemo(() => {
     const scopes = [...new Set(lines.map(lineBatchScope).filter(Boolean))];
     return scopes
-      .map((scope) => {
-        const own = (batches ?? []).filter((b) => batchScopeOf(b.socNo, b.itemId) === scope);
-        const line = lines.find((l) => lineBatchScope(l) === scope)!;
-        const modes = [...new Set(own.map((b) => b.packingMode))].map((mode) => ({ mode, rows: own.filter((b) => b.packingMode === mode) }));
-        return { scope, line, own, modes };
-      })
-      .filter((g) => g.own.length > 0);
-  }, [lines, batches]);
-  const lineByBatch = useMemo(() => new Map(lines.map((l) => [lineBatchKey(l), l] as const).filter(([k]) => k)), [lines]);
+      .map((scope) => ({
+        scope,
+        line: lines.find((l) => lineBatchScope(l) === scope)!,
+        rows: groups.filter((g) => g.scope === scope),
+      }))
+      // Batches are counted in GRS; goods sold in meters or kilograms are not loaded from them.
+      .filter((i) => i.rows.length > 0 && lineRequestedGrs(i.line) !== null);
+  }, [lines, groups]);
+  const loadedKeys = useMemo(() => new Set(lines.map(lineBatchKey).filter(Boolean)), [lines]);
 
   if (failed) {
     return (
@@ -126,25 +131,29 @@ const SocPackedBatchPicker: React.FC<SocPackedBatchPickerProps> = ({ lines, onCh
       </div>
     ) : null;
   }
-  if (groups.length === 0) return null;
+  if (items.length === 0) return null;
 
-  const isDone = (b: SocPackedBatch) => !b.awaitingNipples && b.remainingGrs <= 0.0001 && !lineByBatch.has(b.key);
-  const doneCount = groups.reduce((s, g) => s + g.own.filter(isDone).length, 0);
-  const cell: React.CSSProperties = { padding: `${token.paddingXS}px ${token.paddingSM}px`, textAlign: 'left', verticalAlign: 'middle' };
+  const isAwaiting = (g: PackedBatchGroup) => g.batches.every((b) => b.awaitingNipples);
+  const isDone = (g: PackedBatchGroup) => !isAwaiting(g) && g.batches.every((b) => b.remainingGrs <= 0.0001 && !loadedKeys.has(b.key));
+  const doneCount = items.reduce((s, i) => s + i.rows.filter(isDone).length, 0);
+  const toggleRow = (key: string) =>
+    setOpenRows((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+
+  const cell: React.CSSProperties = { padding: `${token.paddingSM}px`, textAlign: 'left', verticalAlign: 'middle' };
   const num: React.CSSProperties = { ...cell, textAlign: 'right', whiteSpace: 'nowrap' };
   const head: React.CSSProperties = {
     color: token.colorTextSecondary, fontSize: token.fontSizeSM, fontWeight: 600, textTransform: 'uppercase', whiteSpace: 'nowrap',
   };
   const muted: React.CSSProperties = { color: token.colorTextSecondary, fontSize: token.fontSizeSM };
   const total = (rows: SocPackedBatch[], pick: (b: SocPackedBatch) => number) => rows.reduce((s, b) => s + pick(b), 0);
-  const loading = (b: SocPackedBatch) => {
-    const l = lineByBatch.get(b.key);
-    return l ? lineCartons(l, b) : 0;
-  };
 
   return (
     <section
-      aria-label="Packed batches to dispatch"
+      aria-label="Packed stock to dispatch"
       style={{
         margin: `${token.marginSM}px 0 ${token.marginLG}px`, padding: token.padding, background: token.colorBgContainer,
         border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadiusLG, fontVariantNumeric: 'tabular-nums',
@@ -152,109 +161,144 @@ const SocPackedBatchPicker: React.FC<SocPackedBatchPickerProps> = ({ lines, onCh
     >
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: token.marginXS }}>
         <div>
-          <div style={{ fontSize: token.fontSizeLG, fontWeight: 700, color: token.colorText }}>Packed batches to dispatch</div>
-          <div style={muted}>Tick the batches going on this vehicle. Each one becomes its own delivery line.</div>
+          <div style={{ fontSize: token.fontSizeLG, fontWeight: 700, color: token.colorText }}>Packed stock to dispatch</div>
+          <div style={muted}>Enter one total for each packing mode and style. The oldest batches are loaded first.</div>
         </div>
         {doneCount > 0 && (
           <Button type="link" size="small" onClick={() => setShowDispatched((v) => !v)} aria-expanded={showDispatched}>
-            {showDispatched ? 'Hide' : 'Show'} {doneCount} fully dispatched {doneCount === 1 ? 'batch' : 'batches'}
+            {showDispatched ? 'Hide' : 'Show'} fully dispatched ({doneCount})
           </Button>
         )}
       </div>
 
-      {groups.map((g) => (
-        <div key={g.scope} style={{ marginTop: token.marginLG }}>
-          <div style={{ color: token.colorText, fontWeight: 600 }}>{g.own[0].itemName || g.line.itemName}</div>
-          <div style={muted}>{[lineSocNo(g.line), g.own[0].itemCode].filter(Boolean).join(', ')}</div>
-          <div style={{ overflowX: 'auto', marginTop: token.marginXS }}>
-            <table style={{ width: '100%', minWidth: 860, borderCollapse: 'collapse', color: token.colorText }}>
-              <thead>
-                <tr>
-                  <th style={{ ...cell, ...head }}>Mode / batch</th>
-                  <th style={{ ...cell, ...head }}>Packing style</th>
-                  <th style={{ ...num, ...head }}>Packed CTN</th>
-                  <th style={{ ...num, ...head }}>Dispatched CTN</th>
-                  <th style={{ ...num, ...head }}>Remaining CTN</th>
-                  <th style={{ ...num, ...head }}>Remaining PCS</th>
-                  <th style={{ ...num, ...head }}>Net KG</th>
-                  <th style={{ ...num, ...head }}>This delivery CTN</th>
-                </tr>
-              </thead>
-              {g.modes.map(({ mode, rows }) => {
-                const awaiting = rows.every((b) => b.awaitingNipples);
-                const visible = rows.filter((b) => showDispatched || !isDone(b));
-                const now = total(rows, loading);
-                const strong: React.CSSProperties = { fontWeight: 700, background: token.colorFillAlter };
-                return (
-                  <tbody key={mode}>
-                    <tr style={{ borderTop: `1px solid ${token.colorBorder}` }}>
-                      <th scope="rowgroup" style={{ ...cell, ...strong }}>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: token.marginXS }}>
-                          <SpokeGlyph mode={mode} />
-                          {rows[0].packingModeLabel}
-                        </span>
-                      </th>
-                      <td style={{ ...cell, ...strong, ...muted, fontWeight: 400 }}>
-                        {awaiting ? 'Add nipples in Daily Packing Entry before dispatch' : null}
-                      </td>
-                      <td style={{ ...num, ...strong }}>{fmt(total(rows, (b) => b.packedCartons))}</td>
-                      <td style={{ ...num, ...strong }}>{fmt(total(rows, (b) => b.dispatchedCartons))}</td>
-                      <td style={{ ...num, ...strong }}>{fmt(total(rows, (b) => b.remainingCartons))}</td>
-                      <td style={{ ...num, ...strong }}>{fmt(total(rows, (b) => b.remainingPcs), 0)}</td>
-                      <td style={{ ...num, ...strong }}>{fmt(total(rows, (b) => b.remainingNetKg))}</td>
-                      <td style={{ ...num, ...strong, color: now > 0 ? token.colorPrimaryText : token.colorTextSecondary }}>
-                        {now > 0 ? `${fmt(now)}, leaves ${fmt(Math.max(0, total(rows, (b) => b.remainingCartons) - now))}` : '—'}
-                      </td>
+      {items.map(({ scope, line, rows }) => {
+        const unit = linePackUnit(line);
+        const first = rows[0].batches[0];
+        const visible = rows.filter((g) => showDispatched || !isDone(g));
+        return (
+          <div key={scope} style={{ marginTop: token.marginLG }}>
+            <div style={{ color: token.colorText, fontWeight: 600 }}>{first.itemName || line.itemName}</div>
+            <div style={muted}>{[lineSocNo(line), first.itemCode].filter(Boolean).join(', ')}</div>
+            {visible.length === 0 ? (
+              <div style={{ ...muted, marginTop: token.marginXS }}>Everything packed for this item is already dispatched.</div>
+            ) : (
+              <div style={{ overflowX: 'auto', marginTop: token.marginXS }}>
+                <table style={{ width: '100%', minWidth: 900, borderCollapse: 'collapse', color: token.colorText }}>
+                  <thead>
+                    <tr>
+                      <th scope="col" style={{ ...cell, ...head }}>Packing mode</th>
+                      <th scope="col" style={{ ...cell, ...head }}>Packing style</th>
+                      <th scope="col" style={{ ...num, ...head }}>Packed {unit}</th>
+                      <th scope="col" style={{ ...num, ...head }}>Dispatched {unit}</th>
+                      <th scope="col" style={{ ...num, ...head }}>Remaining {unit}</th>
+                      <th scope="col" style={{ ...num, ...head }}>Remaining PCS</th>
+                      <th scope="col" style={{ ...num, ...head }}>Net KG</th>
+                      <th scope="col" style={{ ...num, ...head }}>This delivery {unit}</th>
                     </tr>
-                    {visible.map((b) => {
-                      const line = lineByBatch.get(b.key);
-                      const over = !!line && lineCartons(line, b) > b.remainingCartons + 0.01;
-                      return (
-                        <tr key={b.key} style={{ borderTop: `1px solid ${token.colorBorderSecondary}`, background: line ? token.colorPrimaryBg : undefined }}>
+                  </thead>
+                  {visible.map((g) => {
+                    const load = groupLoad(lines, g);
+                    const awaiting = isAwaiting(g);
+                    const open = openRows.has(g.key);
+                    const loaded = load.grs > 0;
+                    const name = [g.packingModeLabel, g.packingStyle].filter(Boolean).join(', ');
+                    return (
+                      <tbody key={g.key} style={{ borderTop: `1px solid ${token.colorBorder}` }}>
+                        <tr style={{ background: loaded ? token.colorPrimaryBg : undefined }}>
+                          <th scope="row" style={{ ...cell, fontWeight: 600 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: token.marginXS }}>
+                              <SpokeGlyph mode={g.packingMode} />
+                              <div>
+                                <div>{g.packingModeLabel}</div>
+                                <Button
+                                  shape="round"
+                                  size="small"
+                                  icon={<DiagonalArrowsSvg expanded={open} />}
+                                  onClick={() => toggleRow(g.key)}
+                                  aria-expanded={open}
+                                  aria-label={`${open ? 'Hide' : 'View'} batches of ${name}`}
+                                  style={{ marginTop: token.marginXXS, fontSize: token.fontSizeSM }}
+                                >
+                                  {open ? 'Hide' : 'View'} {g.batches.length} {g.batches.length === 1 ? 'batch' : 'batches'}
+                                </Button>
+                              </div>
+                            </div>
+                          </th>
                           <td style={cell}>
-                            <Checkbox
-                              checked={!!line}
-                              disabled={!line && (b.awaitingNipples || b.remainingGrs <= 0.0001)}
-                              onChange={(e) => onChange(e.target.checked ? selectBatch(lines, b) : deselectBatch(lines, b))}
-                              aria-label={`Dispatch ${b.packingModeLabel} batch ${b.batchNo}, ${b.key}`}
-                            >
-                              <span style={{ fontWeight: 600 }}>{b.batchNo}</span>
-                              <span style={{ ...muted, display: 'block' }}>
-                                {[b.entryNumber !== b.batchNo && b.entryNumber, b.packedAt && dayjs(b.packedAt).format('DD MMM YYYY'),
-                                  b.shiftedFromSafetyStock && 'from safety stock'].filter(Boolean).join(', ')}
-                              </span>
-                            </Checkbox>
+                            {g.packingStyle || '—'}
+                            {awaiting && <div style={muted}>Add nipples in Daily Packing Entry before dispatch</div>}
                           </td>
-                          <td style={cell}>{b.packingStyle}</td>
-                          <td style={num}>{fmt(b.packedCartons)}</td>
-                          <td style={num}>{fmt(b.dispatchedCartons)}</td>
-                          <td style={{ ...num, fontWeight: 700 }}>{fmt(b.remainingCartons)}</td>
-                          <td style={num}>{fmt(b.remainingPcs, 0)}</td>
-                          <td style={num}>{fmt(b.remainingNetKg)}</td>
+                          <td style={num}>{fmt(total(g.batches, (b) => b.packedCartons))}</td>
+                          <td style={num}>{fmt(total(g.batches, (b) => b.dispatchedCartons))}</td>
+                          <td style={{ ...num, fontWeight: 700, fontSize: token.fontSizeLG }}>{fmt(load.remainingCartons)}</td>
+                          <td style={num}>{fmt(total(g.batches, (b) => b.remainingPcs), 0)}</td>
+                          <td style={num}>{fmt(total(g.batches, (b) => b.remainingNetKg))}</td>
                           <td style={num}>
-                            {line ? (
-                              <InputNumber
-                                size="small"
-                                className="sheet-qty"
-                                min={0}
-                                value={lineCartons(line, b)}
-                                status={over ? 'error' : undefined}
-                                onChange={(v) => onChange(setBatchCartons(lines, b, Number(v) || 0))}
-                                aria-label={`Cartons to dispatch from ${b.packingModeLabel} batch ${b.batchNo}, ${b.key}`}
-                                style={{ width: 96 }}
-                              />
-                            ) : '—'}
+                            {awaiting || (load.remainingGrs <= 0.0001 && !loaded) ? '—' : (
+                              <>
+                                <InputNumber
+                                  className="sheet-qty"
+                                  min={0}
+                                  placeholder="0"
+                                  value={loaded ? load.cartons : null}
+                                  status={load.over || load.uneven ? 'error' : undefined}
+                                  onChange={(v) => onChange(setGroupCartons(lines, g, Number(v) || 0))}
+                                  aria-label={`${unit} to dispatch from ${name}`}
+                                  style={{ width: 112 }}
+                                />
+                                {load.over && (
+                                  <div style={{ ...muted, color: token.colorErrorText }}>Only {fmt(load.remainingCartons)} {unit} left</div>
+                                )}
+                                {load.uneven && (
+                                  <div>
+                                    <Button
+                                      type="link"
+                                      size="small"
+                                      onClick={() => onChange(setGroupCartons(lines, g, load.cartons))}
+                                      style={{ padding: 0, height: 'auto', fontSize: token.fontSizeSM }}
+                                    >
+                                      Spread over batches
+                                    </Button>
+                                  </div>
+                                )}
+                                {loaded && !load.over && !load.uneven && (
+                                  <div style={muted}>{fmt(load.grs)} GRS · {fmt(load.grs * 144, 0)} PCS</div>
+                                )}
+                              </>
+                            )}
                           </td>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                );
-              })}
-            </table>
+                        {open && g.batches.map((b) => {
+                          const cartons = batchLoadCartons(lines, b);
+                          return (
+                            <tr key={b.key} style={{ borderTop: `1px solid ${token.colorBorderSecondary}`, background: token.colorFillAlter }}>
+                              <td style={{ ...cell, paddingInlineStart: token.paddingSM + 22 + token.marginXS }}>
+                                <div>{b.batchNo}</div>
+                                {b.entryNumber && b.entryNumber !== b.batchNo && <div style={muted}>{b.entryNumber}</div>}
+                              </td>
+                              <td style={{ ...cell, ...muted }}>
+                                {[b.packedAt && dayjs(b.packedAt).format('DD MMM YYYY'), b.shiftedFromSafetyStock && 'from safety stock'].filter(Boolean).join(', ')}
+                              </td>
+                              <td style={num}>{fmt(b.packedCartons)}</td>
+                              <td style={num}>{fmt(b.dispatchedCartons)}</td>
+                              <td style={num}>{fmt(b.remainingCartons)}</td>
+                              <td style={num}>{fmt(b.remainingPcs, 0)}</td>
+                              <td style={num}>{fmt(b.remainingNetKg)}</td>
+                              <td style={{ ...num, fontWeight: cartons > 0 ? 700 : 400, color: cartons > 0 ? token.colorPrimaryText : token.colorTextSecondary }}>
+                                {cartons > 0 ? fmt(cartons) : '—'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    );
+                  })}
+                </table>
+              </div>
+            )}
           </div>
-        </div>
-      ))}
+        );
+      })}
     </section>
   );
 };

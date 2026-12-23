@@ -5427,7 +5427,7 @@ const SalesDeliveryManagement: React.FC = () => {
                 batch ? (
                   <span style={{ fontSize: token.fontSizeSM, fontWeight: 600, color: token.colorPrimaryText }}>{batch}</span>
                 ) : canPickBatches && batchScopes.has(lineBatchScope(line as BatchLine)) ? (
-                  <span style={{ fontSize: token.fontSizeSM, color: token.colorErrorText }}>Select the packed batch to load</span>
+                  <span style={{ fontSize: token.fontSizeSM, color: token.colorErrorText }}>Enter the quantity to load under Packed stock to dispatch</span>
                 ) : styles === null ? (
                   <span style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>Loading packing styles…</span>
                 ) : styles && styles.length > 0 ? (
