@@ -608,6 +608,7 @@ const Dashboard: React.FC = () => {
       <div className="erp-row erp-row--a">
         <div className="erp-col erp-col--wide">
           <DepartmentTrendChart
+            dateRangePreset={dateRangePreset}
             trend={trend}
             departments={prodSummary?.departments ?? departments}
             loading={loading}

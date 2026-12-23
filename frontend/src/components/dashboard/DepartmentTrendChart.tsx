@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { theme } from 'antd';
 import dayjs from 'dayjs';
 import type { ProductionTrendDay } from '../../services/dashboardService';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
-import { EmptyState, SectionCard, SkeletonChart } from './dashboardShared';
+import { type DateRangePreset, EmptyState, SectionCard, SkeletonChart } from './dashboardShared';
 import { fmtInt, fmtPct, PillTrack, ReportActions, toneClass, type ReportScope } from './dashboardHomeUi';
 import { isStoreDepartment, percentOf, type ProductionUnit } from './productionUnits';
 import TargetActualChart, {
@@ -27,7 +28,8 @@ interface DepartmentTrendChartProps {
   loading?: boolean;
   selectedDate?: string | null;
   onSelectDate?: (date: string) => void;
-  /** Applied date range. Longer than 31 days, it can be grouped by month or quarter. */
+  /** Applied filters only. Draft dates must not change the plotted periods. */
+  dateRangePreset?: DateRangePreset;
   dateFrom?: string;
   dateTo?: string;
   reportScope: ReportScope;
@@ -39,10 +41,12 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
   loading = false,
   selectedDate,
   onSelectDate,
+  dateRangePreset,
   dateFrom,
   dateTo,
   reportScope,
 }) => {
+  const { token } = theme.useToken();
   // Selected department ID ('ALL' or department UUID)
   const [selectedDeptId, setSelectedDeptId] = useState<string>('ALL');
   const [pickedUnit, setPickedUnit] = useState<ProductionUnit>();
@@ -74,7 +78,9 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
   // Every department comes from the same response as the total, so a pill never needs its own request.
   const units = useMemo(() => trendUnits(trend, currentDept), [trend, currentDept]);
   const unit = pickedUnit && units.includes(pickedUnit) ? pickedUnit : units[0];
-  const longRange = Boolean(dateFrom && dateTo) && dayjs(dateTo).diff(dayjs(dateFrom), 'day') + 1 > 31;
+  const longRange = dateRangePreset === 'thisQuarter' || dateRangePreset === 'lastQuarter'
+    || dateRangePreset === 'thisYear' || dateRangePreset === 'lastYear'
+    || Boolean(dateFrom && dateTo && dayjs(dateTo).diff(dayjs(dateFrom), 'day') + 1 > 31);
   const grouping: TrendGrouping = longRange ? pickedGrouping : 'day';
   const series = useMemo(() => groupTrend(trend, grouping), [trend, grouping]);
   const view = useTrendView(series, unit, currentDept, mode);
@@ -85,6 +91,16 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
   const average = averageOutput(points);
   const scopeName = currentDept?.name ?? 'All Departments';
   const partly = visible.length < shownDepartments.length;
+
+  const control = (label: string, pills: React.ReactNode) => (
+    <div style={{ minWidth: 0, maxWidth: '100%' }}>
+      <div style={{
+        marginBottom: token.marginXXS, fontSize: 11, fontWeight: 600, letterSpacing: '.08em',
+        textTransform: 'uppercase', color: token.colorTextSecondary,
+      }}>{label}</div>
+      {pills}
+    </div>
+  );
 
   const buildReport = () => ({
     tabTitle: 'Production Trend',
@@ -116,20 +132,26 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
       subtitle={partly ? `${visible.length} of ${shownDepartments.length} departments` : scopeName}
       extra={<ReportActions build={buildReport} scope={reportScope} disabled={units.length === 0} />}
     >
-      <div className="dh-toolbar">
-        <PillTrack
-          label="Department"
-          value={currentDept ? selectedDeptId : 'ALL'}
-          onChange={setSelectedDeptId}
-          options={[{ value: 'ALL', label: 'All Departments' }, ...floorDeptList.map((d) => ({ value: d.id, label: d.name }))]}
-        />
-        <span className="dh-actions">
-          {longRange && <PillTrack label="Group by" value={grouping} onChange={setPickedGrouping} options={GROUPINGS} />}
-          {units.length > 1 && unit && (
+      <div className="dh-toolbar" style={{ alignItems: 'flex-start', gap: token.marginLG }}>
+        {control('Department',
+          <PillTrack
+            label="Department"
+            value={currentDept ? selectedDeptId : 'ALL'}
+            onChange={setSelectedDeptId}
+            options={[{ value: 'ALL', label: 'All Departments' }, ...floorDeptList.map((d) => ({ value: d.id, label: d.name }))]}
+          />
+        )}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: token.marginLG, maxWidth: '100%' }}>
+          {longRange && control('Group by',
+            <PillTrack label="Group by" value={grouping} onChange={setPickedGrouping} options={GROUPINGS} />
+          )}
+          {units.length > 1 && unit && control('Unit',
             <PillTrack label="Unit" value={unit} onChange={setPickedUnit} options={units.map((u) => ({ value: u, label: u }))} />
           )}
-          <PillTrack label="Chart type" value={mode} onChange={setMode} options={MODES} />
-        </span>
+          {control('Chart mode',
+            <PillTrack label="Chart mode" value={mode} onChange={setMode} options={MODES} />
+          )}
+        </div>
       </div>
 
       {loading && trend.length === 0 ? (
@@ -145,7 +167,7 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
             <span className="dh-figure dh-figure--hero">{fmtInt(actual)} <small>{unit}</small></span>
             <span className="dh-muted">
               {target > 0 && <><strong className={toneClass(pct)}>{fmtPct(pct)}</strong> of {fmtInt(target)} {unit} target</>}
-              {average !== null && <>{target > 0 && ' · '}Average {fmtInt(average)} {unit} a {grouping}</>}
+              {average !== null && <>{target > 0 && ' · '}{REPORT_TITLE[grouping]} average {fmtInt(average)} {unit}</>}
             </span>
             <TrendLegend view={view} grouping={grouping} />
           </div>
@@ -154,7 +176,7 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
             unit={unit}
             grouping={grouping}
             height={360}
-            label={`Production Trend in ${unit}, target against actual, ${scopeName}`}
+            label={`${REPORT_TITLE[grouping]} production ${mode} chart in ${unit}, target against actual, ${scopeName}`}
             selectedDate={selectedDate}
             onSelectDate={onSelectDate}
           />

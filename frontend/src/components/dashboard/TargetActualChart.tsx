@@ -1,6 +1,7 @@
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { theme } from 'antd';
 import dayjs from 'dayjs';
+import { getFiscalQuarterInfoFromParts } from '../../utils/fiscalYear';
 import type { ProductionTrendDay } from '../../services/dashboardService';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
 import { fmtInt, fmtPct, toneClass } from './dashboardHomeUi';
@@ -17,7 +18,7 @@ interface DepartmentOutput {
   entries: number;
 }
 
-type TrendDay = ProductionTrendDay & { byDepartment?: DepartmentOutput[] };
+type TrendDay = Pick<ProductionTrendDay, 'date' | 'entryCount' | 'byUom'> & { byDepartment?: DepartmentOutput[] };
 
 export interface TrendDepartment { id: string; name: string; code?: string | null }
 export interface TrendSegment { id: string; name: string; target: number; actual: number }
@@ -26,65 +27,53 @@ export interface TrendPoint { date: string; target: number; actual: number; entr
 export type TrendGrouping = 'day' | 'month' | 'quarter';
 export type TrendMode = 'bar' | 'trend';
 
-const bucketStart = (date: string, grouping: TrendGrouping): string => {
-  if (grouping === 'day') return date;
+const fiscalQuarter = (date: string) => {
   const [year, month] = date.split('-');
-  const first = grouping === 'month' ? Number(month) : Math.floor((Number(month) - 1) / 3) * 3 + 1;
-  return `${year}-${String(first).padStart(2, '0')}-01`;
+  return getFiscalQuarterInfoFromParts(Number(year), Number(month));
 };
 
-const quarterName = (start: string): string => `Q${Math.floor(dayjs(start).month() / 3) + 1} ${dayjs(start).year()}`;
-
-/** Axis label of a bucket: `5 Dec`, `Dec 2026` or `Q4 2026` (calendar quarter). */
 const bucketTick = (start: string, grouping: TrendGrouping): string =>
-  grouping === 'quarter' ? quarterName(start) : dayjs(start).format(grouping === 'month' ? 'MMM YYYY' : 'D MMM');
+  grouping === 'quarter' ? fiscalQuarter(start).quarterLabel : dayjs(start).format(grouping === 'month' ? 'MMM YYYY' : 'D MMM');
 
-/** Full name of a bucket. A quarter names its months, because the fiscal year numbers its quarters differently. */
-export const bucketName = (start: string, grouping: TrendGrouping): string => {
-  if (grouping === 'day') return dayjs(start).format('ddd, D MMM YYYY');
-  if (grouping === 'month') return dayjs(start).format('MMM YYYY');
-  return `${quarterName(start)} (${dayjs(start).format('MMM')} – ${dayjs(start).add(2, 'month').format('MMM')})`;
-};
+export const bucketName = (start: string, grouping: TrendGrouping): string =>
+  grouping === 'quarter' ? fiscalQuarter(start).fullLabel : dayjs(start).format(grouping === 'month' ? 'MMM YYYY' : 'ddd, D MMM YYYY');
 
-/** Adds the loaded days up into months or quarters, keeping units and departments apart. */
+/** Only aggregate unit-specific quantities. The legacy top-level totals can mix units. */
 export const groupTrend = (trend: TrendDay[], grouping: TrendGrouping): TrendDay[] => {
   if (grouping === 'day') return trend;
-  const buckets = new Map<string, TrendDay[]>();
-  trend.forEach((d) => {
-    const start = bucketStart(d.date, grouping);
-    buckets.set(start, [...(buckets.get(start) ?? []), d]);
-  });
-  return Array.from(buckets, ([date, days]) => {
-    const sum = (read: (d: TrendDay) => number | undefined) => days.reduce((total, d) => total + (Number(read(d)) || 0), 0);
-    const targetQuantity = sum((d) => d.targetQuantity);
-    const actualQuantity = sum((d) => d.actualQuantity);
-    const departments = new Map<string, DepartmentOutput>();
-    days.forEach((d) => (d.byDepartment ?? []).forEach((o) => {
-      const key = `${o.departmentId}|${o.unit}`;
-      const row = departments.get(key) ?? { ...o, target: 0, actual: 0, entries: 0 };
-      row.target += Number(o.target) || 0;
-      row.actual += Number(o.actual) || 0;
-      row.entries += Number(o.entries) || 0;
-      departments.set(key, row);
-    }));
-    return {
-      date,
-      entryCount: sum((d) => d.entryCount),
-      targetQuantity,
-      actualQuantity,
-      scrapQuantity: sum((d) => d.scrapQuantity),
-      scrapPieces: sum((d) => d.scrapPieces),
-      scrapKg: sum((d) => d.scrapKg),
-      runningHours: sum((d) => d.runningHours),
-      downtimeHours: sum((d) => d.downtimeHours),
-      achievementPercentage: percentOf(actualQuantity, targetQuantity),
-      byUom: Object.fromEntries(PRODUCTION_UNITS.map((unit) => [unit, {
-        target: sum((d) => d.byUom?.[unit]?.target),
-        actual: sum((d) => d.byUom?.[unit]?.actual),
-      }])) as TrendDay['byUom'],
-      byDepartment: Array.from(departments.values()),
-    };
-  }).sort((a, b) => a.date.localeCompare(b.date));
+  const buckets = new Map<string, {
+    entryCount: number;
+    byUom: NonNullable<TrendDay['byUom']>;
+    departments: Map<string, DepartmentOutput>;
+  }>();
+  for (const day of trend) {
+    const start = grouping === 'month' ? day.date.slice(0, 7) + '-01' : fiscalQuarter(day.date).startDate;
+    let bucket = buckets.get(start);
+    if (!bucket) {
+      bucket = { entryCount: 0, byUom: {}, departments: new Map() };
+      buckets.set(start, bucket);
+    }
+    bucket.entryCount += Number(day.entryCount) || 0;
+    for (const unit of PRODUCTION_UNITS) {
+      const output = day.byUom?.[unit];
+      if (!output) continue;
+      const total = bucket.byUom[unit] ?? { target: 0, actual: 0 };
+      total.target += Number(output.target) || 0;
+      total.actual += Number(output.actual) || 0;
+      bucket.byUom[unit] = total;
+    }
+    for (const output of day.byDepartment ?? []) {
+      const key = output.departmentId + '|' + output.unit;
+      const row = bucket.departments.get(key) ?? { ...output, target: 0, actual: 0, entries: 0 };
+      row.target += Number(output.target) || 0;
+      row.actual += Number(output.actual) || 0;
+      row.entries += Number(output.entries) || 0;
+      bucket.departments.set(key, row);
+    }
+  }
+  return Array.from(buckets, ([date, { entryCount, byUom, departments }]) => ({
+    date, entryCount, byUom, byDepartment: Array.from(departments.values()),
+  })).sort((a, b) => a.date.localeCompare(b.date));
 };
 
 const sameText = (a?: string | null, b?: string | null): boolean =>
@@ -166,18 +155,17 @@ export const averageOutput = (points: TrendPoint[]): number | null => {
 
 /** What the chart and its legend share: departments, the hidden ones and the highlighted one. */
 export const useTrendView = (
-  trend: ProductionTrendDay[], unit?: ProductionUnit, only?: TrendDepartment | null, mode: TrendMode = 'bar',
+  trend: TrendDay[], unit?: ProductionUnit, only?: TrendDepartment | null, mode: TrendMode = 'bar',
 ) => {
   const [hidden, setHidden] = useState<string[]>([]);
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const departments = useMemo(() => trendDepartments(trend, unit, only), [trend, unit, only]);
   const visible = useMemo(() => {
-    // The trend line is one total, so hiding applies to the stacked bars only.
-    if (mode === 'trend') return departments;
+    // Both chart modes compare the same visible departments.
     const shown = departments.filter((d) => !hidden.includes(d.id));
     // Hiding the last one, or picking a hidden department's own pill, shows everything again.
     return shown.length > 0 ? shown : departments;
-  }, [departments, hidden, mode]);
+  }, [departments, hidden]);
   const points = useMemo(() => trendPoints(trend, unit, visible), [trend, unit, visible]);
   const toggle = useCallback((id: string) => {
     setHidden((prev) => {
@@ -186,7 +174,7 @@ export const useTrendView = (
     });
   }, [departments]);
   // A legend button can disappear while focused, so a highlight counts only while its department is shown.
-  const active = visible.some((d) => d.id === highlighted) ? highlighted : null;
+  const active = mode === 'bar' && visible.some((d) => d.id === highlighted) ? highlighted : null;
   return { mode, departments, visible, points, toggle, highlighted: active, setHighlighted };
 };
 export type TrendView = ReturnType<typeof useTrendView>;
@@ -257,7 +245,7 @@ const FLAT_LABEL_HEIGHT = 26;
 const labelWidth = (text: string): number =>
   Array.from(text).reduce((sum, ch) => sum + (/[.,]/.test(ch) ? 4 : /[%K]/.test(ch) ? 10 : 7.5), 0);
 /** Narrowest day column that keeps upright labels apart. Longer periods scroll. */
-const MIN_STEP = 14;
+const MIN_STEP: Record<TrendGrouping, number> = { day: 14, month: 68, quarter: 104 };
 
 /** Target against actual: actual as stacked department bars or one trend line, target as a line, average as a dashed line. */
 const TargetActualChart: React.FC<{
@@ -271,7 +259,7 @@ const TargetActualChart: React.FC<{
 }> = ({ view, unit, height, label, grouping = 'day', selectedDate, onSelectDate }) => {
   const { token } = theme.useToken();
   const colorOf = useDepartmentColor();
-  const lineColor = useLineColor(view.departments);
+  const lineColor = useLineColor(view.visible);
   const { mode, points, highlighted } = view;
   const boxRef = useRef<HTMLDivElement>(null);
   const [boxWidth, setBoxWidth] = useState(720);
@@ -290,10 +278,10 @@ const TargetActualChart: React.FC<{
 
   const max = niceMax(Math.max(0, ...points.map((p) => Math.max(p.target, p.actual))));
   const average = averageOutput(points);
-  const averageText = average === null ? '' : `Avg: ${axisLabel(average, average < 100000 ? 1 : 0)}`;
+  const averageText = average === null ? '' : `Average ${axisLabel(average, average < 100000 ? 1 : 0)}`;
   const padLeft = Math.max(PAD.left, 16 + labelWidth(axisLabel(max)));
   const padRight = Math.max(PAD.right, 12 + labelWidth(averageText));
-  const width = Math.max(boxWidth, padLeft + padRight + points.length * MIN_STEP);
+  const width = Math.max(boxWidth, padLeft + padRight + points.length * MIN_STEP[grouping]);
   const step = Math.max(1, (width - padLeft - padRight) / Math.max(1, points.length));
   const shareOf = (p: TrendPoint) => (p.target > 0 ? `${Math.round(percentOf(p.actual, p.target))}%` : '');
   const labelled = points.filter((p) => p.actual > 0);
@@ -314,12 +302,18 @@ const TargetActualChart: React.FC<{
   const barW = Math.min(grouping === 'day' ? 36 : 72, Math.max(3, step * 0.6));
   const y = (v: number) => bottom - (Math.max(0, v) / max) * plotH;
   const cx = (i: number) => padLeft + step * i + step / 2;
-  // A day label needs about 56px, a month or quarter 64px.
-  const labelEvery = Math.max(1, Math.ceil((grouping === 'day' ? 56 : 64) / step));
+  // Month and fiscal quarter columns already reserve space for their full labels.
+  const labelEvery = grouping === 'day' ? Math.max(1, Math.ceil(56 / step)) : 1;
   // Only a day can be picked: a month or quarter is not a date for the filters.
   const pick = grouping === 'day' ? onSelectDate : undefined;
   const chosen = grouping === 'day' ? points.findIndex((p) => p.date === selectedDate) : -1;
   const active = hovered !== null ? points[hovered] : undefined;
+
+  const targetPath = points.length === 1
+    ? 'M' + (cx(0) - barW) + ' ' + y(points[0].target) + 'h' + (barW * 2)
+    : mode === 'trend'
+      ? smoothPath(points.map((_, i) => cx(i)), points.map((p) => y(p.target)))
+      : points.map((p, i) => (i ? 'L' : 'M') + cx(i) + ' ' + y(p.target)).join('');
 
   const bar = (p: TrendPoint, i: number) => {
     const x = cx(i) - barW / 2;
@@ -366,9 +360,7 @@ const TargetActualChart: React.FC<{
             )}
             {mode === 'bar' && points.map((p, i) => p.actual > 0 && bar(p, i))}
             <path
-              d={points.length === 1
-                ? `M${cx(0) - barW} ${y(points[0].target)}H${cx(0) + barW}`
-                : points.map((p, i) => `${i ? 'L' : 'M'}${cx(i)} ${y(p.target)}`).join('')}
+              d={targetPath}
               fill="none"
               stroke={token.colorTextSecondary}
               strokeWidth={1.5}
@@ -483,15 +475,15 @@ const TargetActualChart: React.FC<{
 export const TrendLegend: React.FC<{ view: TrendView; grouping?: TrendGrouping }> = ({ view, grouping = 'day' }) => {
   const colorOf = useDepartmentColor();
   const { mode, visible, toggle, setHighlighted } = view;
-  const lineColor = useLineColor(view.departments);
-  const departments = mode === 'bar' ? view.departments : [];
+  const lineColor = useLineColor(view.visible);
+  const departments = view.departments;
   return (
     <span className="dh-legend">
       {mode === 'trend' && (
         <span><i className="dh-legend__line dh-legend__line--actual" style={{ borderColor: lineColor }} />Actual Output</span>
       )}
       {mode === 'bar' && departments.length === 0 && <span><i className="dh-legend__bar" />Actual</span>}
-      {departments.length === 1 && (
+      {mode === 'bar' && departments.length === 1 && (
         <span><i className="dh-legend__bar" style={{ background: colorOf(departments[0].name) }} />{departments[0].name}</span>
       )}
       {departments.length > 1 && departments.map((d) => {
