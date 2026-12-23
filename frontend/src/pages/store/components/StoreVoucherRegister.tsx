@@ -65,7 +65,7 @@ function ReturnMetrics({ rows }: { rows: Voucher[] }) {
 
 const shown = (value: string | number) => typeof value === 'number' ? formatSin(value) : value;
 
-function ReportButtons({ report, disabled }: { report: VoucherReport; disabled: boolean }) {
+export function ReportButtons({ report, disabled }: { report: VoucherReport; disabled: boolean }) {
   const { message } = App.useApp();
   function run(mode: 'excel' | 'pdf' | 'print') {
     try { exportVouchers(report, mode); }

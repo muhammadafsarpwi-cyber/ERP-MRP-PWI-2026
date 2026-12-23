@@ -21,6 +21,8 @@ import { ReplenishmentService } from './services/replenishment.service';
 import { ReplenishmentProcessorService } from './services/replenishment-processor.service';
 import { StoreDashboardService } from './services/store-dashboard.service';
 import { StoreMaterialTraceService } from './services/store-material-trace.service';
+import { StoreStockReportService } from './services/store-stock-report.service';
+import { StoreStockReportController } from './controllers/store-stock-report.controller';
 import { StoreController } from './controllers/store.controller';
 import { StoreLogisticsController } from './controllers/store-logistics.controller';
 import { ReplenishmentController } from './controllers/replenishment.controller';
@@ -60,8 +62,8 @@ import { FinanceModule } from '../finance/finance.module';
     forwardRef(() => MachineToolingModule),
     forwardRef(() => FinanceModule),
   ],
-  controllers: [StoreController, StoreLogisticsController, ReplenishmentController, StoreReceiptController],
-  providers: [StoreService, StoreLogisticsService, ReplenishmentService, ReplenishmentProcessorService, StoreDashboardService, StoreMaterialTraceService],
+  controllers: [StoreController, StoreLogisticsController, ReplenishmentController, StoreReceiptController, StoreStockReportController],
+  providers: [StoreService, StoreLogisticsService, ReplenishmentService, ReplenishmentProcessorService, StoreDashboardService, StoreMaterialTraceService, StoreStockReportService],
   exports: [StoreService, StoreLogisticsService],
 })
 export class StoreModule {}

@@ -34,7 +34,7 @@ const REPORTS: ReportCard[] = [
   { title: 'Stock Transfers (STN)', description: 'Stock between stores', icon: <SwapOutlined />, path: '/store/transfers', color: '#722ed1' },
   { title: 'Adjustments', description: 'Stock corrections', icon: <EditOutlined />, path: '/inventory/adjustments', color: '#eb2f96' },
   { title: 'Purchase Requisitions', description: 'PRs and status', icon: <FileTextOutlined />, path: '/procurement/requisitions', color: '#fa8c16' },
-  { title: 'Stock Ledger', description: 'All stock movements', icon: <DatabaseOutlined />, path: '/store/ledger', color: '#13c2c2' },
+  { title: 'Stock Ledger & Aging', description: 'Item bin card and idle stock', icon: <DatabaseOutlined />, path: '/store/ledger', color: '#13c2c2' },
   { title: 'Store Performance', description: 'Efficiency metrics', icon: <RiseOutlined />, path: '/store/reports', color: '#2f54eb' },
 ];
 

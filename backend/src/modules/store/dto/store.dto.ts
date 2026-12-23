@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsBoolean, IsNumber, IsArray, ValidateNested, Min, MaxLength, IsDateString, IsIn, ValidateIf, IsInt, ArrayMinSize, ArrayMaxSize } from 'class-validator';
+import { IsString, IsOptional, IsBoolean, IsNumber, IsArray, ValidateNested, Min, MaxLength, IsDateString, IsIn, ValidateIf, IsInt, ArrayMinSize, ArrayMaxSize, Length } from 'class-validator';
 import { Type } from 'class-transformer';
 import { IsUUID } from '../../../common/uuid-loose.validator';
 
@@ -1025,4 +1025,28 @@ export class TransferStockQueryDto {
   @IsOptional()
   @IsString()
   search?: string;
+}
+
+/** `locationId` is a warehouse: the one behind a store, or a department or dispatch warehouse. */
+export class StockAgingQueryDto {
+  @IsOptional()
+  @IsUUID()
+  divisionId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  locationId?: string;
+}
+
+export class StockLedgerQueryDto extends StockAgingQueryDto {
+  @IsUUID()
+  itemId!: string;
+
+  @IsDateString()
+  @Length(10, 10)
+  dateFrom!: string;
+
+  @IsDateString()
+  @Length(10, 10)
+  dateTo!: string;
 }

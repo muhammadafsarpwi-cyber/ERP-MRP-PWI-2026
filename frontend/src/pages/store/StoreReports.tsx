@@ -27,7 +27,7 @@ interface ReportCard {
 const reports: ReportCard[] = [
   { title: 'Store Inventory Report', description: 'View complete store inventory balances', icon: <DatabaseOutlined style={{ fontSize: 28 }} />, path: '/inventory/reports', color: 'colorPrimary' },
   { title: 'Store Stock Balance', description: 'Current stock levels per store', icon: <InboxOutlined style={{ fontSize: 28 }} />, path: '/store/stock-balance', color: 'colorSuccess' },
-  { title: 'Store Movement Ledger', description: 'All stock movements for a store', icon: <DatabaseOutlined style={{ fontSize: 28 }} />, path: '/store/ledger', color: 'colorInfo' },
+  { title: 'Store Stock Ledger & Aging', description: 'Item bin card with running balance, and idle stock by age', icon: <DatabaseOutlined style={{ fontSize: 28 }} />, path: '/store/ledger', color: 'colorInfo' },
   { title: 'Store Issue Note (SIN) Report', description: 'Store Issue Notes (SIN) issued from store', icon: <ArrowUpOutlined style={{ fontSize: 28 }} />, path: '/store/material-issues', color: 'colorError' },
   { title: 'Material Receive Report', description: 'Materials received into store', icon: <ArrowDownOutlined style={{ fontSize: 28 }} />, path: '/store/material-receipts', color: 'colorSuccess' },
   { title: 'GRN Report', description: 'Goods receipt notes', icon: <InboxOutlined style={{ fontSize: 28 }} />, path: '/store/material-receipts', color: 'colorWarning' },
