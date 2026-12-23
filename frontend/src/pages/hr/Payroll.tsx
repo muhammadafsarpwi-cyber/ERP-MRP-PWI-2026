@@ -1,3 +1,4 @@
+import { MASKED_PAY, payrollAccess, pktTimestamp, preferredDivision, useDivisionFilter } from '../../components/hr/hrScope';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert, App as AntApp, Button, Card, DatePicker, Descriptions, Drawer, Form, Input, InputNumber, Popconfirm,
@@ -11,7 +12,7 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import PageHeader from '../../components/shared/PageHeader';
 import { KpiCard } from '../../components/dashboard/dashboardShared';
-import { DivisionField, HrField, HrSheet, HrSheetFrame, PkrTotals } from '../../components/hr/HrSheet';
+import { DivisionField, HrField, HrFilterControls, HrSheet, HrSheetFrame, PkrTotals } from '../../components/hr/HrSheet';
 import { describeRequestError } from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import {
@@ -30,14 +31,11 @@ const STATUS_LABEL: Record<PayrollRunStatus, string> = { DRAFT: 'Draft', APPROVE
 const Payroll: React.FC = () => {
   const { token } = theme.useToken();
   const { message } = AntApp.useApp();
-  const { can, canInDivision, divisionsUnrestricted, permissionDivisionScopes, isLoaded } = usePermission();
-  const canView = can('hr.payroll.view');
-  const canAccessRun = (permission: string, divisionId: string | null) => divisionId
-    ? canInDivision(permission, divisionId)
-    : can(permission) && divisionsUnrestricted && !permissionDivisionScopes[permission];
-  const canCreateUnassigned = canAccessRun('hr.payroll.create', null);
-  const createDivisions = (divisions: Array<{ id: string; name: string }>) =>
-    divisions.filter(({ id }) => canInDivision('hr.payroll.create', id));
+  const access = usePermission();
+  const { can, isLoaded, allowedDivisions } = access;
+  const canView = isLoaded && !access.isError && !!access.user?.divisions && can('hr.payroll.view');
+  const mayView = (id: string | null) => payrollAccess(access, 'view', id);
+  const canCreateUnassigned = mayView(null) && payrollAccess(access, 'create', null);
   const statusStyles: Record<PayrollRunStatus, React.CSSProperties> = {
     DRAFT: { color: token.colorWarningText, background: token.colorWarningBg, borderColor: token.colorWarningBorder },
     APPROVED: { color: token.colorInfoText, background: token.colorInfoBg, borderColor: token.colorInfoBorder },
@@ -46,29 +44,62 @@ const Payroll: React.FC = () => {
 
   const [year, setYear] = useState<number>(dayjs().year());
   const [status, setStatus] = useState<PayrollRunStatus | undefined>();
-  const [runs, setRuns] = useState<PayrollRun[]>([]);
+  const [draftYear, setDraftYear] = useState(year);
+  const [draftStatus, setDraftStatus] = useState<PayrollRunStatus>();
+  const [loadedRuns, setRuns] = useState<PayrollRun[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [divisions, setDivisions] = useState<Array<{ id: string; name: string }>>([]);
+  const [lookups, setDivisions] = useState<Array<{ id: string; name: string }>>();
+  const needsLookup = !allowedDivisions.length && can('hr.payroll.create');
 
-  const runDivisions = createDivisions(divisions);
+  const divisions = allowedDivisions.length ? allowedDivisions : lookups ?? [];
+  const runDivisions = divisions.filter(d => mayView(d.id) && payrollAccess(access, 'create', d.id));
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm] = Form.useForm();
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
 
-  const [detail, setDetail] = useState<PayrollRunDetail | null>(null);
+  const [loadedDetail, setDetail] = useState<PayrollRunDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [editLine, setEditLine] = useState<PayrollLine | null>(null);
+  const detail = loadedDetail && mayView(loadedDetail.divisionId) ? loadedDetail : null;
+  const [editing, setEditLine] = useState<PayrollLine | null>(null);
+  const editLine = detail && payrollAccess(access, 'update', detail.divisionId)
+    ? detail.lines.find(line => line.id === editing?.id) : undefined;
   const [lineForm] = Form.useForm();
   const [lineSearch, setLineSearch] = useState('');
 
   const [costRange, setCostRange] = useState<[dayjs.Dayjs, dayjs.Dayjs]>([dayjs().startOf('year'), dayjs()]);
   const [includeApproved, setIncludeApproved] = useState(false);
-  const [costing, setCosting] = useState<PayrollCostingSummary | null>(null);
+  const [loadedCosting, setCosting] = useState<PayrollCostingSummary | null>(null);
   const [costLoading, setCostLoading] = useState(false);
 
+  // A viewer without master data can still narrow the already loaded rows.
+  // Never re-fetch just because those rows supplied the options.
+  const knownDivisions = new Map(divisions.map(d => [d.id, d]));
+  for (const row of [...loadedRuns, ...(loadedCosting?.items ?? [])]) {
+    if (row.divisionId && !knownDivisions.has(row.divisionId)) {
+      knownDivisions.set(row.divisionId, { id: row.divisionId, name: row.divisionName });
+    }
+  }
+  const options = Array.from(knownDivisions.values());
+  const scope = useDivisionFilter(access, 'hr.payroll.view', options);
+  const costs = useDivisionFilter(access, 'hr.payroll.view', options);
+  const runsDivision = divisions.length ? scope.applied : undefined;
+  const runsReady = scope.ready && (!needsLookup || lookups !== undefined);
+  const runs = loadedRuns.filter(r => !scope.applied || r.divisionId === scope.applied);
+  const costRows = (loadedCosting?.items ?? []).filter(r => !costs.applied || r.divisionId === costs.applied);
+  const canSeeCosts = costRows.every(row => mayView(row.divisionId));
+  const costTotals = costRows.reduce((sum, row) => ({
+    salaries: sum.salaries + row.salaries, overtime: sum.overtime + row.overtime,
+    allowances: sum.allowances + row.allowances, total: sum.total + row.total,
+  }), { salaries: 0, overtime: 0, allowances: 0, total: 0 });
+  const divisionFilter = (filter: typeof scope) => (
+    <Select aria-label="Division" placeholder="All Divisions" style={{ minWidth: 180 }}
+      popupMatchSelectWidth={false} disabled={filter.locked || !runsReady} allowClear={filter.allowClear}
+      value={filter.value} onChange={filter.change}
+      options={filter.divisions.map(d => ({ value: d.id, label: d.name }))} />
+  );
   const palette = {
     colorText: token.colorText,
     colorBgContainer: token.colorBgContainer,
@@ -79,43 +110,59 @@ const Payroll: React.FC = () => {
     fontFamily: token.fontFamily,
   };
 
+  const latestRuns = React.useRef(0);
   const loadRuns = useCallback(async () => {
+    if (!runsReady || !canView) return;
+    const request = ++latestRuns.current;
     setLoading(true);
     setError(null);
     try {
-      setRuns(await fetchPayrollRuns({ year, status }));
+      const result = await fetchPayrollRuns({ year, status, divisionId: runsDivision });
+      if (request === latestRuns.current) setRuns(result);
     } catch (err) {
-      setError(describeRequestError(err));
+      if (request === latestRuns.current) {
+        setRuns([]);
+        setError(describeRequestError(err));
+      }
     } finally {
-      setLoading(false);
+      if (request === latestRuns.current) setLoading(false);
     }
-  }, [year, status]);
+  }, [year, status, runsDivision, runsReady, canView]);
 
   useEffect(() => { if (canView) void loadRuns(); }, [canView, loadRuns]);
   useEffect(() => {
-    if (canView && can('hr.payroll.create')) void fetchDivisionOptions().then(setDivisions).catch(() => setDivisions([]));
-  }, [can, canView]);
+    if (canView && needsLookup) void fetchDivisionOptions().then(setDivisions).catch(() => setDivisions([]));
+  }, [canView, needsLookup]);
 
-  const loadCosting = useCallback(async () => {
+
+  const [costQuery, setCostQuery] = useState<{ from: string; to: string; includeApproved: boolean }>();
+  const costDivision = divisions.length ? costs.applied : undefined;
+  const draftCostQuery = {
+    from: costRange[0].format('YYYY-MM'), to: costRange[1].format('YYYY-MM'), includeApproved,
+  };
+  useEffect(() => {
+    if (!costQuery || !runsReady || !canView) return;
+    let active = true;
     setCostLoading(true);
-    try {
-      setCosting(await fetchPayrollCostingSummary({
-        from: costRange[0].format('YYYY-MM'),
-        to: costRange[1].format('YYYY-MM'),
-        includeApproved,
-      }));
-    } catch (err) {
-      message.error(describeRequestError(err));
-    } finally {
-      setCostLoading(false);
-    }
-  }, [costRange, includeApproved, message]);
+    fetchPayrollCostingSummary({ ...costQuery, divisionId: costDivision })
+      .then(result => { if (active) setCosting(result); })
+      .catch(err => {
+        if (active) {
+          setCosting(null);
+          message.error(describeRequestError(err));
+        }
+      })
+      .finally(() => { if (active) setCostLoading(false); });
+    return () => { active = false; };
+  }, [costQuery, costDivision, runsReady, canView, message]);
 
-  const openRun = async (id: string) => {
+  const openRun = async (run: PayrollRun) => {
+    if (!mayView(run.divisionId)) return;
+    setEditLine(null);
     setDetailLoading(true);
     setLineSearch('');
     try {
-      setDetail(await fetchPayrollRun(id));
+      setDetail(await fetchPayrollRun(run.id));
     } catch (err) {
       message.error(describeRequestError(err));
     } finally {
@@ -125,6 +172,10 @@ const Payroll: React.FC = () => {
 
   const submitCreate = async () => {
     const v = await createForm.validateFields();
+    if (v.divisionId === UNASSIGNED ? !canCreateUnassigned : !runDivisions.some(d => d.id === v.divisionId)) {
+      message.error('Select an authorized payroll division.');
+      return;
+    }
     setBusy(true);
     try {
       const period = dayjs(v.period);
@@ -214,15 +265,22 @@ const Payroll: React.FC = () => {
     }
   };
 
+  const canExport = detail && payrollAccess(access, 'export', detail.divisionId);
+  const exportAccess = React.useRef(access);
+  exportAccess.current = access;
   const doPrint = (lines: PayrollLine[]) => {
-    if (!detail) return;
+    if (!detail || !canExport) return;
     if (!printPayslips(detail, lines, palette)) message.warning('Allow pop-ups to print payslips');
   };
 
   const exportRun = async (runId: string) => {
+    if (!canExport || detail?.id !== runId) return;
     setExporting(true);
     try {
       const register = await fetchPayrollRunExport(runId);
+      if (register.id !== runId || register.divisionId !== detail.divisionId
+        || !payrollAccess(exportAccess.current, 'view', register.divisionId)
+        || !payrollAccess(exportAccess.current, 'export', register.divisionId)) return;
       exportPayrollToExcel(register, register.lines);
     } catch (err) {
       message.error(describeRequestError(err));
@@ -238,31 +296,31 @@ const Payroll: React.FC = () => {
       title: 'Run No',
       dataIndex: 'runNo',
       width: 160,
-      render: (v: string, r) => <Button type="link" size="small" style={{ padding: 0 }} onClick={() => openRun(r.id)}>{v}</Button>,
+      render: (v: string, r) => <Button type="link" size="small" style={{ padding: 0 }} disabled={!mayView(r.divisionId)} onClick={() => openRun(r)}>{v}</Button>,
     },
     { title: 'Period', key: 'period', width: 140, render: (_, r) => periodLabel(r) },
     { title: 'Division', dataIndex: 'divisionName' },
     { title: 'Employees', dataIndex: 'employeeCount', align: 'right', width: 100 },
-    { title: 'Gross Pay', key: 'gross', align: 'right', width: 150, render: (_, r) => formatPkr(r.totals.gross) },
+    { title: 'Gross Pay', key: 'gross', align: 'right', width: 150, render: (_, r) => mayView(r.divisionId) ? formatPkr(r.totals.gross) : MASKED_PAY },
     {
       title: 'Deductions', key: 'ded', align: 'right', width: 150,
-      render: (_, r) => formatPkr(r.totals.advanceDeductions + r.totals.otherDeductions),
+      render: (_, r) => mayView(r.divisionId) ? formatPkr(r.totals.advanceDeductions + r.totals.otherDeductions) : MASKED_PAY,
     },
-    { title: 'Net Pay', key: 'net', align: 'right', width: 150, render: (_, r) => <Text strong>{formatPkr(r.totals.net)}</Text> },
+    { title: 'Net Pay', key: 'net', align: 'right', width: 150, render: (_, r) => <Text strong>{mayView(r.divisionId) ? formatPkr(r.totals.net) : MASKED_PAY}</Text> },
     { title: 'Status', dataIndex: 'status', width: 110, render: (v: PayrollRunStatus) => <Tag style={statusStyles[v]}>{STATUS_LABEL[v]}</Tag> },
     { title: 'Journal', dataIndex: 'journalNumber', width: 130, render: (v: string | null) => v ?? '—' },
     {
       title: '', key: 'open', width: 56, fixed: 'right',
-      render: (_, r) => <Tooltip title="Open payroll"><Button size="small" icon={<EyeOutlined />} onClick={() => openRun(r.id)} /></Tooltip>,
+      render: (_, r) => <Tooltip title="Open payroll"><Button size="small" icon={<EyeOutlined />} disabled={!mayView(r.divisionId)} onClick={() => openRun(r)} /></Tooltip>,
     },
   ];
 
   const isDraft = detail?.status === 'DRAFT';
-  const canCreate = canCreateUnassigned || createDivisions(divisions).length > 0;
-  const canManageDraft = detail && canAccessRun('hr.payroll.create', detail.divisionId);
-  const canEdit = detail && canAccessRun('hr.payroll.update', detail.divisionId);
-  const canApprove = detail && canAccessRun('hr.payroll.approve', detail.divisionId);
-  const canExport = detail && canAccessRun('hr.payroll.export', detail.divisionId);
+  const canCreate = runsReady && (canCreateUnassigned || runDivisions.length > 0);
+  const canManageDraft = detail && payrollAccess(access, 'create', detail.divisionId);
+  const canEdit = detail && payrollAccess(access, 'update', detail.divisionId);
+  const canApprove = detail && payrollAccess(access, 'approve', detail.divisionId);
+
 
   const lineColumns: ColumnsType<PayrollLine> = [
     {
@@ -308,7 +366,7 @@ const Payroll: React.FC = () => {
           {isDraft && canEdit && (
             <Tooltip title="Edit line"><Button size="small" icon={<EditOutlined />} onClick={() => openLineEdit(l)} /></Tooltip>
           )}
-          <Tooltip title="Print payslip"><Button size="small" icon={<PrinterOutlined />} onClick={() => doPrint([l])} /></Tooltip>
+          {canExport && <Tooltip title="Print payslip"><Button size="small" icon={<PrinterOutlined />} onClick={() => doPrint([l])} /></Tooltip>}
         </Space>
       ),
     },
@@ -320,21 +378,22 @@ const Payroll: React.FC = () => {
     return q ? lines.filter((l) => `${l.employeeCode} ${l.employeeName} ${l.departmentName ?? ''}`.toLowerCase().includes(q)) : lines;
   }, [detail, lineSearch]);
 
-  const yearTotals = useMemo(() => runs.reduce((acc, r) => ({
+  const canSeeTotals = runs.every(r => mayView(r.divisionId));
+  const yearTotals = runs.reduce((acc, r) => ({
     gross: acc.gross + r.totals.gross,
     net: acc.net + r.totals.net,
     drafts: acc.drafts + (r.status === 'DRAFT' ? 1 : 0),
     approved: acc.approved + (r.status === 'APPROVED' ? 1 : 0),
-  }), { gross: 0, net: 0, drafts: 0, approved: 0 }), [runs]);
+  }), { gross: 0, net: 0, drafts: 0, approved: 0 });
 
   const linesWithNotes = (detail?.lines ?? []).filter((l) => l.notes.length).length;
   const yearOptions = Array.from({ length: 6 }, (_, i) => dayjs().year() - i).map((y) => ({ value: y, label: String(y) }));
 
   if (!isLoaded) return <Card loading />;
-  if (!canView) return <Alert type="warning" showIcon message="You do not have permission to view payroll." />;
+  if (!canView || scope.denied) return <Alert type="warning" showIcon message="You do not have permission to view payroll." description={MASKED_PAY} />;
 
   return (
-    <div>
+    <div className="hr-records" style={{ fontVariantNumeric: 'tabular-nums' }}>
       <PageHeader
         icon={<CalculatorOutlined style={{ color: token.colorPrimary }} />}
         title="HR Payroll"
@@ -344,7 +403,7 @@ const Payroll: React.FC = () => {
 
       <Tabs
         style={{ marginTop: token.marginSM }}
-        onChange={(k) => { if (k === 'costing' && !costing) void loadCosting(); }}
+        onChange={(k) => { if (k === 'costing' && !costQuery) setCostQuery(draftCostQuery); }}
         items={[
           {
             key: 'runs',
@@ -353,34 +412,45 @@ const Payroll: React.FC = () => {
               <>
                 <div className="erp-hr-kpi-grid" style={{ marginTop: 0 }}>
                   <KpiCard kpi={{ key: 'runs', icon: <CalculatorOutlined />, tone: 'info', label: `Runs in ${year}`, value: runs.length }} />
-                  <KpiCard kpi={{ key: 'gross', icon: <CalculatorOutlined />, tone: 'muted', label: 'Gross Pay', value: formatPkr(yearTotals.gross) }} />
-                  <KpiCard kpi={{ key: 'net', icon: <CalculatorOutlined />, tone: 'success', label: 'Net Pay', value: formatPkr(yearTotals.net) }} />
+                  <KpiCard kpi={{ key: 'gross', icon: <CalculatorOutlined />, tone: 'muted', label: 'Gross Pay', value: canSeeTotals ? formatPkr(yearTotals.gross) : MASKED_PAY }} />
+                  <KpiCard kpi={{ key: 'net', icon: <CalculatorOutlined />, tone: 'success', label: 'Net Pay', value: canSeeTotals ? formatPkr(yearTotals.net) : MASKED_PAY }} />
                   <KpiCard kpi={{ key: 'pending', icon: <WarningOutlined />, tone: 'warning', label: 'Awaiting Approval / Posting', value: `${yearTotals.drafts} / ${yearTotals.approved}` }} />
                 </div>
                 <Card
                   className="erp-section-card"
                   style={{ marginTop: token.marginSM }}
-                  title={(
-                    <Space>
-                      <span>Payroll Runs</span>
-                      <Select size="small" style={{ width: 100 }} value={year} onChange={setYear} options={yearOptions} />
-                      <Select
-                        size="small" style={{ width: 130 }} allowClear placeholder="Status" value={status}
-                        onChange={(v) => setStatus(v as PayrollRunStatus | undefined)}
-                        options={(Object.keys(STATUS_LABEL) as PayrollRunStatus[]).map((s) => ({ value: s, label: STATUS_LABEL[s] }))}
-                      />
-                      <Button size="small" icon={<ReloadOutlined />} onClick={() => void loadRuns()} />
-                    </Space>
-                  )}
+                  title="Payroll Runs"
                   extra={canCreate && (
                     <Button
                       type="primary" icon={<PlusOutlined />}
-                      onClick={() => { createForm.resetFields(); createForm.setFieldsValue({ period: dayjs().subtract(1, 'month') }); setCreateOpen(true); }}
+                      onClick={() => {
+                        createForm.resetFields();
+                        createForm.setFieldsValue({
+                          period: dayjs().subtract(1, 'month'),
+                          divisionId: runDivisions.find(d => d.id === scope.applied)?.id || preferredDivision(runDivisions),
+                        });
+                        setCreateOpen(true);
+                      }}
                     >
                       New Payroll Run
                     </Button>
                   )}
                 >
+                  <HrFilterControls>
+                    <Space wrap style={{ marginBottom: token.marginLG }}>
+                      {divisionFilter(scope)}
+                      <Select aria-label="Year" style={{ width: 110 }} value={draftYear} onChange={setDraftYear} options={yearOptions} />
+                      <Select aria-label="Status" style={{ width: 150 }} allowClear placeholder="Status" value={draftStatus}
+                        onChange={setDraftStatus}
+                        options={(Object.keys(STATUS_LABEL) as PayrollRunStatus[]).map(s => ({ value: s, label: STATUS_LABEL[s] }))} />
+                      <Button type="primary" disabled={!runsReady} onClick={() => {
+                        scope.apply();
+                        setYear(draftYear);
+                        setStatus(draftStatus);
+                      }}>Apply Filters</Button>
+                      <Button aria-label="Refresh payroll runs" icon={<ReloadOutlined />} onClick={() => void loadRuns()} />
+                    </Space>
+                  </HrFilterControls>
                   {error && <Alert type="error" showIcon message={error} style={{ marginBottom: token.marginSM }} />}
                   <Table<PayrollRun> size="small" rowKey="id" columns={runColumns} dataSource={runs} loading={loading} scroll={{ x: 1300 }} pagination={{ pageSize: 24 }} />
                 </Card>
@@ -394,8 +464,10 @@ const Payroll: React.FC = () => {
               <Card
                 className="erp-section-card"
                 title="Payroll Cost by Period and Division"
-                extra={(
-                  <Space wrap>
+              >
+                <HrFilterControls>
+                  <Space wrap style={{ marginBottom: token.marginLG }}>
+                    {divisionFilter(costs)}
                     <DatePicker.RangePicker
                       picker="month"
                       value={costRange}
@@ -403,10 +475,9 @@ const Payroll: React.FC = () => {
                       onChange={(v) => { if (v?.[0] && v?.[1]) setCostRange([v[0], v[1]]); }}
                     />
                     <Space size={4}><Switch size="small" checked={includeApproved} onChange={setIncludeApproved} /><Text>Include approved</Text></Space>
-                    <Button type="primary" icon={<ReloadOutlined />} onClick={() => void loadCosting()}>Load</Button>
+                    <Button type="primary" disabled={!runsReady} loading={costLoading} icon={<ReloadOutlined />} onClick={() => { costs.apply(); setCostQuery(draftCostQuery); }}>Apply Filters</Button>
                   </Space>
-                )}
-              >
+                </HrFilterControls>
                 <Alert
                   type="info" showIcon style={{ marginBottom: token.marginSM }}
                   message="Period totals for salaries, overtime, and allowances in PKR."
@@ -415,7 +486,7 @@ const Payroll: React.FC = () => {
                   size="small"
                   rowKey={(r) => r.runNo}
                   loading={costLoading}
-                  dataSource={costing?.items ?? []}
+                  dataSource={costRows}
                   pagination={false}
                   columns={[
                     { title: 'Period', dataIndex: 'period', width: 100 },
@@ -423,18 +494,18 @@ const Payroll: React.FC = () => {
                     { title: 'Run', dataIndex: 'runNo', width: 160 },
                     { title: 'Status', dataIndex: 'status', width: 100, render: (v: PayrollRunStatus) => <Tag style={statusStyles[v]}>{STATUS_LABEL[v]}</Tag> },
                     { title: 'Employees', dataIndex: 'employeeCount', align: 'right', width: 100 },
-                    { title: 'Salaries', dataIndex: 'salaries', align: 'right', render: (v: number) => formatPkr(v) },
-                    { title: 'Overtime', dataIndex: 'overtime', align: 'right', render: (v: number) => formatPkr(v) },
-                    { title: 'Allowances & Benefits', dataIndex: 'allowances', align: 'right', render: (v: number) => formatPkr(v) },
-                    { title: 'Total', dataIndex: 'total', align: 'right', render: (v: number) => <Text strong>{formatPkr(v)}</Text> },
+                    { title: 'Salaries', dataIndex: 'salaries', align: 'right', render: (v: number, row) => mayView(row.divisionId) ? formatPkr(v) : MASKED_PAY },
+                    { title: 'Overtime', dataIndex: 'overtime', align: 'right', render: (v: number, row) => mayView(row.divisionId) ? formatPkr(v) : MASKED_PAY },
+                    { title: 'Allowances & Benefits', dataIndex: 'allowances', align: 'right', render: (v: number, row) => mayView(row.divisionId) ? formatPkr(v) : MASKED_PAY },
+                    { title: 'Total', dataIndex: 'total', align: 'right', render: (v: number, row) => <Text strong>{mayView(row.divisionId) ? formatPkr(v) : MASKED_PAY}</Text> },
                   ]}
-                  summary={() => costing && costing.items.length > 0 && (
+                  summary={() => costRows.length > 0 && (
                     <Table.Summary.Row>
                       <Table.Summary.Cell index={0} colSpan={5}><Text strong>Total</Text></Table.Summary.Cell>
-                      <Table.Summary.Cell index={5} align="right"><Text strong>{formatPkr(costing.totals.salaries)}</Text></Table.Summary.Cell>
-                      <Table.Summary.Cell index={6} align="right"><Text strong>{formatPkr(costing.totals.overtime)}</Text></Table.Summary.Cell>
-                      <Table.Summary.Cell index={7} align="right"><Text strong>{formatPkr(costing.totals.allowances)}</Text></Table.Summary.Cell>
-                      <Table.Summary.Cell index={8} align="right"><Text strong>{formatPkr(costing.totals.total)}</Text></Table.Summary.Cell>
+                      <Table.Summary.Cell index={5} align="right"><Text strong>{canSeeCosts ? formatPkr(costTotals.salaries) : MASKED_PAY}</Text></Table.Summary.Cell>
+                      <Table.Summary.Cell index={6} align="right"><Text strong>{canSeeCosts ? formatPkr(costTotals.overtime) : MASKED_PAY}</Text></Table.Summary.Cell>
+                      <Table.Summary.Cell index={7} align="right"><Text strong>{canSeeCosts ? formatPkr(costTotals.allowances) : MASKED_PAY}</Text></Table.Summary.Cell>
+                      <Table.Summary.Cell index={8} align="right"><Text strong>{canSeeCosts ? formatPkr(costTotals.total) : MASKED_PAY}</Text></Table.Summary.Cell>
                     </Table.Summary.Row>
                   )}
                 />
@@ -449,7 +520,7 @@ const Payroll: React.FC = () => {
         document="Payroll Run"
         name="New Payroll Run"
         editing={false}
-        open={createOpen}
+        open={createOpen && canCreate}
         onClose={() => setCreateOpen(false)}
         onSave={submitCreate}
         saveText="Calculate Payroll"
@@ -462,7 +533,7 @@ const Payroll: React.FC = () => {
           <div className="sheet-fields">
             <DivisionField
               divisions={runDivisions}
-              only={!canCreateUnassigned && !divisionsUnrestricted && runDivisions.length === 1 ? runDivisions[0].id : undefined}
+              only={!canCreateUnassigned && runDivisions.length === 1 ? runDivisions[0].id : undefined}
               extra={canCreateUnassigned ? [{ value: UNASSIGNED, label: 'Employees without a division' }] : []}
             />
             <HrField name="period" label="Payroll Month" rules={[{ required: true, message: 'Select the payroll month' }]}>
@@ -518,7 +589,7 @@ const Payroll: React.FC = () => {
             {canExport && (
               <Button icon={<FileExcelOutlined />} loading={exporting} onClick={() => void exportRun(detail.id)}>Export Excel</Button>
             )}
-            <Button icon={<PrinterOutlined />} onClick={() => doPrint(detail.lines)} disabled={!detail.lines.length}>Print Payslips</Button>
+            {canExport && <Button icon={<PrinterOutlined />} onClick={() => doPrint(detail.lines)} disabled={!detail.lines.length}>Print Payslips</Button>}
           </Space>
         )}
       >
@@ -534,6 +605,9 @@ const Payroll: React.FC = () => {
               <Descriptions.Item label="Advance / Loan Recovery">{formatPkr(detail.totals.advanceDeductions)}</Descriptions.Item>
               <Descriptions.Item label="Other Deductions">{formatPkr(detail.totals.otherDeductions)}</Descriptions.Item>
               <Descriptions.Item label="Net Pay"><Text strong>{formatPkr(detail.totals.net)}</Text></Descriptions.Item>
+              <Descriptions.Item label="Calculated At">{pktTimestamp(detail.audit.calculatedAt)}</Descriptions.Item>
+              <Descriptions.Item label="Approved At">{pktTimestamp(detail.audit.approvedAt)}</Descriptions.Item>
+              <Descriptions.Item label="Posted At">{pktTimestamp(detail.audit.postedAt)}</Descriptions.Item>
               <Descriptions.Item label="Prepared By">{detail.audit.createdBy ?? '—'}</Descriptions.Item>
               <Descriptions.Item label="Approved By">{detail.audit.approvedBy ?? '—'}</Descriptions.Item>
               <Descriptions.Item label="Journal">{detail.journalNumber ?? '—'}</Descriptions.Item>

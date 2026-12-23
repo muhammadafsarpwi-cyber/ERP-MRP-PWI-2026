@@ -1,5 +1,7 @@
+import { pktTimestamp, shiftLabelWithCode } from '../../components/hr/hrScope';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  theme,
   Alert,
   App as AntApp,
   Button,
@@ -69,8 +71,8 @@ const STATUS_LABELS: Record<string, string> = {
 
 const STATUS_COLORS: Record<string, string> = {
   PENDING: 'processing',
-  APPROVED: 'green',
-  REJECTED: 'red',
+  APPROVED: 'success',
+  REJECTED: 'error',
 };
 
 interface Kpi {
@@ -110,6 +112,7 @@ const renderEmployeeCell = (rec: OvertimeRecord) => (
 );
 
 const OvertimeApproval: React.FC = () => {
+  const { token } = theme.useToken();
   const { message, modal } = AntApp.useApp();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -313,7 +316,7 @@ const OvertimeApproval: React.FC = () => {
   const handleDelete = (id: string) => {
     modal.confirm({
       title: 'Remove overtime request',
-      icon: <DeleteOutlined style={{ color: 'var(--theme-accent, #ff4d4f)' }} />,
+      icon: <DeleteOutlined style={{ color: token.colorPrimary }} />,
       content: 'This will remove the overtime request. This action cannot be undone. Continue?',
       okText: 'Yes, remove',
       okButtonProps: { danger: true },
@@ -460,7 +463,7 @@ const OvertimeApproval: React.FC = () => {
   return (
     <div>
       <PageHeader
-        icon={<FieldTimeOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />}
+        icon={<FieldTimeOutlined style={{ color: token.colorPrimary }} />}
         title="Overtime Approval"
         subtitle="Manage and approve overtime requests"
         showBreadcrumbs
@@ -468,7 +471,7 @@ const OvertimeApproval: React.FC = () => {
       <Card style={{ marginTop: 12 }}>
         {error && <Alert type="error" showIcon closable message={error} style={{ marginBottom: 12 }} />}
         <div className="erp-filter-bar">
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Division"
             allowClear
             style={{ width: 160 }}
@@ -476,7 +479,7 @@ const OvertimeApproval: React.FC = () => {
             onChange={(v) => { setDivisionId(v); setSectionId(undefined); setDepartmentId(undefined); setEmployeeId(undefined); }}
             options={uniqueDivisions.map((d) => ({ value: d.id, label: d.name }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Section"
             allowClear
             style={{ width: 160 }}
@@ -484,7 +487,7 @@ const OvertimeApproval: React.FC = () => {
             onChange={(v) => { setSectionId(v); setDepartmentId(undefined); setEmployeeId(undefined); }}
             options={filteredSections.map((s) => ({ value: s.id, label: s.name }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Department"
             allowClear
             style={{ width: 170 }}
@@ -492,15 +495,15 @@ const OvertimeApproval: React.FC = () => {
             onChange={(v) => { setDepartmentId(v); setEmployeeId(undefined); }}
             options={filteredDepartments.map((d) => ({ value: d.id, label: d.name }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Shift"
             allowClear
             style={{ width: 150 }}
             value={shiftId}
             onChange={(v) => setShiftId(v)}
-            options={(options?.shifts ?? []).map((s) => ({ value: s.id, label: `${s.code ?? ''} — ${s.name ?? ''}` }))}
+            options={(options?.shifts ?? []).map((s) => ({ value: s.id, label: shiftLabelWithCode(s) }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Status"
             allowClear
             style={{ width: 130 }}
@@ -508,7 +511,7 @@ const OvertimeApproval: React.FC = () => {
             onChange={(v) => setStatus(v as OvertimeStatus | undefined)}
             options={HR_OVERTIME_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] ?? s }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Employee"
             showSearch
             allowClear
@@ -516,7 +519,7 @@ const OvertimeApproval: React.FC = () => {
             style={{ width: 200 }}
             value={employeeId}
             onChange={setEmployeeId}
-            options={filteredEmployees.map((e) => ({ value: e.id, label: `${e.employeeCode} — ${e.firstName} ${e.lastName ?? ''}` }))}
+            options={filteredEmployees.map((e) => ({ value: e.id, label: employeeLabel(e) }))}
           />
           <Input
             placeholder="Search employee"
@@ -603,7 +606,7 @@ const OvertimeApproval: React.FC = () => {
               <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" />
             </HrField>
             <Form.Item name="shiftId" label="Shift">
-              <Select
+              <Select popupMatchSelectWidth={false}
                 allowClear
                 placeholder="Resolve from attendance"
                 options={(options?.shifts ?? []).map((s) => ({ value: s.id, label: `${s.name ?? ''} · [${s.code ?? '—'}]` }))}
@@ -647,8 +650,8 @@ const OvertimeApproval: React.FC = () => {
                 {viewing.shift ? `${viewing.shift.name ?? viewing.shift.code ?? '—'} (${viewing.shift.startTime ?? '—'}–${viewing.shift.endTime ?? '—'})` : '—'}
               </Descriptions.Item>
               <Descriptions.Item label="Scheduled Hours">{fmtHours(viewing.shift?.workingHours)}</Descriptions.Item>
-              <Descriptions.Item label="Check In">{viewing.attendance?.checkIn ? new Date(viewing.attendance.checkIn).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—'}</Descriptions.Item>
-              <Descriptions.Item label="Check Out">{viewing.attendance?.checkOut ? new Date(viewing.attendance.checkOut).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—'}</Descriptions.Item>
+              <Descriptions.Item label="Check In">{pktTimestamp(viewing.attendance?.checkIn)}</Descriptions.Item>
+              <Descriptions.Item label="Check Out">{pktTimestamp(viewing.attendance?.checkOut)}</Descriptions.Item>
               <Descriptions.Item label="Working Hours">{fmtMinutes(viewing.attendance?.durationMinutes)}</Descriptions.Item>
               <Descriptions.Item label="Candidate OT">
                 <Tooltip title="Computed from check-out vs scheduled shift end (display only)">
@@ -663,11 +666,11 @@ const OvertimeApproval: React.FC = () => {
                 <Descriptions.Item label="Decision Remarks" span={2}>{viewing.decisionRemarks}</Descriptions.Item>
               )}
               <Descriptions.Item label="Submitted By">{viewing.audit?.submittedBy ?? '—'}</Descriptions.Item>
-              <Descriptions.Item label="Submitted At">{viewing.audit?.submittedAt ?? '—'}</Descriptions.Item>
+              <Descriptions.Item label="Submitted At">{pktTimestamp(viewing.audit?.submittedAt)}</Descriptions.Item>
               {viewing.audit?.decidedAt && (
                 <>
                   <Descriptions.Item label="Decided By">{viewing.audit?.decidedBy ?? '—'}</Descriptions.Item>
-                  <Descriptions.Item label="Decided At">{viewing.audit?.decidedAt ?? '—'}</Descriptions.Item>
+                  <Descriptions.Item label="Decided At">{pktTimestamp(viewing.audit?.decidedAt)}</Descriptions.Item>
                 </>
               )}
             </Descriptions>
@@ -683,8 +686,8 @@ const OvertimeApproval: React.FC = () => {
                           {h.fromStatus ? `${STATUS_LABELS[h.fromStatus] ?? h.fromStatus} → ` : ''}
                           <Tag color={STATUS_COLORS[h.toStatus] ?? 'default'}>{STATUS_LABELS[h.toStatus] ?? h.toStatus}</Tag>
                         </span>
-                        <div style={{ fontSize: 12, color: 'var(--theme-muted, #888)' }}>
-                          {h.createdAt ?? ''} · {h.createdBy ?? '—'}
+                        <div style={{ fontSize: 12, color: token.colorTextSecondary }}>
+                          {pktTimestamp(h.createdAt)} · {h.createdBy ?? '—'}
                           {h.remarks ? ` · ${h.remarks}` : ''}
                           {h.approvedHours != null ? ` · Approved ${h.approvedHours} h` : ''}
                         </div>

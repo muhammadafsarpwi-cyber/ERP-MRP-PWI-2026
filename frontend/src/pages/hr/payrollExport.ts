@@ -1,3 +1,4 @@
+import { pktTimestamp } from '../../components/hr/hrScope';
 import type { PayrollLine, PayrollRun } from './hrPayrollApi';
 import { PAY_TYPE_LABELS } from './hrPayrollApi';
 
@@ -61,6 +62,7 @@ function payslipHtml(run: PayrollRun, line: PayrollLine, companyName: string): s
         <tr><th>Gross Pay</th><th class="num">${money(line.grossPay)}</th><th>Total Deductions</th><th class="num">${money(line.totalDeductions)}</th></tr>
       </tfoot>
     </table>
+    <div class="muted">Generated ${pktTimestamp(new Date())}</div>
     <div class="net">Net Pay: PKR ${money(line.netPay)}</div>
     <div class="sign"><span>Prepared by</span><span>Approved by</span><span>Employee signature</span></div>
   </section>`;
@@ -73,7 +75,7 @@ export function printPayslips(run: PayrollRun, lines: PayrollLine[], palette: Pr
   const p = palette;
   win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/><title>Payslips ${esc(run.runNo)}</title>
   <style>
-    body { font-family: ${p.fontFamily}; color: ${p.colorText}; background: ${p.colorBgContainer}; margin: 0; }
+    body { font-variant-numeric: tabular-nums; font-family: ${p.fontFamily}; color: ${p.colorText}; background: ${p.colorBgContainer}; margin: 0; }
     .slip { padding: 28px 32px; page-break-after: always; }
     .slip:last-child { page-break-after: auto; }
     header { display: flex; justify-content: space-between; border-bottom: 2px solid ${p.colorPrimary}; padding-bottom: 8px; margin-bottom: 12px; }
@@ -123,6 +125,7 @@ export function exportPayrollToExcel(run: PayrollRun, lines: PayrollLine[]): voi
  <Worksheet ss:Name="Payroll ${esc(run.period)}">
   <Table>
    <Row><Cell ss:StyleID="h"><Data ss:Type="String">${esc(`Payroll Register — ${periodLabel(run)} — ${run.divisionName} — ${run.runNo} (${run.status})`)}</Data></Cell></Row>
+   <Row><Cell><Data ss:Type="String">Generated ${pktTimestamp(new Date())}</Data></Cell></Row>
    <Row>${headers.map((h) => `<Cell ss:StyleID="h"><Data ss:Type="String">${esc(h)}</Data></Cell>`).join('')}</Row>
    ${rows.map((r) => `<Row>${r.map(cell).join('')}</Row>`).join('\n   ')}
    <Row>${totalRow.map(cell).join('')}</Row>

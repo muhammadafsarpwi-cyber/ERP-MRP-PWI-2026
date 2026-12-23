@@ -1,3 +1,4 @@
+import { pktTimestamp } from '../../components/hr/hrScope';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert, App as AntApp, Button, Card, DatePicker, Descriptions, Drawer, Form, Input, InputNumber,
@@ -329,7 +330,7 @@ const EmployeeAdvances: React.FC = () => {
 
   const employeeOptions = (options?.employees ?? []).map((e) => ({
     value: e.id,
-    label: `${e.employeeCode} — ${e.firstName} ${e.lastName ?? ''}`.trim(),
+    label: employeeLabel(e),
   }));
 
   const applyFilters = () => setFilters({ ...draft, page: 1, limit: filters.limit ?? 20 });
@@ -352,27 +353,27 @@ const EmployeeAdvances: React.FC = () => {
           <Alert type="warning" showIcon message="Your account has no default company, so no advances can be shown." style={{ marginBottom: 12 }} />
         )}
         <div className="erp-filter-bar">
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Status" allowClear style={{ width: 170 }} value={draft.status}
             onChange={(v) => setDraft((d) => ({ ...d, status: v }))}
             options={ADVANCE_STATUSES.map((s) => ({ value: s, label: ADVANCE_STATUS_LABELS[s] }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Type" allowClear style={{ width: 120 }} value={draft.advanceType}
             onChange={(v) => setDraft((d) => ({ ...d, advanceType: v as AdvanceType | undefined }))}
             options={[{ value: 'ADVANCE', label: 'Advance' }, { value: 'LOAN', label: 'Loan' }]}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Deduction" allowClear style={{ width: 130 }} value={draft.deductionStatus}
             onChange={(v) => setDraft((d) => ({ ...d, deductionStatus: v as DeductionStatus | undefined }))}
             options={[{ value: 'ACTIVE', label: 'Active' }, { value: 'PAUSED', label: 'Paused' }]}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Division" allowClear style={{ width: 170 }} value={draft.divisionId}
             onChange={(v) => setDraft((d) => ({ ...d, divisionId: v, departmentId: undefined }))}
             options={(options?.divisions ?? []).map((d) => ({ value: d.id, label: d.name }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Department" allowClear style={{ width: 170 }} value={draft.departmentId}
             onChange={(v) => setDraft((d) => ({ ...d, departmentId: v }))}
             options={(options?.departments ?? [])
@@ -594,7 +595,7 @@ const EmployeeAdvances: React.FC = () => {
                   <div>
                     <Text strong>{(h.eventType ?? h.toStatus).replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase())}</Text>
                     {h.amount !== null && <Text> · {formatPkr(h.amount)}</Text>}
-                    <div><Text type="secondary" style={{ fontSize: token.fontSizeSM }}>{h.createdAt ?? ''}{h.createdBy ? ` · ${h.createdBy}` : ''}</Text></div>
+                    <div><Text type="secondary" style={{ fontSize: token.fontSizeSM }}>{pktTimestamp(h.createdAt)}{h.createdBy ? ` · ${h.createdBy}` : ''}</Text></div>
                     {h.remarks && <div><Text style={{ fontSize: token.fontSizeSM }}>{h.remarks}</Text></div>}
                   </div>
                 ),

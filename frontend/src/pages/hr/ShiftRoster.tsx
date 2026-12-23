@@ -1,5 +1,7 @@
+import { pktTimestamp, shiftLabelWithCode } from '../../components/hr/hrScope';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  theme,
   Alert,
   App as AntApp,
   Button,
@@ -75,8 +77,8 @@ const ASSIGNMENT_LABELS: Record<AssignmentStatus, string> = {
 };
 
 const ASSIGNMENT_COLORS: Record<AssignmentStatus, string> = {
-  ASSIGNED: 'green',
-  TENTATIVE: 'orange',
+  ASSIGNED: 'success',
+  TENTATIVE: 'warning',
 };
 
 interface Kpi {
@@ -125,9 +127,9 @@ const renderEmployeeCell = (rec: ShiftRosterRecord) => (
   </div>
 );
 
-const DETAIL_ICON = <ScheduleOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />;
 
 const ShiftRoster: React.FC = () => {
+  const { token } = theme.useToken();
   const { message, modal } = AntApp.useApp();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -393,7 +395,7 @@ const ShiftRoster: React.FC = () => {
         if (!rec.shift) return <Text type="secondary">No shift set</Text>;
         return (
           <Tooltip title={rec.shift.code ? `Shift code ${rec.shift.code}` : undefined}>
-            <ScheduleOutlined style={{ marginRight: 6, color: 'var(--theme-accent, #10b981)' }} />
+            <ScheduleOutlined style={{ marginRight: 6, color: token.colorPrimary }} />
             {rec.shift.name || rec.shift.code || '—'}
           </Tooltip>
         );
@@ -529,7 +531,7 @@ const ShiftRoster: React.FC = () => {
                 aria-label="Roster date filter"
               />
             </Tooltip>
-            <Select
+            <Select popupMatchSelectWidth={false}
               placeholder="Division"
               allowClear
               size="small"
@@ -544,7 +546,7 @@ const ShiftRoster: React.FC = () => {
               }}
               options={(options?.divisions ?? []).map((d) => ({ value: d.id, label: d.name }))}
             />
-            <Select
+            <Select popupMatchSelectWidth={false}
               placeholder="Section"
               allowClear
               size="small"
@@ -558,7 +560,7 @@ const ShiftRoster: React.FC = () => {
               }}
               options={filteredSections.map((s) => ({ value: s.id, label: s.name }))}
             />
-            <Select
+            <Select popupMatchSelectWidth={false}
               placeholder="Department"
               allowClear
               size="small"
@@ -569,7 +571,7 @@ const ShiftRoster: React.FC = () => {
               onChange={(v) => setDepartmentId(v as string | undefined)}
               options={filteredDepartments.map((d) => ({ value: d.id, label: d.name }))}
             />
-            <Select
+            <Select popupMatchSelectWidth={false}
               placeholder="Shift"
               allowClear
               size="small"
@@ -578,9 +580,9 @@ const ShiftRoster: React.FC = () => {
               aria-label="Shift"
               value={shiftId}
               onChange={(v) => setShiftId(v as string | undefined)}
-              options={(options?.shifts ?? []).map((s) => ({ value: s.id, label: `${s.code ?? ''} — ${s.name ?? ''}`.replace(/^ — /, '') }))}
+              options={(options?.shifts ?? []).map((s) => ({ value: s.id, label: shiftLabelWithCode(s) }))}
             />
-            <Select
+            <Select popupMatchSelectWidth={false}
               placeholder="Assignment"
               allowClear
               size="small"
@@ -591,7 +593,7 @@ const ShiftRoster: React.FC = () => {
               onChange={(v) => setAssignmentStatus(v as AssignmentStatus | undefined)}
               options={HR_ASSIGNMENT_STATUSES.map((s) => ({ value: s, label: ASSIGNMENT_LABELS[s] }))}
             />
-            <Select
+            <Select popupMatchSelectWidth={false}
               placeholder="Employee"
               allowClear
               showSearch
@@ -604,7 +606,7 @@ const ShiftRoster: React.FC = () => {
               onChange={(v) => setEmployeeId(v as string | undefined)}
               options={(options?.employees ?? []).map((e) => ({
                 value: e.id,
-                label: `${e.employeeCode} — ${e.firstName} ${e.lastName ?? ''}`,
+                label: employeeLabel(e),
               }))}
             />
             <Input.Search
@@ -787,7 +789,7 @@ const ShiftRoster: React.FC = () => {
                 <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" aria-label="Roster date" />
               </HrField>
               <HrField name="shiftId" label="Shift" rules={[{ required: true, message: 'Select a shift from the Shift Master' }]}>
-                <Select
+                <Select popupMatchSelectWidth={false}
                   showSearch
                   optionFilterProp="label"
                   placeholder="Select shift (from Shift Master)"
@@ -799,7 +801,7 @@ const ShiftRoster: React.FC = () => {
                 />
               </HrField>
               <Form.Item name="assignmentStatus" label="Assignment Status" initialValue="ASSIGNED">
-                <Select
+                <Select popupMatchSelectWidth={false}
                   aria-label="Assignment status"
                   options={HR_ASSIGNMENT_STATUSES.map((s) => ({ value: s, label: ASSIGNMENT_LABELS[s] }))}
                 />
@@ -819,7 +821,7 @@ const ShiftRoster: React.FC = () => {
         width={720}
         title={
           <Space>
-            <EyeOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />
+            <EyeOutlined style={{ color: token.colorPrimary }} />
             Shift Assignment Detail
           </Space>
         }
@@ -859,9 +861,9 @@ const ShiftRoster: React.FC = () => {
               {viewing.audit && (
                 <>
                   <Descriptions.Item label="Created by">{viewing.audit.createdBy ?? '—'}</Descriptions.Item>
-                  <Descriptions.Item label="Created at">{viewing.audit.createdAt ?? '—'}</Descriptions.Item>
+                  <Descriptions.Item label="Created at">{pktTimestamp(viewing.audit.createdAt)}</Descriptions.Item>
                   <Descriptions.Item label="Updated by">{viewing.audit.updatedBy ?? '—'}</Descriptions.Item>
-                  <Descriptions.Item label="Updated at">{viewing.audit.updatedAt ?? '—'}</Descriptions.Item>
+                  <Descriptions.Item label="Updated at">{pktTimestamp(viewing.audit.updatedAt)}</Descriptions.Item>
                 </>
               )}
             </Descriptions>
@@ -889,14 +891,14 @@ const ShiftRoster: React.FC = () => {
                 width: 88,
                 height: 88,
                 borderRadius: '50%',
-                background: 'linear-gradient(135deg, #dcfce7 0%, #bbf7d0 100%)',
-                color: 'var(--theme-success, #16a34a)',
+                background: token.colorSuccessBg,
+                color: token.colorSuccess,
                 marginBottom: 14,
               }}
             >
               <CheckCircleOutlined style={{ fontSize: 52 }} />
             </div>
-            <Typography.Title level={4} style={{ margin: 0, color: 'var(--theme-text, #0f172a)' }}>
+            <Typography.Title level={4} style={{ margin: 0, color: token.colorText }}>
               {success.mode === 'edit' ? 'Assignment Updated Successfully' : 'Shift Assigned Successfully'}
             </Typography.Title>
             <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>

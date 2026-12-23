@@ -1,3 +1,5 @@
+import { HrFilterControls } from '../../components/hr/HrSheet';
+import { pktTimestamp } from '../../components/hr/hrScope';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button, DatePicker, Select, Space, Table, Tag, Tooltip } from 'antd';
 import {
@@ -41,13 +43,13 @@ interface Kpi {
 }
 
 const STATUS_COLORS: Record<AttendanceStatus, string> = {
-  PRESENT: 'green',
-  ABSENT: 'red',
-  LEAVE: 'orange',
-  HALF_DAY: 'gold',
-  HOLIDAY: 'blue',
-  WEEKEND: 'purple',
-  LATE: 'magenta',
+  PRESENT: 'success',
+  ABSENT: 'error',
+  LEAVE: 'warning',
+  HALF_DAY: 'warning',
+  HOLIDAY: 'processing',
+  WEEKEND: 'default',
+  LATE: 'warning',
 };
 
 const STATUS_LABELS: Record<AttendanceStatus, string> = {
@@ -68,12 +70,7 @@ function fmtDuration(minutes: number | null): string {
   return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
 }
 
-function fmtTime(iso: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
-}
+
 
 function MonthCalendar({
   year,
@@ -200,12 +197,10 @@ const MyAttendance: React.FC = () => {
   const onReset = () => {
     setRange([dayjs().startOf('month'), dayjs()]);
     setStatus(undefined);
-    setApplied({});
-    load(initialFilters);
   };
 
   const onPageChange = (page: number, pageSize: number) => {
-    load({ ...applied, page, limit: pageSize });
+    load({ ...initialFilters, ...applied, page, limit: pageSize });
   };
 
   const columns: ColumnsType<MyAttendanceRecord> = [
@@ -217,8 +212,8 @@ const MyAttendance: React.FC = () => {
       width: 130,
       render: (s: AttendanceStatus) => <Tag color={STATUS_COLORS[s]}>{STATUS_LABELS[s] ?? s}</Tag>,
     },
-    { title: 'Check In', dataIndex: 'checkIn', key: 'in', render: fmtTime, width: 120 },
-    { title: 'Check Out', dataIndex: 'checkOut', key: 'out', render: fmtTime, width: 120 },
+    { title: 'Check In', dataIndex: 'checkIn', key: 'in', render: pktTimestamp, width: 230 },
+    { title: 'Check Out', dataIndex: 'checkOut', key: 'out', render: pktTimestamp, width: 230 },
     { title: 'Duration', dataIndex: 'durationMinutes', key: 'dur', render: fmtDuration, width: 110 },
     { title: 'Overtime', dataIndex: 'overtimeMinutes', key: 'ot', render: fmtDuration, width: 110 },
     {
@@ -264,51 +259,49 @@ const MyAttendance: React.FC = () => {
     <div className="erp-dashboard">
       <PageHeader icon={<UserOutlined />} title="My Attendance" subtitle="Your attendance summary, calendar and history" />
 
-      <section className="erp-filter-bar" aria-label="My attendance filters">
-        <div className="erp-filter-bar__top">
-          <div className="erp-filter-bar__label">
-            <FilterOutlined aria-hidden="true" /> Filters
-          </div>
-          <div className="erp-filter-bar__selects">
-            <DatePicker.RangePicker
-              size="small"
-              style={{ width: 260 }}
-              value={range}
-              onChange={(v) => setRange(v as [Dayjs | null, Dayjs | null])}
-              allowClear
-            />
-            <Select
-              placeholder="Status"
-              allowClear
-              size="small"
-              className="erp-filter-select"
-              style={{ width: 140 }}
-              value={status}
-              onChange={(v) => setStatus(v as AttendanceStatus | undefined)}
-              options={HR_ATTENDANCE_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] }))}
-            />
-          </div>
-          <div className="erp-filter-bar__actions">
-            <Space size={6}>
-              <Button
-                type="primary"
-                size="small"
-                icon={<SearchOutlined />}
-                loading={loading}
-                onClick={onApply}
-                className="erp-filter-bar__apply-btn"
-              >
-                Apply
-              </Button>
-              <Tooltip title="Reset to current month">
-                <Button size="small" icon={<ReloadOutlined />} onClick={onReset}>
-                  Reset
+      <HrFilterControls>
+        <section className="erp-filter-bar" style={{ padding: 16 }} aria-label="My attendance filters">
+          <div className="erp-filter-bar__top">
+            <div className="erp-filter-bar__label">
+              <FilterOutlined aria-hidden="true" /> Filters
+            </div>
+            <div className="erp-filter-bar__selects" style={{ flexWrap: 'wrap', gap: 12 }}>
+              <DatePicker.RangePicker
+                style={{ width: 260 }}
+                value={range}
+                onChange={(v) => setRange(v as [Dayjs | null, Dayjs | null])}
+                allowClear
+              />
+              <Select
+                placeholder="Status"
+                allowClear
+                className="erp-filter-select" style={{ flex: '1 1 140px' }}
+                value={status}
+                onChange={(v) => setStatus(v as AttendanceStatus | undefined)}
+                options={HR_ATTENDANCE_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] }))}
+              />
+            </div>
+            <div className="erp-filter-bar__actions">
+              <Space size={6}>
+                <Button
+                  type="primary"
+                  icon={<SearchOutlined />}
+                  loading={loading}
+                  onClick={onApply}
+                  className="erp-filter-bar__apply-btn"
+                >
+                  Apply Filters
                 </Button>
-              </Tooltip>
-            </Space>
+                <Tooltip title="Reset to current month">
+                  <Button icon={<ReloadOutlined />} onClick={onReset}>
+                    Reset
+                  </Button>
+                </Tooltip>
+              </Space>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      </HrFilterControls>
 
       {error && (
         <Alert message={error} type="warning" showIcon closable className="erp-alert-bar" onClose={() => setError(null)} />

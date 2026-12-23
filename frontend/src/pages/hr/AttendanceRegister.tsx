@@ -1,3 +1,6 @@
+import { HrFilterControls } from '../../components/hr/HrSheet';
+import { usePermission } from '../../hooks/usePermission';
+import { pktTimestamp, shiftLabelWithCode, useDivisionFilter } from '../../components/hr/hrScope';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button, DatePicker, Descriptions, Input, Select, Space, Table, Tag, Tooltip, theme } from 'antd';
 import {
@@ -45,13 +48,13 @@ interface Kpi {
 }
 
 const STATUS_COLORS: Record<AttendanceStatus, string> = {
-  PRESENT: 'green',
-  ABSENT: 'red',
-  LEAVE: 'orange',
-  HALF_DAY: 'gold',
-  HOLIDAY: 'blue',
-  WEEKEND: 'purple',
-  LATE: 'magenta',
+  PRESENT: 'success',
+  ABSENT: 'error',
+  LEAVE: 'warning',
+  HALF_DAY: 'warning',
+  HOLIDAY: 'processing',
+  WEEKEND: 'default',
+  LATE: 'warning',
 };
 
 const STATUS_LABELS: Record<AttendanceStatus, string> = {
@@ -72,12 +75,7 @@ function fmtDuration(minutes: number | null): string {
   return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
 }
 
-function fmtTime(iso: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
-}
+
 
 function orgPath(rec: AttendanceRegisterRecord): string {
   const d = rec.employee.department;
@@ -98,7 +96,7 @@ const renderLate = (rec: AttendanceRegisterRecord) => {
   if (rec.lateMinutes === null) return '—';
   return (
     <Tooltip title="Check-in exceeded the assigned shift start time plus the applicable grace period.">
-      <Tag color="magenta">{fmtDuration(rec.lateMinutes)} late</Tag>
+      <Tag color="warning">{fmtDuration(rec.lateMinutes)} late</Tag>
     </Tooltip>
   );
 };
@@ -137,8 +135,8 @@ const DetailRow: React.FC<{ record: RegisterRow }> = ({ record }) => {
         <Descriptions.Item label="Shift">
           {record.shift ? `${record.shift.name ?? record.shift.code ?? ''}${record.shift.startTime ? ` (${record.shift.startTime}–${record.shift.endTime ?? ''})` : ''}` : '—'}
         </Descriptions.Item>
-        <Descriptions.Item label="Check in">{fmtTime(record.checkIn)}</Descriptions.Item>
-        <Descriptions.Item label="Check out">{fmtTime(record.checkOut)}</Descriptions.Item>
+        <Descriptions.Item label="Check in">{pktTimestamp(record.checkIn)}</Descriptions.Item>
+        <Descriptions.Item label="Check out">{pktTimestamp(record.checkOut)}</Descriptions.Item>
         <Descriptions.Item label="Working">{fmtDuration(record.durationMinutes)}</Descriptions.Item>
         <Descriptions.Item label="Overtime">{fmtDuration(record.overtimeMinutes)}</Descriptions.Item>
         <Descriptions.Item label="Late minutes">
@@ -163,13 +161,16 @@ const AttendanceRegister: React.FC = () => {
     const end = dayjs();
     return [start, end];
   });
-  const [divisionId, setDivisionId] = useState<string | undefined>(undefined);
+  const [optionsFailed, setOptionsFailed] = useState(false);
+  const access = usePermission();
+  const scope = useDivisionFilter(access, 'hr.attendance.view', options?.divisions ?? (optionsFailed ? [] : undefined));
+  const divisionId = scope.value;
   const [sectionId, setSectionId] = useState<string | undefined>(undefined);
   const [departmentId, setDepartmentId] = useState<string | undefined>(undefined);
   const [shiftId, setShiftId] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<AttendanceStatus | undefined>(undefined);
   const [search, setSearch] = useState('');
-  const [applied, setApplied] = useState<AttendanceRegisterFilters>({});
+
 
   const initialFilters = useMemo<AttendanceRegisterFilters>(() => {
     const start = dayjs().startOf('month').format('YYYY-MM-DD');
@@ -177,6 +178,7 @@ const AttendanceRegister: React.FC = () => {
     return { from: start, to: end };
   }, []);
 
+  const [applied, setApplied] = useState(initialFilters);
   const load = useCallback(async (filters: AttendanceRegisterFilters) => {
     setLoading(true);
     setError(null);
@@ -195,13 +197,13 @@ const AttendanceRegister: React.FC = () => {
     let mounted = true;
     fetchAttendanceRegisterOptions()
       .then((opts) => { if (mounted) setOptions(opts); })
-      .catch(() => { /* filter dropdowns are optional; the register itself still loads */ });
+      .catch(() => { if (mounted) setOptionsFailed(true); });
     return () => { mounted = false; };
   }, []);
 
   useEffect(() => {
-    load(initialFilters);
-  }, [load, initialFilters]);
+    if (scope.ready) void load({ ...applied, divisionId: scope.applied });
+  }, [load, applied, scope.ready, scope.applied]);
 
   const onApply = () => {
     const from = range[0]?.format('YYYY-MM-DD');
@@ -211,7 +213,7 @@ const AttendanceRegister: React.FC = () => {
       next.from = from;
       next.to = to;
     }
-    if (divisionId) next.divisionId = divisionId;
+    scope.apply();
     if (sectionId) next.sectionId = sectionId;
     if (departmentId) next.departmentId = departmentId;
     if (shiftId) next.shiftId = shiftId;
@@ -219,23 +221,20 @@ const AttendanceRegister: React.FC = () => {
     const trimmed = search.trim();
     if (trimmed) next.search = trimmed;
     setApplied(next);
-    load(next);
   };
 
   const onReset = () => {
     setRange([dayjs().startOf('month'), dayjs()]);
-    setDivisionId(undefined);
+    scope.reset();
     setSectionId(undefined);
     setDepartmentId(undefined);
     setShiftId(undefined);
     setStatus(undefined);
     setSearch('');
-    setApplied({});
-    load(initialFilters);
   };
 
   const onPageChange = (page: number, pageSize: number) => {
-    load({ ...applied, page, limit: pageSize });
+    setApplied({ ...applied, page, limit: pageSize });
   };
 
   const filteredSections = useMemo(() => {
@@ -294,8 +293,8 @@ const AttendanceRegister: React.FC = () => {
           '—'
         ),
     },
-    { title: 'Check In', dataIndex: 'checkIn', key: 'in', render: fmtTime, width: 110 },
-    { title: 'Check Out', dataIndex: 'checkOut', key: 'out', render: fmtTime, width: 110 },
+    { title: 'Check In', dataIndex: 'checkIn', key: 'in', render: pktTimestamp, width: 230 },
+    { title: 'Check Out', dataIndex: 'checkOut', key: 'out', render: pktTimestamp, width: 230 },
     { title: 'Working', dataIndex: 'durationMinutes', key: 'working', render: fmtDuration, width: 100 },
     { title: 'Late', key: 'late', width: 110, render: (_, rec) => renderLate(rec) },
     { title: 'Overtime', dataIndex: 'overtimeMinutes', key: 'ot', render: fmtDuration, width: 100 },
@@ -318,111 +317,101 @@ const AttendanceRegister: React.FC = () => {
 
   const noDefaultCompany = data !== null && !data.companyId && data.reason === 'NO_DEFAULT_COMPANY';
 
+  if (scope.denied) return <Alert type="warning" message="No authorized division is available for this report." />;
   return (
     <div className="erp-dashboard">
       <PageHeader icon={<TeamOutlined />} title="Attendance Register" subtitle="Company-wide attendance register (read-only)" />
 
-      <section className="erp-filter-bar" aria-label="Attendance register filters">
-        <div className="erp-filter-bar__top">
-          <div className="erp-filter-bar__label">
-            <FilterOutlined aria-hidden="true" /> Filters
-          </div>
-          <div className="erp-filter-bar__selects">
-            <DatePicker.RangePicker
-              size="small"
-              style={{ width: 240 }}
-              value={range}
-              onChange={(v) => setRange(v as [Dayjs | null, Dayjs | null])}
-              allowClear
-            />
-            <Select
-              placeholder="Division"
-              allowClear
-              size="small"
-              className="erp-filter-select"
-              style={{ width: 160 }}
-              value={divisionId}
-              onChange={(v) => {
-                setDivisionId(v as string | undefined);
-                setSectionId(undefined);
-                setDepartmentId(undefined);
-              }}
-              options={(options?.divisions ?? []).map((d) => ({ value: d.id, label: d.name }))}
-            />
-            <Select
-              placeholder="Section"
-              allowClear
-              size="small"
-              className="erp-filter-select"
-              style={{ width: 160 }}
-              value={sectionId}
-              onChange={(v) => {
-                setSectionId(v as string | undefined);
-                setDepartmentId(undefined);
-              }}
-              options={filteredSections.map((s) => ({ value: s.id, label: s.name }))}
-            />
-            <Select
-              placeholder="Department"
-              allowClear
-              size="small"
-              className="erp-filter-select"
-              style={{ width: 170 }}
-              value={departmentId}
-              onChange={(v) => setDepartmentId(v as string | undefined)}
-              options={filteredDepartments.map((d) => ({ value: d.id, label: d.name }))}
-            />
-            <Select
-              placeholder="Shift"
-              allowClear
-              size="small"
-              className="erp-filter-select"
-              style={{ width: 140 }}
-              value={shiftId}
-              onChange={(v) => setShiftId(v as string | undefined)}
-              options={(options?.shifts ?? []).map((s) => ({ value: s.id, label: `${s.code ?? ''}${s.name ? ` — ${s.name}` : ''}` }))}
-            />
-            <Select
-              placeholder="Status"
-              allowClear
-              size="small"
-              className="erp-filter-select"
-              style={{ width: 130 }}
-              value={status}
-              onChange={(v) => setStatus(v as AttendanceStatus | undefined)}
-              options={HR_ATTENDANCE_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] }))}
-            />
-            <Input.Search
-              size="small"
-              placeholder="Employee search"
-              allowClear
-              style={{ width: 200 }}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onSearch={onApply}
-            />
-          </div>
-          <div className="erp-filter-bar__actions">
-            <Space size={6}>
-              <Button
-                type="primary"
-                size="small"
-                icon={<SearchOutlined />}
-                loading={loading}
-                onClick={onApply}
-                className="erp-filter-bar__apply-btn"
-              >
-                Apply
-              </Button>
-              <Tooltip title="Reset to current month">
-                <Button size="small" icon={<ReloadOutlined />} onClick={onReset}>
-                  Reset
+      <HrFilterControls>
+        <section className="erp-filter-bar" style={{ padding: 16 }} aria-label="Attendance register filters">
+          <div className="erp-filter-bar__top">
+            <div className="erp-filter-bar__label">
+              <FilterOutlined aria-hidden="true" /> Filters
+            </div>
+            <div className="erp-filter-bar__selects" style={{ flexWrap: 'wrap', gap: 12 }}>
+              <DatePicker.RangePicker
+                style={{ width: 240 }}
+                value={range}
+                onChange={(v) => setRange(v as [Dayjs | null, Dayjs | null])}
+                allowClear
+              />
+              <Select popupMatchSelectWidth={false}
+                placeholder="Division"
+                disabled={scope.locked || !scope.ready}
+                allowClear={scope.allowClear}
+                className="erp-filter-select" style={{ flex: '1 1 140px' }}
+                value={divisionId}
+                onChange={(v) => {
+                  scope.change(v as string | undefined);
+                  setSectionId(undefined);
+                  setDepartmentId(undefined);
+                }}
+                options={scope.divisions.map((d) => ({ value: d.id, label: d.name }))}
+              />
+              <Select popupMatchSelectWidth={false}
+                placeholder="Section"
+                allowClear
+                className="erp-filter-select" style={{ flex: '1 1 140px' }}
+                value={sectionId}
+                onChange={(v) => {
+                  setSectionId(v as string | undefined);
+                  setDepartmentId(undefined);
+                }}
+                options={filteredSections.map((s) => ({ value: s.id, label: s.name }))}
+              />
+              <Select popupMatchSelectWidth={false}
+                placeholder="Department"
+                allowClear
+                className="erp-filter-select" style={{ flex: '1 1 140px' }}
+                value={departmentId}
+                onChange={(v) => setDepartmentId(v as string | undefined)}
+                options={filteredDepartments.map((d) => ({ value: d.id, label: d.name }))}
+              />
+              <Select popupMatchSelectWidth={false}
+                placeholder="Shift"
+                allowClear
+                className="erp-filter-select" style={{ flex: '1 1 140px' }}
+                value={shiftId}
+                onChange={(v) => setShiftId(v as string | undefined)}
+                options={(options?.shifts ?? []).map((s) => ({ value: s.id, label: shiftLabelWithCode(s) }))}
+              />
+              <Select popupMatchSelectWidth={false}
+                placeholder="Status"
+                allowClear
+                className="erp-filter-select" style={{ flex: '1 1 140px' }}
+                value={status}
+                onChange={(v) => setStatus(v as AttendanceStatus | undefined)}
+                options={HR_ATTENDANCE_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] }))}
+              />
+              <Input
+                placeholder="Employee search"
+                allowClear
+                style={{ width: 200 }}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <div className="erp-filter-bar__actions">
+              <Space size={6}>
+                <Button
+                  type="primary"
+                  icon={<SearchOutlined />}
+                  loading={loading}
+                  disabled={!scope.ready} onClick={onApply}
+                  className="erp-filter-bar__apply-btn"
+                >
+                  Apply Filters
                 </Button>
-              </Tooltip>
-            </Space>
+                <Tooltip title="Reset to current month">
+                  <Button icon={<ReloadOutlined />} onClick={onReset}>
+                    Reset
+                  </Button>
+                </Tooltip>
+              </Space>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      </HrFilterControls>
 
       {error && (
         <Alert message={error} type="warning" showIcon closable className="erp-alert-bar" onClose={() => setError(null)} />

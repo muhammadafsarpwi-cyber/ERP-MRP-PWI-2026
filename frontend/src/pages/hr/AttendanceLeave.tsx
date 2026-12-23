@@ -1,5 +1,8 @@
+import { usePermission } from '../../hooks/usePermission';
+import { pktTimestamp, useDivisionFilter } from '../../components/hr/hrScope';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  theme,
   Alert,
   App as AntApp,
   Button,
@@ -36,7 +39,7 @@ import dayjs from 'dayjs';
 import PageHeader from '../../components/shared/PageHeader';
 import { EmptyState, KpiCard } from '../../components/dashboard/dashboardShared';
 import DraggableResizableModal from '../../components/shared/DraggableResizableModal';
-import { EmployeeFields, FixedEmployeeFields, HrField, HrSheet, HrSheetFrame, employeeLabel } from '../../components/hr/HrSheet';
+import { EmployeeFields, FixedEmployeeFields, HrField, HrFilterControls, HrSheet, HrSheetFrame, employeeLabel } from '../../components/hr/HrSheet';
 import { describeRequestError } from '../../services/api';
 import {
   fetchLeaveRequests,
@@ -68,9 +71,9 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 const STATUS_COLORS: Record<string, string> = {
-  PENDING: 'orange',
-  APPROVED: 'green',
-  REJECTED: 'red',
+  PENDING: 'warning',
+  APPROVED: 'success',
+  REJECTED: 'error',
   CANCELLED: 'default',
 };
 
@@ -99,6 +102,7 @@ const renderEmployeeCell = (rec: LeaveRequestRecord) => (
 );
 
 const LeaveManagement: React.FC = () => {
+  const { token } = theme.useToken();
   const { message, modal } = AntApp.useApp();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -107,14 +111,17 @@ const LeaveManagement: React.FC = () => {
 
   const [dateFrom, setDateFrom] = useState<Dayjs | null>(null);
   const [dateTo, setDateTo] = useState<Dayjs | null>(null);
-  const [divisionId, setDivisionId] = useState<string | undefined>(undefined);
+  const [optionsFailed, setOptionsFailed] = useState(false);
+  const access = usePermission();
+  const scope = useDivisionFilter(access, 'hr.leave.view', options?.divisions ?? (optionsFailed ? [] : undefined));
+  const divisionId = scope.value;
   const [sectionId, setSectionId] = useState<string | undefined>(undefined);
   const [departmentId, setDepartmentId] = useState<string | undefined>(undefined);
   const [leaveTypeId, setLeaveTypeId] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<LeaveStatus | undefined>(undefined);
   const [employeeId, setEmployeeId] = useState<string | undefined>(undefined);
   const [search, setSearch] = useState('');
-  const [applied, setApplied] = useState<LeaveRequestFilters>({ page: 1, limit: 20 });
+  const [filters, setFilters] = useState<LeaveRequestFilters>({ page: 1, limit: 20 });
 
   const [addOpen, setAddOpen] = useState(false);
   const [editing, setEditing] = useState<LeaveRequestRecord | null>(null);
@@ -126,6 +133,7 @@ const LeaveManagement: React.FC = () => {
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);
 
+  const applied = React.useMemo(() => ({ ...filters, divisionId: scope.applied }), [filters, scope.applied]);
   const load = useCallback(async (filters: LeaveRequestFilters) => {
     setLoading(true);
     setError(null);
@@ -144,45 +152,40 @@ const LeaveManagement: React.FC = () => {
     let mounted = true;
     fetchLeaveRequestOptions()
       .then((opts) => { if (mounted) setOptions(opts); })
-      .catch(() => {});
+      .catch(() => { if (mounted) setOptionsFailed(true); });
     return () => { mounted = false; };
   }, []);
 
   useEffect(() => {
-    load(applied);
-  }, [load, applied]);
+    if (scope.ready) void load(applied);
+  }, [load, applied, scope.ready]);
 
-  const buildFilters = (overrides: Partial<LeaveRequestFilters> = {}): LeaveRequestFilters => {
+  const applyFilters = () => {
     const next: LeaveRequestFilters = { page: 1, limit: 20 };
     if (dateFrom) next.dateFrom = dateFrom.format('YYYY-MM-DD');
     if (dateTo) next.dateTo = dateTo.format('YYYY-MM-DD');
-    if (divisionId) next.divisionId = divisionId;
     if (sectionId) next.sectionId = sectionId;
     if (departmentId) next.departmentId = departmentId;
     if (leaveTypeId) next.leaveTypeId = leaveTypeId;
     if (status) next.status = status;
     if (employeeId) next.employeeId = employeeId;
     if (search) next.search = search;
-    Object.assign(next, overrides);
-    return next;
+    scope.apply();
+    setFilters(next);
   };
-
-  const applyFilters = () => setApplied(buildFilters());
 
   const resetFilters = () => {
     setDateFrom(null);
     setDateTo(null);
-    setDivisionId(undefined);
+    scope.reset();
     setSectionId(undefined);
     setDepartmentId(undefined);
     setLeaveTypeId(undefined);
     setStatus(undefined);
     setEmployeeId(undefined);
     setSearch('');
-    setApplied({ page: 1, limit: 20 });
   };
 
-  const applyCascade = (next: Partial<LeaveRequestFilters>) => setApplied((prev) => ({ ...prev, ...next, page: 1 }));
 
   const kpis: Kpi[] = data
     ? [
@@ -277,7 +280,7 @@ const LeaveManagement: React.FC = () => {
   const handleCancel = (id: string) => {
     modal.confirm({
       title: 'Cancel leave request',
-      icon: <WarningOutlined style={{ color: 'var(--theme-accent, #faad14)' }} />,
+      icon: <WarningOutlined style={{ color: token.colorWarning }} />,
       content: 'This will cancel the pending leave request. Continue?',
       okText: 'Yes, cancel',
       okButtonProps: { danger: true },
@@ -297,7 +300,7 @@ const LeaveManagement: React.FC = () => {
   const handleDelete = (id: string) => {
     modal.confirm({
       title: 'Remove leave request',
-      icon: <DeleteOutlined style={{ color: 'var(--theme-accent, #ff4d4f)' }} />,
+      icon: <DeleteOutlined style={{ color: token.colorError }} />,
       content: 'This will remove the leave record from view. This action cannot be undone. Continue?',
       okText: 'Yes, remove',
       okButtonProps: { danger: true },
@@ -378,29 +381,33 @@ const LeaveManagement: React.FC = () => {
     },
   ];
 
-  const uniqueDivisions = options?.divisions ?? [];
+  const uniqueDivisions = scope.divisions;
   const filteredSections = options?.sections?.filter((s) => !divisionId || s.divisionId === divisionId) ?? [];
   const filteredDepartments = options?.departments?.filter((d) => {
     if (divisionId && d.divisionId !== divisionId) return false;
     if (sectionId && d.sectionId !== sectionId) return false;
     return true;
   }) ?? [];
+  const departmentIds = new Set(filteredDepartments.map(d => d.id));
   const filteredEmployees = options?.employees?.filter((e) => {
+    if ((divisionId || sectionId) && !departmentIds.has(e.departmentId ?? '')) return false;
     if (departmentId && e.departmentId !== departmentId) return false;
     return true;
   }) ?? [];
 
+  if (scope.denied) return <Alert type="warning" message="No authorized division is available for this report." />;
   return (
     <div>
       <PageHeader
-        icon={<FilterOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />}
+        icon={<FilterOutlined style={{ color: token.colorPrimary }} />}
         title="Leave Requests"
         subtitle="Manage employee leave requests, approvals and decisions"
         showBreadcrumbs
       />
       <Card style={{ marginTop: 12 }}>
         {error && <Alert type="error" showIcon closable message={error} style={{ marginBottom: 12 }} />}
-        <div className="erp-filter-bar">
+        <HrFilterControls>
+        <div className="erp-filter-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: token.marginSM, padding: token.padding }}>
           <DatePicker.RangePicker
             value={dateFrom && dateTo ? [dateFrom, dateTo] : null}
             onChange={(d) => {
@@ -410,20 +417,21 @@ const LeaveManagement: React.FC = () => {
             allowClear
             style={{ width: 240 }}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Division"
-            allowClear
+            disabled={scope.locked || !scope.ready}
+            allowClear={scope.allowClear}
             style={{ width: 160 }}
             value={divisionId}
             onChange={(v) => {
-              setDivisionId(v);
+              scope.change(v);
               setSectionId(undefined);
               setDepartmentId(undefined);
               setEmployeeId(undefined);
             }}
             options={uniqueDivisions.map((d) => ({ value: d.id, label: d.name }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Section"
             allowClear
             style={{ width: 160 }}
@@ -435,7 +443,7 @@ const LeaveManagement: React.FC = () => {
             }}
             options={filteredSections.map((s) => ({ value: s.id, label: s.name }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Department"
             allowClear
             style={{ width: 170 }}
@@ -446,15 +454,15 @@ const LeaveManagement: React.FC = () => {
             }}
             options={filteredDepartments.map((d) => ({ value: d.id, label: d.name }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Leave Type"
             allowClear
             style={{ width: 160 }}
             value={leaveTypeId}
             onChange={setLeaveTypeId}
-            options={(options?.leaveTypes ?? []).map((t) => ({ value: t.id, label: `${t.code} — ${t.name}` }))}
+            options={(options?.leaveTypes ?? []).map((t) => ({ value: t.id, label: `${t.name} · [${t.code}]` }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Status"
             allowClear
             style={{ width: 130 }}
@@ -462,7 +470,7 @@ const LeaveManagement: React.FC = () => {
             onChange={(v) => setStatus(v as LeaveStatus | undefined)}
             options={HR_LEAVE_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] ?? s }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Employee"
             showSearch
             allowClear
@@ -470,7 +478,7 @@ const LeaveManagement: React.FC = () => {
             style={{ width: 200 }}
             value={employeeId}
             onChange={setEmployeeId}
-            options={filteredEmployees.map((e) => ({ value: e.id, label: `${e.employeeCode} — ${e.firstName} ${e.lastName ?? ''}` }))}
+            options={filteredEmployees.map((e) => ({ value: e.id, label: employeeLabel(e) }))}
           />
           <Input
             placeholder="Search employee"
@@ -479,13 +487,13 @@ const LeaveManagement: React.FC = () => {
             style={{ width: 170 }}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            onPressEnter={() => applyCascade({ search: search || undefined })}
           />
-          <Button type="primary" icon={<ReloadOutlined />} onClick={applyFilters}>
-            Apply
+          <Button type="primary" icon={<ReloadOutlined />} disabled={!scope.ready} onClick={applyFilters}>
+            Apply Filters
           </Button>
           <Button onClick={resetFilters}>Reset</Button>
         </div>
+        </HrFilterControls>
       </Card>
 
       <div className="erp-hr-kpi-grid">
@@ -519,7 +527,7 @@ const LeaveManagement: React.FC = () => {
                   showSizeChanger: true,
                   pageSizeOptions: ['10', '20', '50', '100'],
                   showTotal: (t) => `${t} record${t !== 1 ? 's' : ''}`,
-                  onChange: (p, ps) => setApplied((prev) => ({ ...prev, page: p, limit: ps })),
+                  onChange: (p, ps) => setFilters((prev) => ({ ...prev, page: p, limit: ps })),
                 }
               : false
           }
@@ -555,7 +563,7 @@ const LeaveManagement: React.FC = () => {
               <EmployeeFields options={options} />
             )}
             <HrField name="leaveTypeId" label="Leave Type" rules={[{ required: true, message: 'Select a leave type' }]}>
-              <Select
+              <Select popupMatchSelectWidth={false}
                 placeholder="Select leave type"
                 options={(options?.leaveTypes ?? []).map((t) => ({
                   value: t.id,
@@ -616,11 +624,11 @@ const LeaveManagement: React.FC = () => {
                 </Descriptions.Item>
               )}
               <Descriptions.Item label="Created By">{viewing.audit?.createdBy ?? '—'}</Descriptions.Item>
-              <Descriptions.Item label="Created At">{viewing.audit?.createdAt ?? '—'}</Descriptions.Item>
+              <Descriptions.Item label="Created At">{pktTimestamp(viewing.audit?.createdAt)}</Descriptions.Item>
               {viewing.audit?.approvedAt && (
                 <>
                   <Descriptions.Item label="Decision By">{viewing.audit.approvedBy ?? '—'}</Descriptions.Item>
-                  <Descriptions.Item label="Decision At">{viewing.audit.approvedAt}</Descriptions.Item>
+                  <Descriptions.Item label="Decision At">{pktTimestamp(viewing.audit.approvedAt)}</Descriptions.Item>
                 </>
               )}
             </Descriptions>

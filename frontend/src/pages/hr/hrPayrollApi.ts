@@ -364,7 +364,7 @@ export interface PayrollCostingSummary {
   totals: { salaries: number; overtime: number; allowances: number; total: number };
 }
 
-export async function fetchPayrollRuns(filters: { year?: number; status?: string }): Promise<PayrollRun[]> {
+export async function fetchPayrollRuns(filters: { divisionId?: string; year?: number; status?: string }): Promise<PayrollRun[]> {
   const res = await apiService.get<{ data: PayrollRun[] }>('/hr/payroll/runs', clean({ ...filters }));
   return Array.isArray(res.data) ? res.data : [];
 }
@@ -404,7 +404,7 @@ export async function updatePayrollLine(
   return res.data;
 }
 
-export async function fetchPayrollCostingSummary(q: { from?: string; to?: string; includeApproved?: boolean }): Promise<PayrollCostingSummary> {
+export async function fetchPayrollCostingSummary(q: { divisionId?: string; from?: string; to?: string; includeApproved?: boolean }): Promise<PayrollCostingSummary> {
   const res = await apiService.get<{ data: PayrollCostingSummary }>('/hr/payroll/costing-summary', clean({ ...q }));
   return res.data;
 }

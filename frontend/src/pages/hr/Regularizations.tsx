@@ -1,5 +1,7 @@
+import { pktTimestamp } from '../../components/hr/hrScope';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  theme,
   Alert,
   App as AntApp,
   Button,
@@ -67,8 +69,8 @@ const STATUS_LABELS: Record<string, string> = {
 
 const STATUS_COLORS: Record<string, string> = {
   SUBMITTED: 'processing',
-  APPROVED: 'green',
-  REJECTED: 'red',
+  APPROVED: 'success',
+  REJECTED: 'error',
 };
 
 const TYPE_LABELS: Record<string, string> = {
@@ -116,12 +118,6 @@ function orgPath(rec: RegularizationRecord): string {
   return [d.division?.name, d.section?.name, d.name].filter(Boolean).join(' / ');
 }
 
-function fmtTime(v: string | null | undefined): string {
-  if (!v) return '—';
-  const d = new Date(v);
-  if (isNaN(d.getTime())) return v;
-  return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
-}
 
 const renderEmployeeCell = (rec: RegularizationRecord) => (
   <div className="erp-ar-emp">
@@ -133,6 +129,7 @@ const renderEmployeeCell = (rec: RegularizationRecord) => (
 );
 
 const Regularizations: React.FC = () => {
+  const { token } = theme.useToken();
   const { message, modal } = AntApp.useApp();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -331,7 +328,7 @@ const Regularizations: React.FC = () => {
   const handleDelete = (id: string) => {
     modal.confirm({
       title: 'Remove regularization',
-      icon: <DeleteOutlined style={{ color: 'var(--theme-accent, #ff4d4f)' }} />,
+      icon: <DeleteOutlined style={{ color: token.colorPrimary }} />,
       content: 'This will remove the regularization record. This action cannot be undone. Continue?',
       okText: 'Yes, remove',
       okButtonProps: { danger: true },
@@ -445,7 +442,7 @@ const Regularizations: React.FC = () => {
   return (
     <div>
       <PageHeader
-        icon={<EditOutlined style={{ color: 'var(--theme-accent, #10b981)' }} />}
+        icon={<EditOutlined style={{ color: token.colorPrimary }} />}
         title="Regularizations"
         subtitle="Manage attendance regularization requests and approvals"
         showBreadcrumbs
@@ -453,7 +450,7 @@ const Regularizations: React.FC = () => {
       <Card style={{ marginTop: 12 }}>
         {error && <Alert type="error" showIcon closable message={error} style={{ marginBottom: 12 }} />}
         <div className="erp-filter-bar">
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Division"
             allowClear
             style={{ width: 160 }}
@@ -461,7 +458,7 @@ const Regularizations: React.FC = () => {
             onChange={(v) => { setDivisionId(v); setSectionId(undefined); setDepartmentId(undefined); setEmployeeId(undefined); }}
             options={uniqueDivisions.map((d) => ({ value: d.id, label: d.name }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Section"
             allowClear
             style={{ width: 160 }}
@@ -469,7 +466,7 @@ const Regularizations: React.FC = () => {
             onChange={(v) => { setSectionId(v); setDepartmentId(undefined); setEmployeeId(undefined); }}
             options={filteredSections.map((s) => ({ value: s.id, label: s.name }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Department"
             allowClear
             style={{ width: 170 }}
@@ -477,7 +474,7 @@ const Regularizations: React.FC = () => {
             onChange={(v) => { setDepartmentId(v); setEmployeeId(undefined); }}
             options={filteredDepartments.map((d) => ({ value: d.id, label: d.name }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Correction Type"
             allowClear
             style={{ width: 150 }}
@@ -485,7 +482,7 @@ const Regularizations: React.FC = () => {
             onChange={(v) => setCorrectionType(v as RegularizationType | undefined)}
             options={HR_REGULARIZATION_TYPES.map((t) => ({ value: t, label: TYPE_LABELS[t] ?? t }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Status"
             allowClear
             style={{ width: 130 }}
@@ -493,7 +490,7 @@ const Regularizations: React.FC = () => {
             onChange={(v) => setStatus(v as RegularizationStatus | undefined)}
             options={HR_REGULARIZATION_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] ?? s }))}
           />
-          <Select
+          <Select popupMatchSelectWidth={false}
             placeholder="Employee"
             showSearch
             allowClear
@@ -501,7 +498,7 @@ const Regularizations: React.FC = () => {
             style={{ width: 200 }}
             value={employeeId}
             onChange={setEmployeeId}
-            options={filteredEmployees.map((e) => ({ value: e.id, label: `${e.employeeCode} — ${e.firstName} ${e.lastName ?? ''}` }))}
+            options={filteredEmployees.map((e) => ({ value: e.id, label: employeeLabel(e) }))}
           />
           <Input
             placeholder="Search employee"
@@ -588,13 +585,13 @@ const Regularizations: React.FC = () => {
               <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" />
             </HrField>
             <HrField name="correctionType" label="Correction Type" rules={[{ required: true, message: 'Select type' }]}>
-              <Select
+              <Select popupMatchSelectWidth={false}
                 placeholder="Select type"
                 options={HR_REGULARIZATION_TYPES.map((t) => ({ value: t, label: TYPE_LABELS[t] ?? t }))}
               />
             </HrField>
             <HrField name="reason" label="Reason" rules={[{ required: true, message: 'Select reason' }]}>
-              <Select
+              <Select popupMatchSelectWidth={false}
                 placeholder="Select reason"
                 options={HR_REGULARIZATION_REASONS.map((r) => ({ value: r, label: REASON_LABELS[r] ?? r }))}
               />
@@ -611,7 +608,7 @@ const Regularizations: React.FC = () => {
             )}
             {needsStatus(selectedCorrectionType) && (
               <HrField name="requestedStatus" label="Requested Status" rules={[{ required: true, message: 'Select status' }]}>
-                <Select
+                <Select popupMatchSelectWidth={false}
                   placeholder="Select status"
                   options={Object.entries(STATUS_OPTIONS).map(([k, v]) => ({ value: k, label: v }))}
                 />
@@ -647,16 +644,16 @@ const Regularizations: React.FC = () => {
               <Descriptions.Item label="Date">{viewing.attendanceDate}</Descriptions.Item>
               <Descriptions.Item label="Type">{TYPE_LABELS[viewing.correctionType] ?? viewing.correctionType}</Descriptions.Item>
               <Descriptions.Item label="Reason">{REASON_LABELS[viewing.reason] ?? viewing.reason}</Descriptions.Item>
-              <Descriptions.Item label="Current Check In">{fmtTime(viewing.currentCheckIn)}</Descriptions.Item>
-              <Descriptions.Item label="Current Check Out">{fmtTime(viewing.currentCheckOut)}</Descriptions.Item>
+              <Descriptions.Item label="Current Check In">{pktTimestamp(viewing.currentCheckIn)}</Descriptions.Item>
+              <Descriptions.Item label="Current Check Out">{pktTimestamp(viewing.currentCheckOut)}</Descriptions.Item>
               <Descriptions.Item label="Current Status">{viewing.currentStatus ?? '—'}</Descriptions.Item>
-              <Descriptions.Item label="Requested Check In">{fmtTime(viewing.requestedCheckIn)}</Descriptions.Item>
-              <Descriptions.Item label="Requested Check Out">{fmtTime(viewing.requestedCheckOut)}</Descriptions.Item>
+              <Descriptions.Item label="Requested Check In">{pktTimestamp(viewing.requestedCheckIn)}</Descriptions.Item>
+              <Descriptions.Item label="Requested Check Out">{pktTimestamp(viewing.requestedCheckOut)}</Descriptions.Item>
               <Descriptions.Item label="Requested Status">{viewing.requestedStatus ?? '—'}</Descriptions.Item>
               {viewing.status === 'APPROVED' && (
                 <>
-                  <Descriptions.Item label="Approved Check In">{fmtTime(viewing.approvedCheckIn)}</Descriptions.Item>
-                  <Descriptions.Item label="Approved Check Out">{fmtTime(viewing.approvedCheckOut)}</Descriptions.Item>
+                  <Descriptions.Item label="Approved Check In">{pktTimestamp(viewing.approvedCheckIn)}</Descriptions.Item>
+                  <Descriptions.Item label="Approved Check Out">{pktTimestamp(viewing.approvedCheckOut)}</Descriptions.Item>
                   <Descriptions.Item label="Approved Status" span={2}>{viewing.approvedStatus ?? '—'}</Descriptions.Item>
                 </>
               )}
@@ -665,11 +662,11 @@ const Regularizations: React.FC = () => {
                 <Descriptions.Item label="Decision Remarks" span={2}>{viewing.decisionRemarks}</Descriptions.Item>
               )}
               <Descriptions.Item label="Submitted By">{viewing.audit?.createdBy ?? '—'}</Descriptions.Item>
-              <Descriptions.Item label="Submitted At">{viewing.submittedAt ?? '—'}</Descriptions.Item>
+              <Descriptions.Item label="Submitted At">{pktTimestamp(viewing.submittedAt)}</Descriptions.Item>
               {viewing.decidedAt && (
                 <>
                   <Descriptions.Item label="Decided By">{viewing.audit?.decidedBy ?? '—'}</Descriptions.Item>
-                  <Descriptions.Item label="Decided At">{viewing.decidedAt}</Descriptions.Item>
+                  <Descriptions.Item label="Decided At">{pktTimestamp(viewing.decidedAt)}</Descriptions.Item>
                 </>
               )}
             </Descriptions>

@@ -1,9 +1,11 @@
+import { MASKED_PAY, payrollAccess, pktTimestamp, useDivisionFilter } from '../../components/hr/hrScope';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Card, Table, Button, Modal, Form, Input, Select, App, Row, Col, Tag, DatePicker,
   Space, Tooltip, Popconfirm, Drawer, Tabs, Descriptions, Avatar, Dropdown, MenuProps,
-  Upload, Divider, Typography, Checkbox, Progress, Segmented, Switch, Alert
+  Upload, Divider, Typography, Checkbox, Progress, Segmented, Switch, Alert, theme
 } from 'antd';
+import { FastColor } from '@ant-design/fast-color';
 import {
   PlusOutlined, SearchOutlined, FilterOutlined, DownOutlined, ClearOutlined,
   PrinterOutlined, DownloadOutlined, FilePdfOutlined, UploadOutlined, ReloadOutlined,
@@ -21,7 +23,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import apiService from '../../services/api';
 import { PageHeader, DraggableResizableModal } from '../../components/shared';
-import { DivisionField, HrField, HrSheet, HrSheetFrame, employeeLabel, useSheetDivisions } from '../../components/hr/HrSheet';
+import { DivisionField, HrField, HrFilterControls, HrSheet, HrSheetFrame, employeeLabel } from '../../components/hr/HrSheet';
 import { usePermission } from '../../hooks/usePermission';
 import EmployeeCompensationDrawer from './EmployeeCompensationDrawer';
 import PayrollSetupDrawer from './PayrollSetupDrawer';
@@ -144,20 +146,18 @@ const EMPLOYEE_COLUMN_LABELS: Record<string, string> = {
 interface EmployeeChevronOption {
   key: string;
   label: string;
-  color: string;
-  activeBg: string;
   icon: React.ReactNode;
 }
 
 const EMPLOYEE_CHEVRONS: EmployeeChevronOption[] = [
-  { key: 'all', label: 'ALL EMPLOYEES', color: '#334155', activeBg: '#1e293b', icon: <AppstoreOutlined /> },
-  { key: 'ACTIVE', label: 'ACTIVE', color: '#16a34a', activeBg: '#15803d', icon: <CheckCircleOutlined /> },
-  { key: 'INACTIVE', label: 'INACTIVE', color: '#64748b', activeBg: '#475569', icon: <MinusOutlined /> },
-  { key: 'dept_flattening', label: 'FLATTENING', color: '#d97706', activeBg: '#b45309', icon: <ToolOutlined /> },
-  { key: 'dept_spiral', label: 'SPIRAL', color: '#0891b2', activeBg: '#0e7490', icon: <BuildOutlined /> },
-  { key: 'dept_pvc', label: 'PVC', color: '#7c3aed', activeBg: '#6d28d9', icon: <DatabaseOutlined /> },
-  { key: 'dept_packing', label: 'CUTTING & PACKING', color: '#0284c7', activeBg: '#0369a1', icon: <TagOutlined /> },
-  { key: 'dept_production', label: 'PRODUCTION', color: '#e11d48', activeBg: '#be123c', icon: <ProjectOutlined /> },
+  { key: 'all', label: 'ALL EMPLOYEES', icon: <AppstoreOutlined /> },
+  { key: 'ACTIVE', label: 'ACTIVE', icon: <CheckCircleOutlined /> },
+  { key: 'INACTIVE', label: 'INACTIVE', icon: <MinusOutlined /> },
+  { key: 'dept_flattening', label: 'FLATTENING', icon: <ToolOutlined /> },
+  { key: 'dept_spiral', label: 'SPIRAL', icon: <BuildOutlined /> },
+  { key: 'dept_pvc', label: 'PVC', icon: <DatabaseOutlined /> },
+  { key: 'dept_packing', label: 'CUTTING & PACKING', icon: <TagOutlined /> },
+  { key: 'dept_production', label: 'PRODUCTION', icon: <ProjectOutlined /> },
 ];
 
 /* ─── Frosted Crystal KPI Card ───────────────────────────────────────────── */
@@ -170,51 +170,40 @@ interface KpiCardProps {
   toneSoft: string;
 }
 
-const KpiCard: React.FC<KpiCardProps> = ({ label, value, icon: Icon, tone, toneSoft }) => (
-  <Card
-    size="small"
-    className="item-crystal-kpi-card"
-    styles={{ body: { padding: '12px 14px' } }}
-    style={{ position: 'relative', overflow: 'hidden', borderLeft: `4px solid ${tone}` }}
-  >
-    <Icon
-      aria-hidden="true"
-      style={{
-        position: 'absolute',
-        right: -10,
-        bottom: -16,
-        fontSize: 68,
-        opacity: 0.12,
-        pointerEvents: 'none',
-        zIndex: 0,
-        color: tone,
-      }}
-    />
-    <div style={{ position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-      <Text style={{ fontSize: 12, fontWeight: 600, color: 'var(--theme-text-muted, #64748b)', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-        {label}
-      </Text>
-      <span
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: 28,
-          height: 28,
-          borderRadius: 8,
-          background: toneSoft,
-          color: tone,
-          fontSize: 14,
-        }}
-      >
-        <Icon />
-      </span>
-    </div>
-    <div style={{ position: 'relative', zIndex: 1, fontSize: 24, fontWeight: 800, marginTop: 4, color: 'var(--theme-text, #0f172a)' }}>
-      {value}
-    </div>
-  </Card>
-);
+const KpiCard: React.FC<KpiCardProps> = ({ label, value, icon: Icon, tone, toneSoft }) => {
+  const { token } = theme.useToken();
+  return (
+    <Card
+      size="small"
+      styles={{ body: { padding: token.padding } }}
+      style={{ borderRadius: token.borderRadiusLG }}
+    >
+      <div style={{ position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+        <Text style={{ fontSize: 12, fontWeight: 600, color: token.colorTextSecondary, textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+          {label}
+        </Text>
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 28,
+            height: 28,
+            borderRadius: 8,
+            background: toneSoft,
+            color: tone,
+            fontSize: 14,
+          }}
+        >
+          <Icon />
+        </span>
+      </div>
+      <div style={{ position: 'relative', zIndex: 1, fontSize: 24, fontWeight: 700, fontVariantNumeric: 'tabular-nums', marginTop: 4, color: token.colorText }}>
+        {value}
+      </div>
+    </Card>
+  );
+};
 
 /* ─── CSV Helpers ─────────────────────────────────────────────────────────── */
 
@@ -284,16 +273,18 @@ function formatEstimatedTime(secs: number): string {
 
 const EmployeesPage: React.FC = () => {
   const { message } = App.useApp();
-  const { can, canAny } = usePermission();
+  const { token } = theme.useToken();
+  const access = usePermission();
+  const { can, canAny } = access;
   const canCreate = can('hr.employee.create');
   const canUpdate = can('hr.employee.update');
   const canDelete = can('hr.employee.delete');
   const canExport = can('hr.employee.export');
   const canPrint = can('hr.employee.print');
   // Pay, bank and allowance details are payroll-only.
-  const canViewPayroll = can('hr.payroll.view');
-  const canEditPayroll = can('hr.payroll.update');
-  const [compensationFor, setCompensationFor] = useState<{ id: string; label: string } | null>(null);
+  const canViewPayroll = access.isLoaded && !access.isError && !!access.user?.divisions && can('hr.payroll.view');
+  const canEditPayroll = payrollAccess(access, 'update', null);
+  const [compensationFor, setCompensationFor] = useState<{ id: string; label: string; divisionId?: string } | null>(null);
   const [payrollSetupOpen, setPayrollSetupOpen] = useState(false);
   const [data, setData] = useState<Employee[]>([]);
   const [allEmployees, setAllEmployees] = useState<Employee[]>([]);
@@ -303,7 +294,7 @@ const EmployeesPage: React.FC = () => {
   const [pageSize, setPageSize] = useState(20);
 
   // Eager company resolution
-  const [companyId, setCompanyId] = useState<string>(() => {
+  const [companyId] = useState<string>(() => {
     const erpUser = localStorage.getItem('erp_user');
     if (erpUser) {
       try {
@@ -315,10 +306,12 @@ const EmployeesPage: React.FC = () => {
   });
 
   // Search & Collapsible Filters
-  const [search, setSearch] = useState('');
+  const [applied, setApplied] = useState<{
+    search?: string; sectionId?: string; departmentId?: string; designationId?: string; status?: string;
+  }>({});
   const [searchInput, setSearchInput] = useState('');
   const [filtersCollapsed, setFiltersCollapsed] = useState(false);
-  const [fDivision, setFDivision] = useState<string | undefined>(undefined);
+
   const [fSection, setFSection] = useState<string | undefined>(undefined);
   const [fDepartment, setFDepartment] = useState<string | undefined>(undefined);
   const [fDesignation, setFDesignation] = useState<string | undefined>(undefined);
@@ -335,7 +328,12 @@ const EmployeesPage: React.FC = () => {
   });
 
   // Lookups
-  const [divisions, setDivisions] = useState<OrgOption[]>([]);
+  const [fallbackDivisions, setDivisions] = useState<OrgOption[]>();
+  const loadedDivisions = access.allowedDivisions.length || !access.divisionsUnrestricted ? access.allowedDivisions : fallbackDivisions;
+  const scope = useDivisionFilter(access, 'hr.employee.view', loadedDivisions);
+  const fDivision = scope.value;
+  const divisions = loadedDivisions ?? access.allowedDivisions;
+  const appliedDivision = scope.applied;
   const [sections, setSections] = useState<OrgOption[]>([]);
   const [departments, setDepartments] = useState<OrgOption[]>([]);
   const [designations, setDesignations] = useState<DesignationOption[]>([]);
@@ -388,14 +386,12 @@ const EmployeesPage: React.FC = () => {
   // Fetch Lookups
   const loadLookups = useCallback(async (cid: string) => {
     try {
-      const [divRes, secRes, deptRes, desigRes] = await Promise.allSettled([
-        apiService.get<{ data: OrgOption[] }>('/divisions', { limit: 200, status: 'ACTIVE' }),
+      const [secRes, deptRes, desigRes] = await Promise.allSettled([
         apiService.get<{ data: OrgOption[] }>('/sections', { limit: 200 }),
         apiService.get<{ data: OrgOption[] }>('/departments', { limit: 200, status: 'ACTIVE' }),
         apiService.get<{ data: DesignationOption[] }>('/hr/designations', { companyId: cid }),
       ]);
 
-      if (divRes.status === 'fulfilled') setDivisions(divRes.value.data || []);
       if (secRes.status === 'fulfilled') setSections(secRes.value.data || []);
       if (deptRes.status === 'fulfilled') setDepartments(deptRes.value.data || []);
       if (desigRes.status === 'fulfilled') setDesignations(desigRes.value.data || []);
@@ -403,6 +399,15 @@ const EmployeesPage: React.FC = () => {
       // Non-fatal
     }
   }, []);
+
+  useEffect(() => {
+    if (!companyId || !access.isLoaded || access.allowedDivisions.length || !access.divisionsUnrestricted) return;
+    let active = true;
+    apiService.get<{ data: OrgOption[] }>('/divisions', { limit: 200, status: 'ACTIVE' })
+      .then(result => { if (active) setDivisions(result.data || []); })
+      .catch(() => { if (active) setDivisions([]); });
+    return () => { active = false; };
+  }, [companyId, access.isLoaded, access.allowedDivisions.length, access.divisionsUnrestricted]);
 
   // Quick lookup maps for instant client-side resolution
   const deptMap = useMemo(() => {
@@ -430,12 +435,12 @@ const EmployeesPage: React.FC = () => {
   }, [sections]);
 
   useEffect(() => {
-    if (companyId) {
+    if (companyId && access.isLoaded && !scope.denied) {
       void loadLookups(companyId);
     }
-  }, [companyId, loadLookups]);
+  }, [companyId, loadLookups, access.isLoaded, scope.denied]);
 
-  // Fetch All Employees for Global Stats & Ribbon Counts (unfiltered)
+  // Company snapshot for summary counts and import matching, independent of table pagination.
   const fetchAllSummary = useCallback(async () => {
     if (!companyId) return;
     try {
@@ -453,46 +458,27 @@ const EmployeesPage: React.FC = () => {
   }, [companyId]);
 
   // Fetch Employees List (paginated & filtered for table)
-  const fetchData = useCallback(async (
-    p = page,
-    ps = pageSize,
-    s = search,
-    div = fDivision,
-    sec = fSection,
-    dept = fDepartment,
-    des = fDesignation,
-    st = fStatus
-  ) => {
-    if (!companyId) return;
+  const listRequest = useRef(0);
+  const fetchData = useCallback(async (p = page) => {
+    if (!companyId || !scope.ready) return;
+    const request = ++listRequest.current;
     setLoading(true);
     try {
-      const params: Record<string, any> = {
-        companyId,
-        page: p,
-        limit: ps,
-        search: s.trim() || undefined,
-        divisionId: div || undefined,
-        sectionId: sec || undefined,
-        departmentId: dept || undefined,
-        designationId: des || undefined,
-        status: st || undefined,
-      };
-      const res = await apiService.get<{ data: Employee[]; total: number }>('/hr/employees', params);
+      const res = await apiService.get<{ data: Employee[]; total: number }>('/hr/employees', {
+        companyId, page: p, limit: pageSize, ...applied, divisionId: appliedDivision,
+      });
+      if (request !== listRequest.current) return;
       setData(res.data || []);
       setTotal(res.total || 0);
     } catch {
-      message.error('Failed to fetch employees');
+      if (request === listRequest.current) message.error('Failed to fetch employees');
     } finally {
-      setLoading(false);
+      if (request === listRequest.current) setLoading(false);
     }
-  }, [companyId, page, pageSize, search, fDivision, fSection, fDepartment, fDesignation, fStatus, message]);
+  }, [companyId, page, pageSize, applied, appliedDivision, scope.ready, message]);
 
-  useEffect(() => {
-    if (companyId) {
-      void fetchAllSummary();
-      void fetchData();
-    }
-  }, [companyId, fetchAllSummary, fetchData]);
+  useEffect(() => { if (scope.ready) void fetchAllSummary(); }, [scope.ready, fetchAllSummary]);
+  useEffect(() => { void fetchData(); }, [fetchData]);
 
   // When Department is picked in modal, auto-fill division and section!
   useEffect(() => {
@@ -522,48 +508,62 @@ const EmployeesPage: React.FC = () => {
     return list;
   }, [departments, fDivision, fSection]);
 
-  // Division choices for the employee form. An employee's current division always stays listed.
-  const sheetScope = useSheetDivisions(divisions);
-  const formDivisions = divisions.filter((d) => d.id === modalDivision || sheetScope.divisions.includes(d));
-  const modalDepartmentOptions = useMemo(() => departments.filter((d) => d.id === selectedDeptId || !d.divisionId
-    || (modalDivision ? d.divisionId === modalDivision : sheetScope.divisions.some((x) => x.id === d.divisionId))),
-  [departments, modalDivision, selectedDeptId, sheetScope.divisions]);
+  const employeeDivision = useCallback((employee: Employee) => employee.department?.divisionId
+    || employee.department?.division?.id || deptMap.get(employee.departmentId || employee.department?.id || '')?.divisionId, [deptMap]);
+  const compensationVisible = compensationFor && payrollAccess(access, 'view', compensationFor.divisionId);
+
+  // Keep the original department visible on edits, even if the master list changed.
+  const createDivisions = divisions.filter(d => access.canInDivision('hr.employee.create', d.id));
+  const sheetDivisions = editingEmployee
+    ? divisions.filter(d => access.canInDivision('hr.employee.update', d.id)) : createDivisions;
+  const formDivisions = divisions.filter((d) => d.id === modalDivision || sheetDivisions.some(item => item.id === d.id));
+  const modalDepartmentOptions = departments.filter(d => d.id === selectedDeptId
+    || (!d.divisionId ? access.divisionsUnrestricted
+      : sheetDivisions.some(x => x.id === d.divisionId) && (!modalDivision || d.divisionId === modalDivision)));
   const selectedDepartment = selectedDeptId ? deptMap.get(selectedDeptId) : undefined;
   const departmentWithoutDivision = Boolean(selectedDepartment && !selectedDepartment.divisionId);
 
   // Active filter count
   const activeFilterCount = useMemo(() => {
     let count = 0;
-    if (search.trim()) count++;
+    if (searchInput.trim()) count++;
     if (fDivision) count++;
     if (fSection) count++;
     if (fDepartment) count++;
     if (fDesignation) count++;
     if (fStatus) count++;
     return count;
-  }, [search, fDivision, fSection, fDepartment, fDesignation, fStatus]);
+  }, [searchInput, fDivision, fSection, fDepartment, fDesignation, fStatus]);
 
-  const handleApplySearch = () => {
-    setSearch(searchInput);
+  const handleApplyFilters = () => {
+    scope.apply();
+    setApplied({
+      search: searchInput.trim() || undefined, sectionId: fSection, departmentId: fDepartment,
+      designationId: fDesignation, status: fStatus,
+    });
     setPage(1);
   };
 
   const handleResetFilters = () => {
-    setSearch('');
     setSearchInput('');
-    setFDivision(undefined);
+    scope.reset();
     setFSection(undefined);
     setFDepartment(undefined);
     setFDesignation(undefined);
     setFStatus(undefined);
     setActiveChevron('all');
-    setPage(1);
+    setFiltersCollapsed(false);
   };
 
   /* ─── KPI Stats & Ribbon Counts ─────────────────────────────────────────── */
 
+  const summaryEmployees = useMemo(() => {
+    const records = allEmployees.length ? allEmployees : data;
+    return appliedDivision ? records.filter(e => employeeDivision(e) === appliedDivision) : records;
+  }, [allEmployees, data, appliedDivision, employeeDivision]);
+
   const stats = useMemo(() => {
-    const list = allEmployees.length > 0 ? allEmployees : data;
+    const list = summaryEmployees;
     const active = list.filter((e) => e.status === 'ACTIVE').length;
     const inactive = list.filter((e) => e.status === 'INACTIVE').length;
     const operators = list.filter((e) => {
@@ -579,12 +579,12 @@ const EmployeesPage: React.FC = () => {
       active,
       inactive,
       operators,
-      departments: depts || departments.length,
+      departments: depts,
     };
-  }, [allEmployees, data, departments, deptMap, desigMap]);
+  }, [summaryEmployees, deptMap, desigMap]);
 
   const ribbonCounts = useMemo(() => {
-    const list = allEmployees.length > 0 ? allEmployees : data;
+    const list = summaryEmployees;
     const counts: Record<string, number> = {
       all: list.length,
       ACTIVE: list.filter((e) => e.status === 'ACTIVE').length,
@@ -602,11 +602,11 @@ const EmployeesPage: React.FC = () => {
     counts['dept_production'] = list.filter((e) => norm(getDeptName(e)).includes('production')).length;
 
     return counts;
-  }, [allEmployees, data, deptMap]);
+  }, [summaryEmployees, deptMap]);
 
   const handleChevronSelect = (key: string) => {
     setActiveChevron(key);
-    setPage(1);
+    setFiltersCollapsed(false);
 
     if (key === 'all') {
       setFStatus(undefined);
@@ -618,11 +618,11 @@ const EmployeesPage: React.FC = () => {
       setFStatus(undefined);
       const targetName = key.replace('dept_', '').toLowerCase();
       const norm = (s?: string | null) => (s || '').toLowerCase().replace(/[\s&_.-]+/g, '');
-      const found = departments.find((d) => norm(d.name).includes(targetName));
+      const found = filteredDepartments.find((d) => norm(d.name).includes(targetName));
       if (found) {
         setFDepartment(found.id);
       } else {
-        setSearch(targetName);
+        setSearchInput(targetName);
       }
     }
   };
@@ -648,6 +648,7 @@ const EmployeesPage: React.FC = () => {
     setEditingEmployee(null);
     form.resetFields();
     form.setFieldsValue({
+      divisionId: createDivisions.find(d => d.id === scope.applied)?.id,
       status: 'ACTIVE',
       employmentType: 'FULL_TIME',
     });
@@ -761,16 +762,12 @@ const EmployeesPage: React.FC = () => {
   /* ─── Export (Excel & CSV) ───────────────────────────────────────────────── */
 
   const collectAllFilteredEmployees = async (): Promise<Employee[]> => {
+    if (!scope.ready) return [];
     const res = await apiService.get<{ data: Employee[]; total: number }>('/hr/employees', {
       companyId,
       page: 1,
       limit: 10000,
-      search: search.trim() || undefined,
-      divisionId: fDivision || undefined,
-      sectionId: fSection || undefined,
-      departmentId: fDepartment || undefined,
-      designationId: fDesignation || undefined,
-      status: fStatus || undefined,
+      ...applied, divisionId: appliedDivision,
     });
     return res.data || [];
   };
@@ -830,13 +827,17 @@ const EmployeesPage: React.FC = () => {
       }
       const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
 
+      const pdfColor = (color: string): [number, number, number] => {
+        const { r, g, b } = new FastColor(color).onBackground(new FastColor(token.colorBgContainer)).toRgb();
+        return [r, g, b];
+      };
       doc.setFontSize(16);
-      doc.setTextColor(30, 41, 59);
+      doc.setTextColor(...pdfColor(token.colorText));
       doc.text('Employee Master Directory', 40, 40);
 
       doc.setFontSize(9);
-      doc.setTextColor(100, 116, 139);
-      doc.text(`Generated on ${dayjs().format('YYYY-MM-DD HH:mm')} · Total: ${rows.length} employee(s)`, 40, 56);
+      doc.setTextColor(...pdfColor(token.colorText));
+      doc.text(`Generated on ${pktTimestamp(new Date())} · Total: ${rows.length} employee(s)`, 40, 56);
 
       const head = [['EmployeeID', 'EmployeeName', 'CNIC / National ID', 'DOB', 'Designation', 'Department', 'Address', 'Status']];
       const body = rows.map((r) => [
@@ -855,15 +856,15 @@ const EmployeesPage: React.FC = () => {
         body,
         startY: 70,
         styles: { fontSize: 8, cellPadding: 4 },
-        headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
-        alternateRowStyles: { fillColor: [248, 250, 252] },
+        headStyles: { fillColor: pdfColor(token.colorPrimary), textColor: pdfColor(token.colorTextLightSolid), fontStyle: 'bold' },
+        alternateRowStyles: { fillColor: pdfColor(token.colorFillAlter) },
       });
 
       const pageCount = (doc as any).internal.getNumberOfPages();
       for (let i = 1; i <= pageCount; i++) {
         doc.setPage(i);
         doc.setFontSize(8);
-        doc.setTextColor(148, 163, 184);
+        doc.setTextColor(...pdfColor(token.colorText));
         doc.text(`Page ${i} of ${pageCount}`, doc.internal.pageSize.getWidth() - 40, doc.internal.pageSize.getHeight() - 20, { align: 'right' });
       }
 
@@ -908,21 +909,21 @@ const EmployeesPage: React.FC = () => {
         <head>
           <title>Employees Directory Report</title>
           <style>
-            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 24px; color: #1e293b; }
+            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 24px; color: ${token.colorText}; background: ${token.colorBgContainer}; font-variant-numeric: tabular-nums; }
             h1 { margin: 0 0 4px 0; font-size: 20px; }
-            .subtitle { font-size: 12px; color: #64748b; margin-bottom: 16px; }
+            .subtitle { font-size: 12px; color: ${token.colorTextSecondary}; margin-bottom: 16px; }
             table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 12px; }
-            th { background: #f1f5f9; text-align: left; padding: 8px 10px; border-bottom: 2px solid #cbd5e1; font-weight: 600; }
-            td { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; }
-            tr:nth-child(even) td { background: #f8fafc; }
-            .status-active { color: #15803d; font-weight: 600; }
-            .status-inactive { color: #b91c1c; font-weight: 600; }
+            th { background: ${token.colorFillAlter}; text-align: left; padding: 8px 10px; border-bottom: 2px solid ${token.colorBorder}; font-weight: 600; }
+            td { padding: 7px 10px; border-bottom: 1px solid ${token.colorBorder}; }
+            tr:nth-child(even) td { background: ${token.colorFillAlter}; }
+            .status-active { color: ${token.colorSuccess}; font-weight: 600; }
+            .status-inactive { color: ${token.colorError}; font-weight: 600; }
             @media print { body { padding: 0; } @page { size: landscape; margin: 12mm; } }
           </style>
         </head>
         <body>
           <h1>Employees Directory Report</h1>
-          <div class="subtitle">Generated on ${dayjs().format('YYYY-MM-DD HH:mm')} · Total: ${rows.length} employee(s)</div>
+          <div class="subtitle">Generated on ${pktTimestamp(new Date())} · Total: ${rows.length} employee(s)</div>
           <table>
             <thead>
               <tr>
@@ -1216,7 +1217,8 @@ const EmployeesPage: React.FC = () => {
 
       setImportModalVisible(false);
       setImportRows([]);
-      void fetchData(1);
+      if (page === 1) void fetchData();
+      else setPage(1);
       void fetchAllSummary();
     } catch (err: any) {
       const msg = err?.response?.data?.message || 'Bulk import failed. Please check file format.';
@@ -1247,13 +1249,13 @@ const EmployeesPage: React.FC = () => {
     {
       key: 'excel-csv',
       label: 'Export to Excel (.csv)',
-      icon: <FileExcelOutlined style={{ color: '#16a34a' }} />,
+      icon: <FileExcelOutlined style={{ color: token.colorSuccess }} />,
       onClick: handleExportCsv,
     },
     {
       key: 'pdf',
       label: 'Export to PDF',
-      icon: <FilePdfOutlined style={{ color: '#dc2626' }} />,
+      icon: <FilePdfOutlined style={{ color: token.colorError }} />,
       onClick: handleExportPdf,
     },
   ];
@@ -1267,7 +1269,7 @@ const EmployeesPage: React.FC = () => {
       sorter: (a, b) => a.employeeCode.localeCompare(b.employeeCode),
       render: (code: string, record) => (
         <span
-          style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--theme-primary, #2563eb)' }}
+          style={{ cursor: 'pointer', fontWeight: 600, color: token.colorPrimary }}
           onClick={() => handleViewEmployee(record)}
         >
           {code}
@@ -1281,7 +1283,7 @@ const EmployeesPage: React.FC = () => {
       sorter: (a, b) => a.firstName.localeCompare(b.firstName),
       render: (_, r) => (
         <Space size={8}>
-          <Avatar size="small" style={{ backgroundColor: '#2563eb' }}>
+          <Avatar size="small" style={{ backgroundColor: token.colorPrimary }}>
             {r.firstName ? r.firstName.charAt(0).toUpperCase() : <UserOutlined />}
           </Avatar>
           <span style={{ fontWeight: 500 }}>
@@ -1296,10 +1298,10 @@ const EmployeesPage: React.FC = () => {
       key: 'cnic',
       width: 160,
       render: (cnic: string) => cnic ? (
-        <Tag color="purple" style={{ fontFamily: 'monospace', fontWeight: 600 }}>
+        <Tag color="processing" style={{ fontFamily: 'monospace', fontWeight: 600 }}>
           <IdcardOutlined style={{ marginRight: 4 }} />{cnic}
         </Tag>
-      ) : <span style={{ color: '#94a3b8' }}>—</span>,
+      ) : <span style={{ color: token.colorTextSecondary }}>—</span>,
     },
     {
       title: 'Date of Birth',
@@ -1308,10 +1310,10 @@ const EmployeesPage: React.FC = () => {
       width: 130,
       render: (d: string) => d ? (
         <Space size={4} style={{ fontSize: 12 }}>
-          <CalendarOutlined style={{ color: '#0891b2' }} />
+          <CalendarOutlined style={{ color: token.colorInfo }} />
           <span>{dayjs(d).format('YYYY-MM-DD')}</span>
         </Space>
-      ) : <span style={{ color: '#94a3b8' }}>—</span>,
+      ) : <span style={{ color: token.colorTextSecondary }}>—</span>,
     },
     {
       title: 'Address',
@@ -1322,11 +1324,11 @@ const EmployeesPage: React.FC = () => {
       render: (addr: string) => addr ? (
         <Tooltip title={addr}>
           <Space size={4} style={{ fontSize: 12 }}>
-            <HomeOutlined style={{ color: '#64748b' }} />
+            <HomeOutlined style={{ color: token.colorTextSecondary }} />
             <span style={{ maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block' }}>{addr}</span>
           </Space>
         </Tooltip>
-      ) : <span style={{ color: '#94a3b8' }}>—</span>,
+      ) : <span style={{ color: token.colorTextSecondary }}>—</span>,
     },
     {
       title: 'Designation',
@@ -1337,11 +1339,11 @@ const EmployeesPage: React.FC = () => {
         const desigObj = r.designationId ? desigMap.get(r.designationId) : undefined;
         const title = r.designationName || r.jobTitle || desigObj?.designationName;
         return title ? (
-          <Tag color="blue" style={{ borderRadius: 4, fontWeight: 500 }}>
+          <Tag color="processing" style={{ borderRadius: 4, fontWeight: 500 }}>
             {title}
           </Tag>
         ) : (
-          <span style={{ color: '#94a3b8' }}>—</span>
+          <span style={{ color: token.colorTextSecondary }}>—</span>
         );
       },
     },
@@ -1354,11 +1356,11 @@ const EmployeesPage: React.FC = () => {
         const deptObj = r.departmentId ? deptMap.get(r.departmentId) : undefined;
         const dept = r.departmentName || r.department?.name || deptObj?.name;
         return dept ? (
-          <Tag color="cyan" style={{ borderRadius: 4, fontWeight: 500 }}>
+          <Tag color="processing" style={{ borderRadius: 4, fontWeight: 500 }}>
             {dept}
           </Tag>
         ) : (
-          <span style={{ color: '#94a3b8' }}>—</span>
+          <span style={{ color: token.colorTextSecondary }}>—</span>
         );
       },
     },
@@ -1372,10 +1374,10 @@ const EmployeesPage: React.FC = () => {
         const secId = r.department?.sectionId || deptObj?.sectionId;
         const div = r.divisionName || r.department?.division?.name || (divId ? divMap.get(divId)?.name : undefined);
         const sec = r.sectionName || r.department?.section?.name || (secId ? secMap.get(secId)?.name : undefined);
-        if (!div && !sec) return <span style={{ color: '#94a3b8' }}>—</span>;
+        if (!div && !sec) return <span style={{ color: token.colorTextSecondary }}>—</span>;
         return (
           <Space direction="vertical" size={2} style={{ fontSize: 12 }}>
-            {div && <span><ApartmentOutlined style={{ color: '#64748b' }} /> {div}</span>}
+            {div && <span><ApartmentOutlined style={{ color: token.colorTextSecondary }} /> {div}</span>}
             {sec && <Text type="secondary" style={{ fontSize: 11 }}>{sec}</Text>}
           </Space>
         );
@@ -1389,17 +1391,17 @@ const EmployeesPage: React.FC = () => {
         <Space direction="vertical" size={2} style={{ fontSize: 12 }}>
           {r.phone && (
             <Space size={4}>
-              <PhoneOutlined style={{ color: '#16a34a' }} />
+              <PhoneOutlined style={{ color: token.colorSuccess }} />
               <span>{r.phone}</span>
             </Space>
           )}
           {r.email && (
             <Space size={4}>
-              <MailOutlined style={{ color: '#2563eb' }} />
+              <MailOutlined style={{ color: token.colorPrimary }} />
               <Text type="secondary" style={{ fontSize: 11 }}>{r.email}</Text>
             </Space>
           )}
-          {!r.phone && !r.email && <span style={{ color: '#94a3b8' }}>—</span>}
+          {!r.phone && !r.email && <span style={{ color: token.colorTextSecondary }}>—</span>}
         </Space>
       ),
     },
@@ -1438,7 +1440,7 @@ const EmployeesPage: React.FC = () => {
     {
       title: 'Actions',
       key: 'actions',
-      width: 160,
+      width: 240,
       align: 'center',
       fixed: 'right',
       render: (_, record) => (
@@ -1447,30 +1449,30 @@ const EmployeesPage: React.FC = () => {
             <Button
               type="text"
               size="small"
-              icon={<EyeOutlined style={{ color: '#2563eb' }} />}
+              icon={<EyeOutlined style={{ color: token.colorPrimary }} />}
               onClick={() => handleViewEmployee(record)}
             />
           </Tooltip>
-          {canUpdate && (
+          {canUpdate && access.canInDivision('hr.employee.update', employeeDivision(record)) && (
             <Tooltip title="Edit Employee">
               <Button
                 type="text"
                 size="small"
-                icon={<EditOutlined style={{ color: '#f59e0b' }} />}
+                icon={<EditOutlined style={{ color: token.colorWarning }} />}
                 onClick={() => handleOpenEdit(record)}
               />
             </Tooltip>
           )}
-          {canViewPayroll && (
+          {payrollAccess(access, 'view', employeeDivision(record)) ? (
             <Tooltip title="Compensation & Allowances">
               <Button
                 type="text"
                 size="small"
                 icon={<WalletOutlined />}
-                onClick={() => setCompensationFor({ id: record.id, label: `${record.employeeCode} — ${record.firstName} ${record.lastName ?? ''}`.trim() })}
+                onClick={() => setCompensationFor({ id: record.id, label: employeeLabel(record), divisionId: employeeDivision(record) })}
               />
             </Tooltip>
-          )}
+          ) : <Text type="secondary">{MASKED_PAY}</Text>}
           {(canUpdate || canDelete) && (
             <Tooltip title={record.status === 'ACTIVE' ? 'Deactivate Employee' : 'Activate Employee'}>
               <Popconfirm
@@ -1483,7 +1485,7 @@ const EmployeesPage: React.FC = () => {
                 <Button
                   type="text"
                   size="small"
-                  icon={<PoweroffOutlined style={{ color: record.status === 'ACTIVE' ? '#dc2626' : '#16a34a' }} />}
+                  icon={<PoweroffOutlined style={{ color: record.status === 'ACTIVE' ? token.colorError : token.colorSuccess }} />}
                 />
               </Popconfirm>
             </Tooltip>
@@ -1506,22 +1508,17 @@ const EmployeesPage: React.FC = () => {
 
   /* ─── Render View ────────────────────────────────────────────────────────── */
 
+  if (scope.denied) return <Alert type="warning" message="Employee records are unavailable for your division." />;
   return (
-    <div style={{ padding: '0 4px' }}>
-      {/* 2027 Top Header matching Enterprise Model */}
+    <div style={{ padding: '0 4px', fontVariantNumeric: 'tabular-nums' }}>
       <PageHeader
         icon={<UserOutlined />}
-        title={
-          <Space size={8} align="center">
-            <span>Employees Master Directory</span>
-            <span className="item-model-badge">ENTERPRISE 2027</span>
-          </Space>
-        }
+        title="Employee Management"
         subtitle="Manage factory operators, master profiles, hierarchy, assignments & import"
         showBreadcrumbs
         extra={
           <Space size={8} wrap>
-            {canViewPayroll && (
+            {payrollAccess(access, 'view', null) && (
               <Button icon={<CalculatorOutlined />} onClick={() => setPayrollSetupOpen(true)}>
                 Payroll Setup
               </Button>
@@ -1532,10 +1529,10 @@ const EmployeesPage: React.FC = () => {
                 icon={<PlusOutlined />}
                 onClick={handleOpenCreate}
                 style={{
-                  background: '#ea580c',
-                  borderColor: '#ea580c',
+                  background: token.colorPrimary,
+                  borderColor: token.colorPrimary,
                   fontWeight: 600,
-                  boxShadow: '0 2px 6px rgba(234, 88, 12, 0.25)',
+                  boxShadow: token.boxShadowSecondary,
                 }}
               >
                 New Employee
@@ -1586,55 +1583,54 @@ const EmployeesPage: React.FC = () => {
         }
       />
 
-      {/* 2027 Crystal KPI Cards (Matching ItemManagement Model) */}
+      {/* Employee totals for the applied division */}
       <div
         style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-          gap: 10,
-          marginTop: 12,
-          marginBottom: 10,
+          gap: token.marginLG,
+          marginBlock: token.marginLG,
         }}
       >
         <KpiCard
           label="Total Staff"
           value={stats.total}
           icon={UserOutlined}
-          tone="#4f46e5"
-          toneSoft="rgba(79, 70, 229, 0.12)"
+          tone={token.colorPrimary}
+          toneSoft={token.colorPrimaryBg}
         />
         <KpiCard
           label="Active Staff"
           value={stats.active}
           icon={CheckCircleOutlined}
-          tone="#16a34a"
-          toneSoft="rgba(22, 163, 74, 0.12)"
+          tone={token.colorSuccess}
+          toneSoft={token.colorSuccessBg}
         />
         <KpiCard
           label="Inactive"
           value={stats.inactive}
           icon={CloseCircleOutlined}
-          tone="#dc2626"
-          toneSoft="rgba(220, 38, 38, 0.12)"
+          tone={token.colorError}
+          toneSoft={token.colorErrorBg}
         />
         <KpiCard
           label="Factory Operators"
           value={stats.operators}
           icon={ToolOutlined}
-          tone="#d97706"
-          toneSoft="rgba(217, 119, 6, 0.12)"
+          tone={token.colorWarning}
+          toneSoft={token.colorWarningBg}
         />
         <KpiCard
           label="Departments"
           value={stats.departments}
           icon={ApartmentOutlined}
-          tone="#0891b2"
-          toneSoft="rgba(8, 145, 178, 0.12)"
+          tone={token.colorInfo}
+          toneSoft={token.colorInfoBg}
         />
       </div>
 
       {/* 2027 Chevron Pipeline Ribbon */}
-      <Card style={{ marginBottom: 12, borderRadius: 8 }} styles={{ body: { padding: '10px 12px 10px' } }}>
+      <Card style={{ marginBottom: token.marginLG, borderRadius: 8 }} styles={{ body: { padding: token.paddingSM } }}>
         <div
           style={{
             display: 'flex',
@@ -1643,7 +1639,6 @@ const EmployeesPage: React.FC = () => {
             overflowX: 'auto',
             padding: '2px 2px 6px 2px',
             scrollbarWidth: 'thin',
-            filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.06))',
           }}
         >
           {EMPLOYEE_CHEVRONS.map((ch, idx) => {
@@ -1662,6 +1657,7 @@ const EmployeesPage: React.FC = () => {
               <button
                 key={ch.key}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => handleChevronSelect(ch.key)}
                 style={{
                   position: 'relative',
@@ -1671,8 +1667,8 @@ const EmployeesPage: React.FC = () => {
                   padding: isFirst ? '8px 20px 8px 16px' : '8px 20px 8px 24px',
                   minHeight: 40,
                   border: 'none',
-                  background: isSelected ? ch.activeBg : '#f1f5f9',
-                  color: isSelected ? '#ffffff' : '#334155',
+                  background: isSelected ? token.colorPrimary : token.colorFillAlter,
+                  color: isSelected ? token.colorTextLightSolid : token.colorText,
                   fontWeight: isSelected ? 700 : 600,
                   fontSize: 12,
                   cursor: 'pointer',
@@ -1683,7 +1679,7 @@ const EmployeesPage: React.FC = () => {
                   whiteSpace: 'nowrap',
                 }}
               >
-                <span style={{ fontSize: 13, color: isSelected ? '#ffffff' : ch.color }}>{ch.icon}</span>
+                <span style={{ fontSize: 13, color: isSelected ? token.colorTextLightSolid : token.colorTextSecondary }}>{ch.icon}</span>
                 <span>{ch.label}</span>
                 <span
                   style={{
@@ -1696,8 +1692,8 @@ const EmployeesPage: React.FC = () => {
                     borderRadius: 9,
                     fontSize: 11,
                     fontWeight: 700,
-                    background: isSelected ? 'rgba(255, 255, 255, 0.25)' : 'rgba(15, 23, 42, 0.08)',
-                    color: isSelected ? '#ffffff' : '#475569',
+                    background: isSelected ? token.colorFillSecondary : token.colorFillAlter,
+                    color: isSelected ? token.colorTextLightSolid : token.colorTextSecondary,
                   }}
                 >
                   {count}
@@ -1717,7 +1713,7 @@ const EmployeesPage: React.FC = () => {
             role="button"
             tabIndex={0}
           >
-            <FilterOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+            <FilterOutlined style={{ color: token.colorPrimary }} />
             <span>Filters & Search</span>
             {activeFilterCount > 0 && (
               <span className="erp-collapsible-filters__badge">
@@ -1741,16 +1737,16 @@ const EmployeesPage: React.FC = () => {
               popupRender={() => (
                 <div
                   style={{
-                    background: 'var(--theme-surface-elevated, var(--theme-card-bg, #1e293b))',
+                    background: token.colorBgElevated,
                     padding: '12px 16px',
                     borderRadius: 10,
-                    boxShadow: '0 10px 25px rgba(0,0,0,0.35)',
+                    boxShadow: token.boxShadowSecondary,
                     minWidth: 220,
-                    border: '1px solid var(--theme-border, #334155)',
+                    border: '1px solid ' + token.colorBorder,
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                    <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--theme-heading, #f1f5f9)' }}>
+                    <span style={{ fontWeight: 700, fontSize: 13, color: token.colorTextHeading }}>
                       Table Columns
                     </span>
                     <Button
@@ -1776,7 +1772,7 @@ const EmployeesPage: React.FC = () => {
                           setVisibleCols(next);
                           try { localStorage.setItem('pwi_employee_table_columns_v1', JSON.stringify(next)); } catch {}
                         }}
-                        style={{ fontSize: 13, color: '#334155' }}
+                        style={{ fontSize: 13, color: token.colorText }}
                       >
                         {label}
                       </Checkbox>
@@ -1796,7 +1792,7 @@ const EmployeesPage: React.FC = () => {
                 size="small"
                 icon={<ClearOutlined />}
                 onClick={handleResetFilters}
-                style={{ fontSize: 12, color: 'var(--theme-text-muted)' }}
+                style={{ fontSize: 12, color: token.colorTextSecondary }}
               >
                 Clear Filters
               </Button>
@@ -1805,8 +1801,9 @@ const EmployeesPage: React.FC = () => {
         </div>
 
         {!filtersCollapsed && (
+          <HrFilterControls>
           <div className="erp-collapsible-filters__body">
-            <Row gutter={[12, 12]} align="middle">
+            <Row gutter={[20, 20]} align="bottom">
               {/* Quick Search */}
               <Col xs={24} sm={12} md={6} lg={5}>
                 <Text type="secondary" style={{ display: 'block', fontSize: 11, marginBottom: 2 }}>
@@ -1815,10 +1812,9 @@ const EmployeesPage: React.FC = () => {
                 <Input
                   allowClear
                   placeholder="Code, Name, Email, Phone..."
-                  prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+                  prefix={<SearchOutlined style={{ color: token.colorTextSecondary }} />}
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  onPressEnter={handleApplySearch}
                 />
               </Col>
 
@@ -1827,20 +1823,20 @@ const EmployeesPage: React.FC = () => {
                 <Text type="secondary" style={{ display: 'block', fontSize: 11, marginBottom: 2 }}>
                   Division
                 </Text>
-                <Select
-                  allowClear
+                <Select popupMatchSelectWidth={false}
+                  disabled={scope.locked || !scope.ready}
+                  allowClear={scope.allowClear}
                   showSearch
                   optionFilterProp="label"
                   placeholder="All Divisions"
                   style={{ width: '100%' }}
                   value={fDivision}
                   onChange={(val) => {
-                    setFDivision(val);
+                    scope.change(val);
                     setFSection(undefined);
                     setFDepartment(undefined);
-                    setPage(1);
                   }}
-                  options={divisions.map((d) => ({ value: d.id, label: d.name }))}
+                  options={scope.divisions.map((d) => ({ value: d.id, label: d.name }))}
                 />
               </Col>
 
@@ -1849,7 +1845,7 @@ const EmployeesPage: React.FC = () => {
                 <Text type="secondary" style={{ display: 'block', fontSize: 11, marginBottom: 2 }}>
                   Section
                 </Text>
-                <Select
+                <Select popupMatchSelectWidth={false}
                   allowClear
                   showSearch
                   optionFilterProp="label"
@@ -1859,7 +1855,6 @@ const EmployeesPage: React.FC = () => {
                   onChange={(val) => {
                     setFSection(val);
                     setFDepartment(undefined);
-                    setPage(1);
                   }}
                   options={filteredSections.map((s) => ({ value: s.id, label: s.name }))}
                 />
@@ -1870,14 +1865,14 @@ const EmployeesPage: React.FC = () => {
                 <Text type="secondary" style={{ display: 'block', fontSize: 11, marginBottom: 2 }}>
                   Department
                 </Text>
-                <Select
+                <Select popupMatchSelectWidth={false}
                   allowClear
                   showSearch
                   optionFilterProp="label"
                   placeholder="All Departments"
                   style={{ width: '100%' }}
                   value={fDepartment}
-                  onChange={(val) => { setFDepartment(val); setPage(1); }}
+                  onChange={(val) => { setFDepartment(val); }}
                   options={filteredDepartments.map((d) => ({ value: d.id, label: d.name }))}
                 />
               </Col>
@@ -1887,28 +1882,28 @@ const EmployeesPage: React.FC = () => {
                 <Text type="secondary" style={{ display: 'block', fontSize: 11, marginBottom: 2 }}>
                   Designation
                 </Text>
-                <Select
+                <Select popupMatchSelectWidth={false}
                   allowClear
                   showSearch
                   optionFilterProp="label"
                   placeholder="All Designations"
                   style={{ width: '100%' }}
                   value={fDesignation}
-                  onChange={(val) => { setFDesignation(val); setPage(1); }}
-                  options={designations.map((d) => ({ value: d.id, label: d.designationName }))}
+                  onChange={(val) => { setFDesignation(val); }}
+                  options={designations.map((d) => ({ value: d.id, label: d.designationName + ' · [' + d.designationCode + ']' }))}
                 />
               </Col>
 
               {/* Status & Search Action */}
-              <Col xs={24} sm={12} md={6} lg={3}>
+              <Col xs={24} sm={12} md={12} lg={6}>
                 <Text type="secondary" style={{ display: 'block', fontSize: 11, marginBottom: 2 }}>
                   Status
                 </Text>
                 <Space.Compact style={{ width: '100%' }}>
-                  <Select
-                    style={{ width: '65%' }}
+                  <Select popupMatchSelectWidth={false}
+                    style={{ flex: 1, minWidth: 90 }}
                     value={fStatus}
-                    onChange={(val) => { setFStatus(val); setPage(1); }}
+                    onChange={(val) => { setFStatus(val); }}
                     options={[
                       { value: undefined, label: 'All' },
                       { value: 'ACTIVE', label: 'Active' },
@@ -1918,18 +1913,19 @@ const EmployeesPage: React.FC = () => {
                   <Button
                     type="primary"
                     icon={<SearchOutlined />}
-                    onClick={handleApplySearch}
-                    style={{ width: '35%' }}
-                  />
+                    onClick={handleApplyFilters}
+                    disabled={!scope.ready}
+                  >Apply Filters</Button>
                 </Space.Compact>
               </Col>
             </Row>
           </div>
+          </HrFilterControls>
         )}
       </div>
 
       {/* Main Table Card */}
-      <Card style={{ marginTop: 12, borderRadius: 8, boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
+      <Card style={{ marginTop: token.marginLG, borderRadius: 8, boxShadow: token.boxShadowTertiary }}>
         <Table
           columns={filteredColumns}
           dataSource={data}
@@ -1957,7 +1953,7 @@ const EmployeesPage: React.FC = () => {
         title={
           selectedEmployee ? (
             <Space size={12}>
-              <Avatar size="large" style={{ backgroundColor: '#2563eb' }}>
+              <Avatar size="large" style={{ backgroundColor: token.colorPrimary }}>
                 {selectedEmployee.firstName ? selectedEmployee.firstName.charAt(0).toUpperCase() : <UserOutlined />}
               </Avatar>
               <div>
@@ -1965,7 +1961,7 @@ const EmployeesPage: React.FC = () => {
                   {selectedEmployee.firstName} {selectedEmployee.lastName || ''}
                 </div>
                 <Space size={6}>
-                  <Tag color="blue">{selectedEmployee.employeeCode}</Tag>
+                  <Tag color="processing">{selectedEmployee.employeeCode}</Tag>
                   <Tag color={selectedEmployee.status === 'ACTIVE' ? 'success' : 'error'}>
                     {selectedEmployee.status}
                   </Tag>
@@ -1979,7 +1975,7 @@ const EmployeesPage: React.FC = () => {
         open={detailVisible}
         onClose={() => setDetailVisible(false)}
         extra={
-          selectedEmployee && canUpdate && (
+          selectedEmployee && canUpdate && access.canInDivision('hr.employee.update', employeeDivision(selectedEmployee)) && (
             <Space>
               <Button
                 type="primary"
@@ -2009,17 +2005,17 @@ const EmployeesPage: React.FC = () => {
                         <strong>{selectedEmployee.employeeCode}</strong>
                       </Descriptions.Item>
                       <Descriptions.Item label="Status" span={1}>
-                        <Tag color={selectedEmployee.status === 'ACTIVE' ? 'green' : 'red'}>
+                        <Tag color={selectedEmployee.status === 'ACTIVE' ? 'success' : 'error'}>
                           {selectedEmployee.status}
                         </Tag>
                       </Descriptions.Item>
                       <Descriptions.Item label="Designation" span={2}>
-                        <Tag color="blue" style={{ fontSize: 13 }}>
+                        <Tag color="processing" style={{ fontSize: 13 }}>
                           {selectedEmployee.designationName || selectedEmployee.jobTitle || '—'}
                         </Tag>
                       </Descriptions.Item>
                       <Descriptions.Item label="Department" span={1}>
-                        <Tag color="cyan">
+                        <Tag color="processing">
                           {selectedEmployee.departmentName || selectedEmployee.department?.name || '—'}
                         </Tag>
                       </Descriptions.Item>
@@ -2035,6 +2031,9 @@ const EmployeesPage: React.FC = () => {
                       <Descriptions.Item label="Join Date" span={1}>
                         {selectedEmployee.joinDate ? dayjs(selectedEmployee.joinDate).format('YYYY-MM-DD') : '—'}
                       </Descriptions.Item>
+                      {!payrollAccess(access, 'view', employeeDivision(selectedEmployee)) && (
+                        <Descriptions.Item label="Salary">{MASKED_PAY}</Descriptions.Item>
+                      )}
                       <Descriptions.Item label="Manager" span={1}>
                         {selectedEmployee.manager ? `${selectedEmployee.manager.firstName} (${selectedEmployee.manager.employeeCode})` : '—'}
                       </Descriptions.Item>
@@ -2047,7 +2046,7 @@ const EmployeesPage: React.FC = () => {
                   children: (
                     <Descriptions bordered column={2} size="small">
                       <Descriptions.Item label="CNIC / National ID" span={1}>
-                        <Tag color="purple" style={{ fontFamily: 'monospace', fontWeight: 600 }}>
+                        <Tag color="processing" style={{ fontFamily: 'monospace', fontWeight: 600 }}>
                           <IdcardOutlined style={{ marginRight: 4 }} />
                           {selectedEmployee.cnic || '—'}
                         </Tag>
@@ -2079,7 +2078,7 @@ const EmployeesPage: React.FC = () => {
                       {selectedEmployee.skills && selectedEmployee.skills.length > 0 ? (
                         <Space wrap>
                           {selectedEmployee.skills.map((sk) => (
-                            <Tag key={sk.id} color="purple">
+                            <Tag key={sk.id} color="processing">
                               {sk.skillName} {sk.proficiencyLevel ? `(${sk.proficiencyLevel})` : ''}
                             </Tag>
                           ))}
@@ -2095,7 +2094,7 @@ const EmployeesPage: React.FC = () => {
                         <Space direction="vertical" style={{ width: '100%' }}>
                           {selectedEmployee.training.map((tr) => (
                             <div key={tr.id} style={{ fontSize: 12 }}>
-                              <CheckCircleOutlined style={{ color: '#16a34a' }} /> {tr.trainingName} — {tr.completionDate || 'Completed'}
+                              <CheckCircleOutlined style={{ color: token.colorSuccess }} /> {tr.trainingName} — {tr.completionDate || 'Completed'}
                             </div>
                           ))}
                         </Space>
@@ -2128,12 +2127,12 @@ const EmployeesPage: React.FC = () => {
           <div className="sheet-fields">
             <DivisionField
               divisions={formDivisions}
-              only={sheetScope.only}
+              only={sheetDivisions.length === 1 ? sheetDivisions[0].id : undefined}
               needed={!departmentWithoutDivision}
               onChange={() => form.setFieldsValue({ departmentId: undefined, sectionId: undefined })}
             />
             <HrField name="departmentId" label="Department" rules={[{ required: true, message: 'Department is required' }]}>
-              <Select
+              <Select popupMatchSelectWidth={false}
                 showSearch
                 optionFilterProp="label"
                 placeholder="Select department"
@@ -2154,7 +2153,7 @@ const EmployeesPage: React.FC = () => {
               <Input placeholder="e.g. 00400541" />
             </HrField>
             <HrField name="designationId" label="Designation" rules={[{ required: true, message: 'Designation is required' }]}>
-              <Select
+              <Select popupMatchSelectWidth={false}
                 showSearch
                 optionFilterProp="label"
                 placeholder="Select designation"
@@ -2162,7 +2161,7 @@ const EmployeesPage: React.FC = () => {
               />
             </HrField>
             <Form.Item name="sectionId" label="Section">
-              <Select
+              <Select popupMatchSelectWidth={false}
                 allowClear
                 showSearch
                 optionFilterProp="label"
@@ -2189,7 +2188,7 @@ const EmployeesPage: React.FC = () => {
               <DatePicker format="DD/MM/YYYY" placeholder="DD/MM/YYYY" />
             </Form.Item>
             <Form.Item name="employmentType" label="Employment Type">
-              <Select
+              <Select popupMatchSelectWidth={false}
                 options={[
                   { value: 'FULL_TIME', label: 'Full Time' },
                   { value: 'PART_TIME', label: 'Part Time' },
@@ -2199,7 +2198,7 @@ const EmployeesPage: React.FC = () => {
               />
             </Form.Item>
             <Form.Item name="status" label="Status">
-              <Select
+              <Select popupMatchSelectWidth={false}
                 options={[
                   { value: 'ACTIVE', label: 'Active' },
                   { value: 'INACTIVE', label: 'Inactive' },
@@ -2226,7 +2225,7 @@ const EmployeesPage: React.FC = () => {
         footer={
           importing ? (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', flexWrap: 'wrap', gap: 8 }}>
-              <span style={{ fontSize: 13, color: 'var(--theme-text-muted, #64748b)' }}>
+              <span style={{ fontSize: 13, color: token.colorTextSecondary }}>
                 Import in progress… please do not close the browser tab.
               </span>
               <Button onClick={() => setIsImportMinimized(true)}>
@@ -2264,7 +2263,7 @@ const EmployeesPage: React.FC = () => {
                   disabled={!importRows.some((r) => r.status === 'VALID' || (r.status === 'DUPLICATE' && updateExisting))}
                   loading={importing}
                   onClick={handleExecuteImport}
-                  style={{ background: '#16a34a', borderColor: '#16a34a', fontWeight: 600 }}
+                  style={{ background: token.colorSuccess, borderColor: token.colorSuccess, fontWeight: 600 }}
                 >
                   Import {importRows.filter((r) => r.status === 'VALID' || (r.status === 'DUPLICATE' && updateExisting)).length} valid row(s)
                 </Button>
@@ -2277,7 +2276,7 @@ const EmployeesPage: React.FC = () => {
         title={
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', paddingRight: 28 }}>
             <Space size={8}>
-              <ImportOutlined style={{ color: 'var(--theme-accent, #4f46e5)' }} />
+              <ImportOutlined style={{ color: token.colorPrimary }} />
               <span style={{ fontWeight: 700, fontSize: 16 }}>Import Employees Master (Excel / CSV)</span>
               <span className="item-model-badge">2027 UX</span>
             </Space>
@@ -2312,7 +2311,7 @@ const EmployeesPage: React.FC = () => {
                 Download Template (.csv)
               </Button>
               <Button
-                icon={<FileExcelOutlined style={{ color: '#16a34a' }} />}
+                icon={<FileExcelOutlined style={{ color: token.colorSuccess }} />}
                 onClick={() => handleDownloadTemplate('partial')}
               >
                 Download Update Template (ID + CNIC + DOB + Address)
@@ -2322,8 +2321,8 @@ const EmployeesPage: React.FC = () => {
               style={{
                 borderRadius: 10,
                 overflow: 'hidden',
-                background: 'var(--theme-surface-alt, rgba(255, 255, 255, 0.04))',
-                border: '1.5px dashed var(--theme-border, rgba(255, 255, 255, 0.18))',
+                background: token.colorFillAlter,
+                border: '1.5px dashed ' + token.colorBorder,
               }}
             >
               <Upload.Dragger
@@ -2339,12 +2338,12 @@ const EmployeesPage: React.FC = () => {
                 }}
               >
                 <p className="ant-upload-drag-icon">
-                  <InboxOutlined style={{ fontSize: 40, color: 'var(--theme-primary, #6366f1)' }} />
+                  <InboxOutlined style={{ fontSize: 40, color: token.colorPrimary }} />
                 </p>
-                <p className="ant-upload-text" style={{ fontWeight: 600, fontSize: 15, color: 'var(--theme-heading, var(--theme-text, #f1f5f9))' }}>
+                <p className="ant-upload-text" style={{ fontWeight: 600, fontSize: 15, color: token.colorTextHeading }}>
                   Click or drag a CSV file here
                 </p>
-                <p className="ant-upload-hint" style={{ color: 'var(--theme-text-muted, #94a3b8)', padding: '0 20px', fontSize: 12.5 }}>
+                <p className="ant-upload-hint" style={{ color: token.colorTextSecondary, padding: '0 20px', fontSize: 12.5 }}>
                   Supported columns: EmployeeID, EmployeeName, Designation, Department, CNIC, DateOfBirth, Address, Phone, Email, Status.
                 </p>
               </Upload.Dragger>
@@ -2384,11 +2383,11 @@ const EmployeesPage: React.FC = () => {
                     description={
                       <span>
                         Total rows: <b>{importRows.length}</b> ·{' '}
-                        Valid: <b style={{ color: '#1a7f37' }}>{validCount}</b> ·{' '}
-                        Duplicates / Updates: <b style={{ color: '#b9770e' }}>{dupCount}</b> ·{' '}
-                        Invalid: <b style={{ color: '#c0392b' }}>{invalidCount}</b>
+                        Valid: <b style={{ color: token.colorSuccess }}>{validCount}</b> ·{' '}
+                        Duplicates / Updates: <b style={{ color: token.colorWarning }}>{dupCount}</b> ·{' '}
+                        Invalid: <b style={{ color: token.colorError }}>{invalidCount}</b>
                         {invalidCount > 0 && (
-                          <span style={{ marginLeft: 8, color: '#c0392b', fontWeight: 500 }}>
+                          <span style={{ marginLeft: 8, color: token.colorError, fontWeight: 500 }}>
                             — Errors highlighted below. Select "Failed / Invalid" to isolate them.
                           </span>
                         )}
@@ -2398,7 +2397,7 @@ const EmployeesPage: React.FC = () => {
                   />
 
                   {/* Filter & Triage Bar */}
-                  <div className="import-filter-bar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 12, padding: '8px 12px', background: 'var(--theme-surface-alt, rgba(255, 255, 255, 0.04))', borderRadius: 8, border: '1px solid var(--theme-border, #e2e8f0)' }}>
+                  <div className="import-filter-bar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 12, padding: '8px 12px', background: token.colorFillAlter, borderRadius: 8, border: '1px solid ' + token.colorBorder }}>
                     <Space wrap size={10}>
                       <Segmented
                         value={importFilter}
@@ -2419,8 +2418,8 @@ const EmployeesPage: React.FC = () => {
                           {
                             label: (
                               <Space size={4}>
-                                <CloseCircleOutlined style={{ color: '#ef4444' }} />
-                                <span style={{ color: invalidCount > 0 ? '#ef4444' : undefined, fontWeight: invalidCount > 0 ? 700 : undefined }}>
+                                <CloseCircleOutlined style={{ color: token.colorError }} />
+                                <span style={{ color: invalidCount > 0 ? token.colorError : undefined, fontWeight: invalidCount > 0 ? 700 : undefined }}>
                                   Failed / Invalid ({invalidCount})
                                 </span>
                               </Space>
@@ -2430,7 +2429,7 @@ const EmployeesPage: React.FC = () => {
                           {
                             label: (
                               <Space size={4}>
-                                <WarningOutlined style={{ color: '#f59e0b' }} />
+                                <WarningOutlined style={{ color: token.colorWarning }} />
                                 <span>Duplicates ({dupCount})</span>
                               </Space>
                             ),
@@ -2439,7 +2438,7 @@ const EmployeesPage: React.FC = () => {
                           {
                             label: (
                               <Space size={4}>
-                                <CheckCircleOutlined style={{ color: '#10b981' }} />
+                                <CheckCircleOutlined style={{ color: token.colorSuccess }} />
                                 <span>Valid ({validCount})</span>
                               </Space>
                             ),
@@ -2461,7 +2460,7 @@ const EmployeesPage: React.FC = () => {
                       <Checkbox
                         checked={updateExisting}
                         onChange={(e) => setUpdateExisting(e.target.checked)}
-                        style={{ fontWeight: 600, fontSize: 12, color: '#2563eb' }}
+                        style={{ fontWeight: 600, fontSize: 12, color: token.colorPrimary }}
                       >
                         Update existing records if EmployeeID exists
                       </Checkbox>
@@ -2530,7 +2529,7 @@ const EmployeesPage: React.FC = () => {
                         dataIndex: 'rowNumber',
                         width: 75,
                         render: (n: number, r: ImportRow) => (
-                          <span style={{ fontWeight: r.status !== 'VALID' ? 700 : 400, color: r.status === 'INVALID' ? '#dc2626' : undefined }}>
+                          <span style={{ fontWeight: r.status !== 'VALID' ? 700 : 400, color: r.status === 'INVALID' ? token.colorError : undefined }}>
                             #{n}
                           </span>
                         ),
@@ -2539,7 +2538,7 @@ const EmployeesPage: React.FC = () => {
                         title: <Space size={4}><TagOutlined /><span>EmployeeID</span></Space>,
                         width: 140,
                         render: (_: unknown, r: ImportRow) => (
-                          <b style={{ color: r.status === 'INVALID' ? '#dc2626' : undefined }}>
+                          <b style={{ color: r.status === 'INVALID' ? token.colorError : undefined }}>
                             {r.data._employeeId || <Text type="danger">(empty)</Text>}
                           </b>
                         ),
@@ -2554,7 +2553,7 @@ const EmployeesPage: React.FC = () => {
                         title: <Space size={4}><IdcardOutlined /><span>CNIC</span></Space>,
                         width: 150,
                         render: (_: unknown, r: ImportRow) => r.data._cnic ? (
-                          <Tag color="purple" style={{ fontFamily: 'monospace' }}>{r.data._cnic}</Tag>
+                          <Tag color="processing" style={{ fontFamily: 'monospace' }}>{r.data._cnic}</Tag>
                         ) : '—',
                       },
                       {
@@ -2591,7 +2590,7 @@ const EmployeesPage: React.FC = () => {
                         title: <Space size={4}><WarningOutlined /><span>Details / Error Description</span></Space>,
                         render: (_: unknown, r: ImportRow) =>
                           r.errors.length > 0 ? (
-                            <div style={{ color: '#dc2626', fontSize: 12.5, fontWeight: 500 }}>
+                            <div style={{ color: token.colorError, fontSize: 12.5, fontWeight: 500 }}>
                               {r.errors.map((err, i) => (
                                 <div key={i}>• {err}</div>
                               ))}
@@ -2614,13 +2613,13 @@ const EmployeesPage: React.FC = () => {
               <div className="import-progress-title-wrap">
                 <div className="import-progress-pulse-dot" />
                 <div>
-                  <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--theme-text, #1e293b)' }}>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: token.colorText }}>
                     Uploading & Importing Employees Master…
                   </div>
-                  <div style={{ fontSize: 13, color: 'var(--theme-text-muted, #64748b)', marginTop: 2 }}>
+                  <div style={{ fontSize: 13, color: token.colorTextSecondary, marginTop: 2 }}>
                     Processing row <b>{importProgress?.current ?? 0}</b> of <b>{importProgress?.total ?? importRows.filter((r) => r.status === 'VALID' || (r.status === 'DUPLICATE' && updateExisting)).length}</b>
                     {importProgress?.currentCode && (
-                      <span style={{ marginLeft: 8, fontFamily: 'monospace', color: '#4f46e5' }}>
+                      <span style={{ marginLeft: 8, fontFamily: 'monospace', color: token.colorPrimary }}>
                         [{importProgress.currentCode}]
                       </span>
                     )}
@@ -2638,11 +2637,7 @@ const EmployeesPage: React.FC = () => {
               <Progress
                 percent={importProgress?.percent ?? 0}
                 status="active"
-                strokeColor={{
-                  '0%': '#4f46e5',
-                  '50%': '#3b82f6',
-                  '100%': '#10b981',
-                }}
+                strokeColor={token.colorPrimary}
                 size={['100%', 14]}
                 showInfo={false}
               />
@@ -2659,40 +2654,40 @@ const EmployeesPage: React.FC = () => {
             {/* Metrics Row: Time Remaining, Speed, Success, Failed */}
             <div className="import-progress-metrics-row">
               <div className="import-metric-chip">
-                <span className="metric-icon"><ClockCircleOutlined style={{ color: '#4f46e5' }} /></span>
+                <span className="metric-icon"><ClockCircleOutlined style={{ color: token.colorPrimary }} /></span>
                 <div>
                   <div className="metric-label">Estimated Time</div>
-                  <div className="metric-val" style={{ color: '#4f46e5' }}>
+                  <div className="metric-val" style={{ color: token.colorPrimary }}>
                     {formatEstimatedTime(importProgress?.estimatedSecondsRemaining ?? 0)}
                   </div>
                 </div>
               </div>
 
               <div className="import-metric-chip">
-                <span className="metric-icon"><ThunderboltOutlined style={{ color: '#0284c7' }} /></span>
+                <span className="metric-icon"><ThunderboltOutlined style={{ color: token.colorInfo }} /></span>
                 <div>
                   <div className="metric-label">Import Speed</div>
-                  <div className="metric-val" style={{ color: '#0284c7' }}>
+                  <div className="metric-val" style={{ color: token.colorInfo }}>
                     ~{importProgress?.speed ?? 0} items/sec
                   </div>
                 </div>
               </div>
 
               <div className="import-metric-chip">
-                <span className="metric-icon"><CheckCircleOutlined style={{ color: '#16a34a' }} /></span>
+                <span className="metric-icon"><CheckCircleOutlined style={{ color: token.colorSuccess }} /></span>
                 <div>
                   <div className="metric-label">Imported</div>
-                  <div className="metric-val" style={{ color: '#16a34a' }}>
+                  <div className="metric-val" style={{ color: token.colorSuccess }}>
                     {importProgress?.successCount ?? 0}
                   </div>
                 </div>
               </div>
 
               <div className="import-metric-chip">
-                <span className="metric-icon"><CloseCircleOutlined style={{ color: (importProgress?.failCount ?? 0) > 0 ? '#dc2626' : '#94a3b8' }} /></span>
+                <span className="metric-icon"><CloseCircleOutlined style={{ color: (importProgress?.failCount ?? 0) > 0 ? token.colorError : token.colorTextSecondary }} /></span>
                 <div>
                   <div className="metric-label">Failed</div>
-                  <div className="metric-val" style={{ color: (importProgress?.failCount ?? 0) > 0 ? '#dc2626' : '#94a3b8' }}>
+                  <div className="metric-val" style={{ color: (importProgress?.failCount ?? 0) > 0 ? token.colorError : token.colorTextSecondary }}>
                     {importProgress?.failCount ?? 0}
                   </div>
                 </div>
@@ -2723,9 +2718,9 @@ const EmployeesPage: React.FC = () => {
           >
             <div className="erp-minimized-pulse minimized-import-pulse" />
             <Space size={8}>
-              <ImportOutlined style={{ color: '#4f46e5', fontSize: 16 }} />
+              <ImportOutlined style={{ color: token.colorPrimary, fontSize: 16 }} />
               <span>Import: <strong>{importFileName || 'Employees CSV'}</strong></span>
-              {importing && <Tag color="blue">{importProgress.percent}%</Tag>}
+              {importing && <Tag color="processing">{importProgress.percent}%</Tag>}
             </Space>
             <span
               className="erp-minimized-close"
@@ -2744,12 +2739,13 @@ const EmployeesPage: React.FC = () => {
       {canViewPayroll && (
         <>
           <EmployeeCompensationDrawer
-            employeeId={compensationFor?.id ?? null}
+            key={compensationVisible ? compensationFor.id : 'closed'}
+            employeeId={compensationVisible ? compensationFor.id : null}
             employeeLabel={compensationFor?.label}
             onClose={() => setCompensationFor(null)}
-            canEdit={canEditPayroll}
+            canEdit={payrollAccess(access, 'update', compensationFor?.divisionId)}
           />
-          <PayrollSetupDrawer open={payrollSetupOpen} onClose={() => setPayrollSetupOpen(false)} canEdit={canEditPayroll} />
+          <PayrollSetupDrawer open={payrollSetupOpen && payrollAccess(access, 'view', null)} onClose={() => setPayrollSetupOpen(false)} canEdit={canEditPayroll} />
         </>
       )}
     </div>

@@ -6,6 +6,7 @@ import { SheetCancelButton } from '../procurement/SheetCloseGuard';
 import { FinanceSheetFrame, isFilled, requiredClass } from '../finance/FinanceSheet';
 import { usePermission } from '../../hooks/usePermission';
 import './HrSheet.css';
+import { preferredDivision } from './hrScope';
 
 /** Form value for employees whose department has no division. It is never sent to the API. */
 const NO_DIVISION = 'NO_DIVISION';
@@ -35,6 +36,12 @@ export function HrSheet({ document, name, editing, open, onClose, onSave, saveTe
       <Button key="save" type="primary" danger={danger} loading={saving} disabled={disabled} onClick={onSave}>{saveText}</Button>,
     ]}
   >{children}</EngineeringSheetModal>;
+}
+
+export function HrFilterControls({ children }: { children: React.ReactNode }) {
+  return <ConfigProvider theme={{ token: { controlHeight: 42, borderRadius: 8 } }}>
+    {children}
+  </ConfigProvider>;
 }
 
 export function HrSheetFrame({ form, disabled, children }: { form?: FormInstance<any>; disabled?: boolean; children: React.ReactNode }) {
@@ -76,12 +83,12 @@ export function DivisionField({ divisions, only, extra = [], needed = true, onCh
   divisions: Division[]; only?: string; extra?: { value: string; label: string }[]; needed?: boolean; onChange?: (id: string) => void;
 }) {
   const form = Form.useFormInstance();
-  const value = Form.useWatch('divisionId', form);
+  const defaultId = only || (needed ? preferredDivision(divisions) : undefined);
   useEffect(() => {
-    if (only && !form.getFieldValue('divisionId')) form.setFieldValue('divisionId', only);
-  }, [form, only]);
+    if (defaultId && !form.getFieldValue('divisionId')) form.setFieldValue('divisionId', defaultId);
+  }, [form, defaultId]);
   return <HrField name="divisionId" label="Division" needed={needed} rules={needed ? [{ required: true, message: 'Select a division' }] : []}>
-    <Select showSearch optionFilterProp="label" placeholder="Select a division" disabled={(!!only && value === only) || undefined} onChange={onChange}
+    <Select popupMatchSelectWidth={false} showSearch optionFilterProp="label" placeholder="Select a division" disabled={only ? true : undefined} onChange={onChange}
       options={[...divisions.map(d => ({ value: d.id, label: d.name })), ...extra]} />
   </HrField>;
 }
@@ -136,13 +143,13 @@ export function EmployeeFields({ options, message = 'Select an employee', ariaLa
     <DivisionField divisions={listed} only={scope.only} needed={!employeeId || !!employee} onChange={() => { form.setFieldValue('departmentId', undefined); clearEmployee(); }}
       extra={unassigned ? [{ value: NO_DIVISION, label: 'Employees without a division' }] : []} />
     <Form.Item name="departmentId" label="Department">
-      <Select showSearch allowClear optionFilterProp="label" placeholder="All departments"
+      <Select popupMatchSelectWidth={false} showSearch allowClear optionFilterProp="label" placeholder="All departments"
         onChange={(id?: string) => { if (id && employee?.departmentId !== id) clearEmployee(); }}
         options={departments.filter(d => d.id === departmentId || (inScope(d.divisionId || NO_DIVISION)
           && (!divisionId || (d.divisionId || NO_DIVISION) === divisionId))).map(d => ({ value: d.id, label: d.name }))} />
     </Form.Item>
     <HrField name="employeeId" label="Employee" rules={[{ required: true, message }]}>
-      <Select showSearch optionFilterProp="label" placeholder="Select employee" aria-label={ariaLabel} onChange={onEmployeeChange}
+      <Select popupMatchSelectWidth={false} showSearch optionFilterProp="label" placeholder="Select employee" aria-label={ariaLabel} onChange={onEmployeeChange}
         options={visible.map(e => ({ value: e.id, label: employeeLabel(e) }))} />
     </HrField>
   </>;

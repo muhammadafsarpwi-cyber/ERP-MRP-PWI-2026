@@ -1,5 +1,8 @@
+import { employeeLabel } from '../../components/hr/HrSheet';
+import { pktTimestamp, shiftLabelWithCode } from '../../components/hr/hrScope';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  theme,
   Alert,
   Button,
   Divider,
@@ -58,9 +61,9 @@ const LOCATION_LABELS: Record<LocationStatus, string> = {
 };
 
 const LOCATION_COLORS: Record<LocationStatus, string> = {
-  LIVE: 'green',
-  RECENT: 'blue',
-  STALE: 'orange',
+  LIVE: 'success',
+  RECENT: 'processing',
+  STALE: 'warning',
   NO_LOCATION: 'default',
 };
 
@@ -73,9 +76,6 @@ interface Kpi {
   detail?: string;
 }
 
-function fmtTime(t: string | null): string {
-  return t ?? '—';
-}
 
 function shiftLabel(e: LiveMapEmployee): string {
   if (!e.shift) return '—';
@@ -96,6 +96,7 @@ const renderEmployeeCell = (e: LiveMapEmployee) => (
 );
 
 const LiveMapPage: React.FC = () => {
+  const { token } = theme.useToken();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -290,9 +291,9 @@ const LiveMapPage: React.FC = () => {
         if (!e.shift) return <Text type="secondary">No shift set</Text>;
         return (
           <Tooltip title={`${shiftLabel(e)} · ${shiftHours(e)}`}>
-            <ClockCircleOutlined style={{ marginRight: 6, color: 'var(--theme-accent, #10b981)' }} />
+            <ClockCircleOutlined style={{ marginRight: 6, color: token.colorPrimary }} />
             {shiftLabel(e)}
-            <em style={{ marginLeft: 6, fontSize: 11, color: 'var(--theme-text-muted, #64748b)' }}>
+            <em style={{ marginLeft: 6, fontSize: 11, color: token.colorTextSecondary }}>
               {e.shiftSource === 'attendance' ? 'att.' : e.shiftSource === 'roster' ? 'plan' : ''}
             </em>
           </Tooltip>
@@ -344,7 +345,7 @@ const LiveMapPage: React.FC = () => {
       <PageHeader
         icon={<EnvironmentOutlined />}
         title="Live Map"
-        subtitle={`${data?.total ?? 0} employee${data?.total === 1 ? '' : 's'} · ${summary?.location.live ?? 0} live · as of ${data?.asOf ? new Date(data.asOf).toLocaleTimeString() : '—'}`}
+        subtitle={`${data?.total ?? 0} employee${data?.total === 1 ? '' : 's'} · ${summary?.location.live ?? 0} live · as of ${data?.asOf ? pktTimestamp(data.asOf) : '—'}`}
       />
 
       <section className="erp-filter-bar" aria-label="Live map filters">
@@ -353,7 +354,7 @@ const LiveMapPage: React.FC = () => {
             <FilterOutlined aria-hidden="true" /> Filters
           </div>
           <div className="erp-filter-bar__selects">
-            <Select
+            <Select popupMatchSelectWidth={false}
               placeholder="Division"
               allowClear
               size="small"
@@ -368,7 +369,7 @@ const LiveMapPage: React.FC = () => {
               }}
               options={(options?.divisions ?? []).map((d) => ({ value: d.id, label: d.name }))}
             />
-            <Select
+            <Select popupMatchSelectWidth={false}
               placeholder="Section"
               allowClear
               size="small"
@@ -382,7 +383,7 @@ const LiveMapPage: React.FC = () => {
               }}
               options={filteredSections.map((s) => ({ value: s.id, label: s.name }))}
             />
-            <Select
+            <Select popupMatchSelectWidth={false}
               placeholder="Department"
               allowClear
               size="small"
@@ -393,7 +394,7 @@ const LiveMapPage: React.FC = () => {
               onChange={(v) => setDepartmentId(v as string | undefined)}
               options={filteredDepartments.map((d) => ({ value: d.id, label: d.name }))}
             />
-            <Select
+            <Select popupMatchSelectWidth={false}
               placeholder="Shift"
               allowClear
               size="small"
@@ -402,9 +403,9 @@ const LiveMapPage: React.FC = () => {
               aria-label="Shift"
               value={shiftId}
               onChange={(v) => setShiftId(v as string | undefined)}
-              options={(options?.shifts ?? []).map((s) => ({ value: s.id, label: `${s.code ?? ''} — ${s.name ?? ''}`.replace(/^ — /, '') }))}
+              options={(options?.shifts ?? []).map((s) => ({ value: s.id, label: shiftLabelWithCode(s) }))}
             />
-            <Select
+            <Select popupMatchSelectWidth={false}
               placeholder="Presence"
               allowClear
               size="small"
@@ -418,7 +419,7 @@ const LiveMapPage: React.FC = () => {
                 label: ATTENDANCE_STATUS_LABELS[s] ?? s,
               }))}
             />
-            <Select
+            <Select popupMatchSelectWidth={false}
               placeholder="Employee"
               allowClear
               showSearch
@@ -431,7 +432,7 @@ const LiveMapPage: React.FC = () => {
               onChange={(v) => setEmployeeId(v as string | undefined)}
               options={(options?.employees ?? []).map((e) => ({
                 value: e.id,
-                label: `${e.employeeCode} — ${e.firstName} ${e.lastName ?? ''}`,
+                label: employeeLabel(e),
               }))}
             />
             <Input.Search
@@ -527,7 +528,7 @@ const LiveMapPage: React.FC = () => {
                   style={{ margin: '40px 0 28px' }}
                   description={
                     <span className="erp-live-map-empty">
-                      <TeamOutlined style={{ color: 'var(--theme-text-muted, #64748b)', marginRight: 6 }} />
+                      <TeamOutlined style={{ color: token.colorTextSecondary, marginRight: 6 }} />
                       No live employee locations available
                       <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>
                         {summary?.location.live ?? 0} live · {summary?.location.recent ?? 0} recent ·{' '}
@@ -583,7 +584,7 @@ const LiveMapPage: React.FC = () => {
               <span className="erp-sec-title__icon"><TeamOutlined /></span>
               Employee Locations
               <span className="erp-sec-title__sub">
-                {data.asOf ? `as of ${new Date(data.asOf).toLocaleString()}` : ''} · {data.total} employee{data.total === 1 ? '' : 's'} in scope
+                {data.asOf ? `as of ${pktTimestamp(data.asOf)}` : ''} · {data.total} employee{data.total === 1 ? '' : 's'} in scope
               </span>
             </div>
 
