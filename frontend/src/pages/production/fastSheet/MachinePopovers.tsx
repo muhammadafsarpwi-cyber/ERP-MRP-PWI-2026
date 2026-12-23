@@ -8,7 +8,7 @@ import {
   MAX_DOWNTIMES, MAX_REJECTIONS, ownDowntime, rejectedQuantity, rejectionCategories,
   type DowntimeLine, type Hours, type MachineRow, type RejectionLine,
 } from './fastSheet.util';
-import { FxButton, QuantityInput } from './SheetControls';
+import { FxButton, QuantityInput, fillOf } from './SheetControls';
 
 interface Props {
   code: string;
@@ -55,12 +55,14 @@ export const RejectionPopover: React.FC<Props & { unit: string; mainItem: string
       {row.rejections.map((line, i) => (
         // eslint-disable-next-line react/no-array-index-key
         <div className="fx-pop-line" key={i}>
-          <AutoComplete
-            aria-label={`Rejection category ${i + 1}`} placeholder="Category" value={line.category} options={categories} maxLength={100}
-            filterOption={(text, option) => String(option?.value).toLowerCase().includes(text.trim().toLowerCase())}
-            onChange={(category) => setLines(replaceAt(row.rejections, i, { category: category ?? '' }))}
-          />
-          <span className="fx-qty">
+          <span data-fill={fillOf(line.category.trim())}>
+            <AutoComplete
+              aria-label={`Rejection category ${i + 1}`} placeholder="Category" value={line.category || undefined} options={categories} maxLength={100}
+              filterOption={(text, option) => String(option?.value).toLowerCase().includes(text.trim().toLowerCase())}
+              onChange={(category) => setLines(replaceAt(row.rejections, i, { category: category ?? '' }))}
+            />
+          </span>
+          <span className="fx-qty" data-fill={fillOf(line.quantity)}>
             <QuantityInput aria-label={`Rejected quantity ${i + 1}`} placeholder={unit} unit={unit} value={line.quantity}
               onChange={(quantity) => setLines(replaceAt(row.rejections, i, { quantity }))} />
           </span>
@@ -95,7 +97,7 @@ export const RejectionPopover: React.FC<Props & { unit: string; mainItem: string
 
   return (
     <SheetPopover open={open} onOpenChange={toggle} content={content}>
-      <FxButton tone="error" icon={row.noRejection ? <CheckOutlined /> : <CloseOutlined />} aria-expanded={open}
+      <FxButton tone={row.noRejection ? 'success' : 'error'} icon={row.noRejection ? <CheckOutlined /> : <CloseOutlined />} aria-expanded={open}
         aria-label={`Rejection on ${code}: ${total > 0 || row.noRejection ? summary : 'not recorded'}`}>
         {summary}
       </FxButton>
@@ -140,9 +142,11 @@ export const DowntimePopover: React.FC<Props & {
       {row.downtimes.map((line, i) => (
         // eslint-disable-next-line react/no-array-index-key
         <div className="fx-pop-line" key={i}>
-          <DowntimeReasonSelect lookups={reasons} placeholder="Reason" value={line.reason}
-            onChange={(reason) => setLines(replaceAt(row.downtimes, i, { reason }))} />
-          <span className="fx-qty">
+          <span data-fill={fillOf(line.reason)}>
+            <DowntimeReasonSelect lookups={reasons} placeholder="Reason" value={line.reason}
+              onChange={(reason) => setLines(replaceAt(row.downtimes, i, { reason }))} />
+          </span>
+          <span className="fx-qty" data-fill={fillOf(line.minutes)}>
             <QuantityInput aria-label={`Downtime minutes ${i + 1}`} placeholder="Minutes" precision={0} value={line.minutes}
               onChange={(minutes) => setLines(replaceAt(row.downtimes, i, { minutes }))} />
           </span>

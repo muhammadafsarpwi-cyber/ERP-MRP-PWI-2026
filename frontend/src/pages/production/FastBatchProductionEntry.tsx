@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { Alert, AutoComplete, ConfigProvider, DatePicker, Input, Modal, theme } from 'antd';
 import {
-  ArrowLeftOutlined, ArrowRightOutlined, CheckOutlined, DeleteOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined,
+  ArrowLeftOutlined, ArrowRightOutlined, CheckOutlined, ClockCircleOutlined, DeleteOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined,
   SaveOutlined, StopOutlined, ThunderboltOutlined, UnorderedListOutlined, UserOutlined, WarningOutlined,
 } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
@@ -12,6 +12,7 @@ import PageHeader from '../../components/shared/PageHeader';
 import { isSpokeScope } from '../../components/dashboard/productionUnits';
 import { stageRank } from '../../components/maintenanceChecklist/departments';
 import { nameCode, useSheetDivisions } from '../../components/sales/SheetGuide';
+import usePermission from '../../hooks/usePermission';
 import { useUserStore } from '../../store/userStore';
 import { formatApiError } from '../../utils/apiError';
 import { formatNumber } from '../../utils/numberFormat';
@@ -29,14 +30,18 @@ import {
 } from './fastSheet/fastSheet.util';
 import { fastSheetVars } from './fastSheet/fastSheetTheme';
 import { DowntimePopover, RejectionPopover } from './fastSheet/MachinePopovers';
-import { FxButton, ItemSelect, Pills, QuantityInput } from './fastSheet/SheetControls';
+import { FxButton, ItemSelect, Pills, QuantityInput, fillOf, type Fill } from './fastSheet/SheetControls';
 import './fastSheet/fastSheet.css';
 
 const API = '/production/batch-entries';
 const STEPS = ['Shift', 'Machines', 'Output', 'Summary'];
 const LOAD_SHEDDING = 'Power Outage / Load Shedding';
-/** These departments are entered against cartons and customer orders on their own screen. */
-const HAS_OWN_SCREEN = /spoke\s*packing|cutting/i;
+/** These departments are entered against customer orders, cartons or cut lengths: their pill opens that screen. */
+const OWN_SCREENS = [
+  { match: /spoke\s*packing/i, route: '/production/packing?tab=packing-entry', permission: 'manufacturing.packing.view' },
+  { match: /cutting/i, route: '/production/cutting-packing', permission: 'manufacturing.production.entries.view' },
+];
+const ownScreen = (departmentName: string) => OWN_SCREENS.find((s) => s.match.test(departmentName));
 
 const tidy = (name: string) => name.replace(/\s+/g, ' ').trim();
 const todayInPakistan = () => dayjs(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' }));
@@ -54,13 +59,29 @@ interface Header {
 
 interface PostedEntry { id: string; entryNumber: string | null; machineId: string; machineNo: string }
 
-const Field: React.FC<{ label: string; wide?: boolean; note?: string; children: React.ReactNode }> = ({ label, wide, note, children }) => (
-  <div className="fx-field" data-wide={wide || undefined}>
+const Field: React.FC<{ label: string; span?: 'half' | 'full' | 'stack'; fill?: Fill; note?: string; children: React.ReactNode }> = ({ label, span, fill, note, children }) => (
+  <div className="fx-field" data-span={span} data-fill={fill}>
     <span className="fx-label">{label}</span>
     {children}
     {note && <p className="fx-note">{note}</p>}
   </div>
 );
+
+/** "8:30 AM - 8:30 PM", from the shift's own start and end. */
+const shiftTimes = ({ startTime, endTime }: ShiftLk) => (startTime && endTime
+  ? [startTime, endTime].map((time) => dayjs(`2000-01-01T${time}`).format('h:mm A')).join(' - ') : undefined);
+
+const timeInPakistan = () => new Date().toLocaleTimeString('en-US', { timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit' });
+
+/** Running clock in PKT. The server stamps every entry with the time it is saved, so there is nothing to type. */
+const EntryTime: React.FC = () => {
+  const [time, setTime] = useState(timeInPakistan);
+  useEffect(() => {
+    const timer = window.setInterval(() => setTime(timeInPakistan()), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <div className="fx-readout"><ClockCircleOutlined aria-hidden="true" /><strong>{time}</strong><span>PKT</span></div>;
+};
 
 /**
  * Production Entry 2028 (Crystal Fast Sheet): one department's shift on one
@@ -71,6 +92,7 @@ const FastBatchProductionEntry: React.FC = () => {
   const { token } = theme.useToken();
   const navigate = useNavigate();
   const [modal, modalHolder] = Modal.useModal();
+  const { can } = usePermission();
   const lookups = useLookups();
   const { loadEmployeesForDepartment } = lookups;
   const user = useUserStore((s) => s.user);
@@ -80,7 +102,8 @@ const FastBatchProductionEntry: React.FC = () => {
 
   const [step, setStep] = useState(0);
   const [header, setHeader] = useState<Header>(() => ({ date: todayInPakistan(), overtimeHours: 0, common: { minutes: null } }));
-  const [shifts, setShifts] = useState<{ departmentId: string; rows: ShiftLk[] } | null>(null);
+  /** Shifts of one department. `rows` is null when they could not be loaded: every shift is offered then. */
+  const [shifts, setShifts] = useState<{ departmentId: string; rows: ShiftLk[] | null } | null>(null);
   const [context, setContext] = useState<SheetContext | null>(null);
   const [rows, setRows] = useState<Rows>({});
   const [materials, setMaterials] = useState<Materials>({});
@@ -119,7 +142,7 @@ const FastBatchProductionEntry: React.FC = () => {
   const departments = useMemo(() => {
     const withMachines = new Set(lookups.machines.map((m) => m.departmentId));
     return lookups.departments
-      .filter((d) => withMachines.has(d.id) && !HAS_OWN_SCREEN.test(d.name))
+      .filter((d) => withMachines.has(d.id) && !ownScreen(d.name))
       .sort((a, b) => stageRank(a.name) - stageRank(b.name) || a.name.localeCompare(b.name));
   }, [lookups.departments, lookups.machines]);
   const divisionOptions = useMemo(() => {
@@ -131,10 +154,25 @@ const FastBatchProductionEntry: React.FC = () => {
     ?? divisions.only
     ?? divisionOptions.find((o) => isSpokeScope(o.value, lookups.divisions.find((d) => d.id === o.value)?.divisionCode))?.value
     ?? divisionOptions[0]?.value;
-  const departmentOptions = departments.filter((d) => d.divisionId === divisionId).map((d) => ({ value: d.id, label: tidy(d.name) }));
   const department = departments.find((d) => d.id === header.departmentId && d.divisionId === divisionId);
-  const departmentShifts = shifts && shifts.departmentId === department?.id ? shifts.rows : null;
-  const shift = departmentShifts?.find((s) => s.id === header.shiftId);
+  /** Departments of this division that are entered elsewhere, for users who may open that screen. */
+  const elsewhere = lookups.departments.filter((d) => {
+    const screen = ownScreen(d.name);
+    return d.divisionId === divisionId && screen && can(screen.permission);
+  });
+  const departmentOptions = [...departments.filter((d) => d.divisionId === divisionId), ...elsewhere]
+    .sort((a, b) => stageRank(a.name) - stageRank(b.name) || a.name.localeCompare(b.name))
+    .map((d) => {
+      const screen = ownScreen(d.name);
+      return {
+        value: d.id, label: tidy(d.name),
+        ...(screen && { title: `Open the ${tidy(d.name)} entry screen`, onOpen: () => navigate(screen.route) }),
+      };
+    });
+  // The shift can be picked first: until the department's own shifts are known, all shifts are offered.
+  const departmentShifts = department && shifts?.departmentId === department.id ? shifts.rows ?? lookups.shifts : null;
+  const shiftRows = departmentShifts ?? lookups.shifts;
+  const shift = shiftRows.find((s) => s.id === header.shiftId);
   const supervisor = header.supervisor ?? userName;
 
   const departmentId = department?.id;
@@ -144,12 +182,12 @@ const FastBatchProductionEntry: React.FC = () => {
     void loadEmployeesForDepartment(departmentId);
     apiService.get<{ data?: ShiftLk[] }>('/production/shifts', { departmentId }, { silent: true })
       .then((res) => { if (current) setShifts({ departmentId, rows: res.data ?? [] }); })
-      .catch((err) => { if (current) setError(formatApiError(err, 'Shifts could not be loaded. Try again.')); });
+      .catch(() => { if (current) setShifts({ departmentId, rows: null }); });
     return () => { current = false; };
   }, [departmentId, loadEmployeesForDepartment]);
 
   const pickShift = (id: string) =>
-    patchHeader({ shiftId: id, overtimeHours: defaultOvertime(Number(departmentShifts?.find((s) => s.id === id)?.plannedHours) || 0) });
+    patchHeader({ shiftId: id, overtimeHours: defaultOvertime(Number(shiftRows.find((s) => s.id === id)?.plannedHours) || 0) });
 
   const plannedHours = Number(shift?.plannedHours) || 0;
   const commonMinutes = header.common.minutes ?? 0;
@@ -158,10 +196,12 @@ const FastBatchProductionEntry: React.FC = () => {
   }), [plannedHours, header.overtimeHours, commonMinutes]);
 
   const headerIssue = !department ? 'Select the department.'
-    : !shift ? 'Select the shift.'
-      : commonMinutes > 0 && !header.common.reason ? 'Select the reason for the department downtime.'
-        : commonMinutes >= hours.limit ? 'Department downtime must be shorter than the shift.'
-          : null;
+    : !departmentShifts ? 'The shifts of this department are still loading.'
+      : !shift ? 'Select the shift.'
+        : commonMinutes > 0 && !header.common.reason ? 'Select the reason for the common downtime.'
+          : commonMinutes >= hours.limit ? 'Common downtime must be shorter than the shift.'
+            : !supervisor.trim() ? 'Enter the supervisor.'
+              : null;
 
   // ─── Machines and live stock ───────────────────────────────────────────────
 
@@ -369,45 +409,54 @@ const FastBatchProductionEntry: React.FC = () => {
   const unitOf = (itemId?: string) => items.find((i) => i.id === itemId)?.uom ?? '';
 
   const shiftStep = (
-    <section className="fx-glass fx-panel" aria-label="Shift">
-      <div className="fx-form">
-        <Field label="Division" wide>
+    <section className="fx-glass fx-panel fx-form" aria-label="Shift">
+      <div className="fx-top">
+        <Field label="Division" fill={fillOf(divisionId)}>
           <Pills label="Division" options={divisionOptions} value={divisionId} disabled={Boolean(divisions.only)}
-            onChange={(id) => patchHeader({ divisionId: id, departmentId: undefined, shiftId: undefined })} />
+            onChange={(id) => patchHeader({ divisionId: id, departmentId: undefined })} />
         </Field>
-        <Field label="Department" wide note={isSpokeScope(divisionId) ? 'Spoke Packing is entered on the Daily Packing Entry screen.' : undefined}>
-          {departmentOptions.length
-            ? <Pills label="Department" options={departmentOptions} value={department?.id}
-                onChange={(id) => patchHeader({ divisionId, departmentId: id, shiftId: undefined })} />
-            : <p className="fx-note">{lookups.machines.length ? 'This division has no department with active machines.' : 'Loading departments…'}</p>}
-        </Field>
-        <Field label="Shift" wide>
-          {!department ? <p className="fx-note">Select the department first.</p>
-            : !departmentShifts ? <p className="fx-note"><LoadingOutlined /> Loading shifts…</p>
-              : <Pills label="Shift" options={departmentShifts.map((s) => ({ value: s.id, label: tidy(s.name) }))} value={shift?.id} onChange={pickShift} />}
-        </Field>
-        <Field label="Date">
-          <DatePicker aria-label="Date" format="DD/MM/YYYY" allowClear={false} inputReadOnly value={header.date}
-            disabledDate={(d) => d.isAfter(todayInPakistan(), 'day')} onChange={(date) => { if (date) patchHeader({ date }); }} />
-        </Field>
-        <Field label="Overtime hours"
-          note={shift ? `Machines can run ${minutesText(hours.shift)}${isLongShift(plannedHours) ? ': 8 duty hours plus overtime' : ''}.` : undefined}>
-          <QuantityInput aria-label="Overtime hours" min={isLongShift(plannedHours) ? 1 : 0} max={12} precision={2} disabled={!shift}
-            value={header.overtimeHours} onChange={(value) => patchHeader({ overtimeHours: value ?? defaultOvertime(plannedHours) })} />
-        </Field>
-        <Field label="Supervisor">
-          <Input aria-label="Supervisor" maxLength={255} value={supervisor} onChange={(e) => patchHeader({ supervisor: e.target.value })} />
-        </Field>
-        <hr className="fx-rule" />
-        <Field label="Department downtime (minutes)" note="Optional. Load shedding or a power break is added to every active machine.">
-          <QuantityInput aria-label="Department downtime in minutes" placeholder="For example 30" precision={0} value={header.common.minutes}
-            onChange={(minutes) => patchHeader({ common: { minutes, reason: header.common.reason ?? (minutes ? LOAD_SHEDDING : undefined) } })} />
-        </Field>
-        <Field label="Downtime reason">
-          <DowntimeReasonSelect lookups={lookups.downtimeReasons} placeholder="Reason" value={header.common.reason}
-            onChange={(reason) => patchHeader({ common: { ...header.common, reason } })} />
+        <Field label="Shift" fill={fillOf(shift)}
+          note={header.shiftId && departmentShifts && !shift ? `${tidy(department!.name)} does not run the shift you picked. Select one of these.` : undefined}>
+          {shiftRows.length
+            ? <Pills label="Shift" options={shiftRows.map((s) => ({ value: s.id, label: tidy(s.name), title: shiftTimes(s) }))}
+                value={shift?.id} onChange={pickShift} />
+            : <p className="fx-note"><LoadingOutlined /> Loading shifts…</p>}
         </Field>
       </div>
+      <Field label="Department" span="full" fill={fillOf(department)}
+        note={elsewhere.length ? `${elsewhere.map((d) => tidy(d.name)).join(' and ')} opens its own entry screen.` : undefined}>
+        {departmentOptions.length
+          ? <Pills label="Department" options={departmentOptions} value={department?.id}
+              onChange={(id) => patchHeader({ divisionId, departmentId: id })} />
+          : <p className="fx-note">{lookups.machines.length ? 'This division has no department with active machines.' : 'Loading departments…'}</p>}
+      </Field>
+      <hr className="fx-rule" />
+      <Field label="Date" fill="filled">
+        <DatePicker aria-label="Date" format="DD/MM/YYYY" allowClear={false} inputReadOnly value={header.date}
+          disabledDate={(d) => d.isAfter(todayInPakistan(), 'day')} onChange={(date) => { if (date) patchHeader({ date }); }} />
+      </Field>
+      <Field label="Time" fill="filled" note="Saved with each entry.">
+        <EntryTime />
+      </Field>
+      <Field label="Common downtime (mins)" span="stack" fill={commonMinutes > 0 ? 'filled' : undefined} note="Optional. Added to every active machine.">
+        <QuantityInput aria-label="Common downtime in minutes" placeholder="For example 30" precision={0} value={header.common.minutes}
+          onChange={(minutes) => patchHeader({ common: { minutes, reason: header.common.reason ?? (minutes ? LOAD_SHEDDING : undefined) } })} />
+      </Field>
+      <Field label="Downtime reason" span="stack" fill={commonMinutes > 0 ? fillOf(header.common.reason) : undefined}>
+        <DowntimeReasonSelect lookups={lookups.downtimeReasons} placeholder="Reason" value={header.common.reason}
+          onChange={(reason) => patchHeader({ common: { ...header.common, reason } })} />
+      </Field>
+      <Field label="Supervisor" span="half" fill={fillOf(supervisor.trim())}>
+        <Input aria-label="Supervisor" placeholder="Name of the shift supervisor" maxLength={255} value={supervisor}
+          onChange={(e) => patchHeader({ supervisor: e.target.value })} />
+      </Field>
+      <Field label="Overtime hours">
+        <QuantityInput aria-label="Overtime hours" min={isLongShift(plannedHours) ? 1 : 0} max={12} precision={2} disabled={!shift}
+          value={header.overtimeHours} onChange={(value) => patchHeader({ overtimeHours: value ?? defaultOvertime(plannedHours) })} />
+      </Field>
+      <Field label="Machines can run" note={shift && isLongShift(plannedHours) ? '8 duty hours plus overtime.' : undefined}>
+        <div className="fx-readout"><strong>{shift ? minutesText(hours.shift) : 'Select the shift'}</strong></div>
+      </Field>
     </section>
   );
 
@@ -418,7 +467,7 @@ const FastBatchProductionEntry: React.FC = () => {
     const target = proratedTarget(machine, row, hours);
     const block = blocks[machine.id];
     const stock = stockState(line.itemId, materials);
-    const state = machine.entries.length ? 'locked' : !row.active ? 'idle' : block && stock !== 'loading' ? 'blocked' : 'active';
+    const state = machine.entries.length ? 'locked' : !row.active ? 'idle' : !block ? 'ready' : stock === 'loading' ? 'checking' : 'blocked';
     return (
       <article key={machine.id} className="fx-machine" data-state={state} aria-label={machine.machineCode}>
         <div className="fx-machine-head">
@@ -446,8 +495,10 @@ const FastBatchProductionEntry: React.FC = () => {
           </dl>
         ) : (
           <>
-            <ItemSelect label={`${machine.machineCode} item`} items={items} value={line.itemId} disabled={!row.active}
-              onChange={(itemId) => setLine(machine.id, 0, { itemId })} />
+            <div data-fill={row.active ? fillOf(line.itemId) : undefined}>
+              <ItemSelect label={`${machine.machineCode} item`} items={items} value={line.itemId} disabled={!row.active}
+                onChange={(itemId) => setLine(machine.id, 0, { itemId })} />
+            </div>
             {row.active && (
               <dl>
                 <dt>Target</dt>
@@ -518,10 +569,12 @@ const FastBatchProductionEntry: React.FC = () => {
           {row.lines.map((line, i) => (
             // eslint-disable-next-line react/no-array-index-key
             <div className="fx-line" key={i}>
-              <ItemSelect label={`${machine.machineCode} item ${i + 1}`} value={line.itemId}
-                items={i === 0 ? items : items.filter((item) => item.uom === unit)}
-                onChange={(itemId) => setLine(machine.id, i, { itemId })} />
-              <span className="fx-output">
+              <div className="fx-item" data-fill={fillOf(line.itemId)}>
+                <ItemSelect label={`${machine.machineCode} item ${i + 1}`} value={line.itemId}
+                  items={i === 0 ? items : items.filter((item) => item.uom === unit)}
+                  onChange={(itemId) => setLine(machine.id, i, { itemId })} />
+              </div>
+              <span className="fx-output" data-fill={fillOf(line.quantity !== null)}>
                 <QuantityInput aria-label={`${machine.machineCode} output ${i + 1}`} placeholder="Output" unit={unit} value={line.quantity}
                   onChange={(quantity) => setLine(machine.id, i, { quantity })} onKeyDown={moveInColumn} />
               </span>
@@ -544,9 +597,11 @@ const FastBatchProductionEntry: React.FC = () => {
         </div>
         <div className="fx-cell" data-cell="operator">
           <span className="fx-label">Operator</span>
-          <AutoComplete aria-label={`${machine.machineCode} operator`} placeholder="Operator" value={row.operator} options={operators} maxLength={255}
-            filterOption={(text, option) => String(option?.value).toLowerCase().includes(text.trim().toLowerCase())}
-            onChange={(operator) => patchRow(machine.id, { operator: operator ?? '' })} />
+          <div data-fill={fillOf(row.operator.trim())}>
+            <AutoComplete aria-label={`${machine.machineCode} operator`} placeholder="Operator" value={row.operator || undefined} options={operators} maxLength={255}
+              filterOption={(text, option) => String(option?.value).toLowerCase().includes(text.trim().toLowerCase())}
+              onChange={(operator) => patchRow(machine.id, { operator: operator ?? '' })} />
+          </div>
         </div>
         <div className="fx-cell">
           <span className="fx-label">Rejection</span>
@@ -605,16 +660,16 @@ const FastBatchProductionEntry: React.FC = () => {
   const summaryStep = (
     <>
       <section className="fx-glass fx-panel fx-totals" aria-label="Department totals">
-        <div><span className="fx-label">Total target</span><span className="fx-figure">{byUnit(totals, (t) => t.target)}</span></div>
-        <div><span className="fx-label">Total output</span><span className="fx-figure">{byUnit(totals, (t) => t.output)}</span></div>
-        <div>
+        <div data-tone="primary"><span className="fx-label">Total target</span><span className="fx-figure">{byUnit(totals, (t) => t.target)}</span></div>
+        <div data-tone="success"><span className="fx-label">Total output</span><span className="fx-figure">{byUnit(totals, (t) => t.output)}</span></div>
+        <div data-tone={reachedAll.some((r) => r !== null && r < REASON_BELOW_PCT) ? 'warning' : 'success'}>
           <span className="fx-label">Achievement</span>
-          <span className="fx-figure" data-tone={reachedAll.some((r) => r !== null && r < REASON_BELOW_PCT) ? 'low' : 'good'}>
+          <span className="fx-figure">
             {reachedAll.map((r, i) => (r === null ? '–' : `${formatNumber(r, 1)}%${totals.length > 1 ? ` ${totals[i].uom}` : ''}`)).join(' · ')}
           </span>
         </div>
-        <div><span className="fx-label">Total rejection</span><span className="fx-figure">{byUnit(totals, (t) => t.rejection)}</span></div>
-        <div><span className="fx-label">Total downtime</span><span className="fx-figure">{minutesText(downtimeTotal)}</span></div>
+        <div data-tone="error"><span className="fx-label">Total rejection</span><span className="fx-figure">{byUnit(totals, (t) => t.rejection)}</span></div>
+        <div data-tone="warning"><span className="fx-label">Total downtime</span><span className="fx-figure">{minutesText(downtimeTotal)}</span></div>
       </section>
       <section className="fx-glass fx-panel fx-review-panel" aria-label="Entries to post">
         <table className="fx-review">
@@ -681,6 +736,14 @@ const FastBatchProductionEntry: React.FC = () => {
           : `${active.length} machines will be posted together, or none of them.`;
   const statusBad = !saving && attempted && (step === 0 ? Boolean(headerIssue) : step === 1 ? !active.length || blockedIds.length > 0 : ready < active.length);
 
+  /** What each step holds: a hint until it is reached, then the sheet's own figures. */
+  const stepInfo = [
+    posted || !context || step === 0 ? 'Department and time' : tidy(context.department.name),
+    posted || step < 2 ? 'Items and stock' : `${active.length} active`,
+    posted || step < 2 ? 'Quantities' : `${ready} of ${active.length} complete`,
+    posted ? `${posted.length} posted` : 'Check and post',
+  ];
+
   return (
     <ConfigProvider theme={entrySheetTheme(token)}>
       <PageHeader icon={<ThunderboltOutlined />} title="Production Entry 2028" subtitle="Crystal Fast Sheet: one department and shift, every machine in one save" extra={headerExtra} />
@@ -693,7 +756,10 @@ const FastBatchProductionEntry: React.FC = () => {
               <li key={label} data-state={state} aria-current={state === 'now' ? 'step' : undefined}>
                 <button type="button" disabled={Boolean(posted) || i >= step || saving || loading} onClick={() => { setAttempted(false); setStep(i); }}>
                   <span className="fx-die">{state === 'done' ? <CheckOutlined /> : i + 1}</span>
-                  {label}
+                  <span className="fx-step">
+                    <span className="fx-step-name">{label}</span>
+                    <span className="fx-step-info">{stepInfo[i]}</span>
+                  </span>
                 </button>
               </li>
             );

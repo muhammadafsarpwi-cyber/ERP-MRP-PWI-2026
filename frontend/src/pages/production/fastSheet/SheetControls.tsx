@@ -1,6 +1,6 @@
 import React from 'react';
 import { InputNumber, Select, type InputNumberProps } from 'antd';
-import { LoadingOutlined } from '@ant-design/icons';
+import { ExportOutlined, LoadingOutlined } from '@ant-design/icons';
 import { nameCode } from '../../../components/sales/SheetGuide';
 import { formatDecimalInput } from '../../../utils/numberFormat';
 import type { SheetItem } from './fastSheet.util';
@@ -14,7 +14,7 @@ type FxButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   main?: boolean;
 };
 
-/** Outlined at rest, solid on hover and press. Forwards its ref so a Popover can anchor to it. */
+/** Outlined at rest, solid only on hover and press. Forwards its ref so a Popover can anchor to it. */
 export const FxButton = React.forwardRef<HTMLButtonElement, FxButtonProps>(
   ({ tone = 'primary', size, icon, busy, main, disabled, children, className, ...rest }, ref) => (
     <button
@@ -30,7 +30,8 @@ FxButton.displayName = 'FxButton';
 
 interface PillsProps<T extends string> {
   label: string;
-  options: Array<{ value: T; label: string }>;
+  /** An option with `onOpen` leads to its own screen instead of being selected. */
+  options: Array<{ value: T; label: string; title?: string; onOpen?: () => void }>;
   value?: T;
   size?: 'small';
   disabled?: boolean;
@@ -40,15 +41,23 @@ interface PillsProps<T extends string> {
 export function Pills<T extends string>({ label, options, value, size, disabled, onChange }: PillsProps<T>) {
   return (
     <div role="group" aria-label={label} className="fx-pills" data-size={size}>
-      {options.map((o) => (
-        <button key={o.value} type="button" aria-pressed={o.value === value} disabled={disabled}
+      {options.map((o) => (o.onOpen ? (
+        <button key={o.value} type="button" title={o.title} disabled={disabled} onClick={o.onOpen}>
+          {o.label} <ExportOutlined aria-hidden="true" />
+        </button>
+      ) : (
+        <button key={o.value} type="button" title={o.title} aria-pressed={o.value === value} disabled={disabled}
           onClick={() => { if (o.value !== value) onChange(o.value); }}>
           {o.label}
         </button>
-      ))}
+      )))}
     </div>
   );
 }
+
+/** Marks a required field: soft red while empty, soft green once filled. Undefined leaves an optional field plain. */
+export type Fill = 'empty' | 'filled' | undefined;
+export const fillOf = (filled: unknown): Fill => (filled ? 'filled' : 'empty');
 
 /** Item picker: name first, then the code. */
 export const ItemSelect: React.FC<{
