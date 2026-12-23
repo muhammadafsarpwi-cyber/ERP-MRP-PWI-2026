@@ -124,6 +124,7 @@ button.dh-kpi:hover, button.dh-tile:hover, .dh-quick button:hover { border-color
 .dh-legend > span { display: inline-flex; align-items: center; gap: 8px; }
 .dh-legend__bar { width: 12px; height: 8px; border-radius: 2px; background: var(--dh-primary); }
 .dh-legend__line { width: 16px; height: 0; border-top: 2px solid var(--dh-text-2); }
+.dh-legend__line--actual { border-top-width: 3px; }
 .dh-legend__line--dashed { border-top: 2px dashed var(--dh-text); }
 .dh-legend .dh-legend__toggle {
   display: inline-flex; align-items: center; gap: 8px; min-height: 24px; padding: 0 4px; margin: 0 -4px; border: 0; border-radius: 4px;

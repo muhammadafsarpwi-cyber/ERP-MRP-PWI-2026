@@ -613,6 +613,8 @@ const Dashboard: React.FC = () => {
             loading={loading}
             selectedDate={effectiveCalendarDate}
             onSelectDate={handleSelectSingleDate}
+            dateFrom={appliedFilters.dateFrom}
+            dateTo={appliedFilters.dateTo}
             reportScope={reportScope}
           />
         </div>
