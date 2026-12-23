@@ -1,19 +1,10 @@
-import React, { useState, useMemo } from 'react';
-import { Button, Input, Radio, Space, Switch, Tag, message, theme } from 'antd';
-import {
-  WhatsAppOutlined,
-  CopyOutlined,
-  CheckOutlined,
-  SendOutlined,
-} from '@ant-design/icons';
-import { DraggableResizableModal } from '../../../components/shared';
-import '../../../components/procurement/EngineeringSheetForm.css';
+import React, { useMemo, useState } from 'react';
+import { Button, Input, Switch, message, theme } from 'antd';
+import { CopyOutlined, WhatsAppOutlined } from '@ant-design/icons';
+import DirectorWhatsAppPreview from '../../../components/dashboard/DirectorWhatsAppPreview';
+import { EngineeringSheetModal } from '../../../components/procurement/EngineeringSheetForm';
 import { whatsAppPreview } from './DailyProductionWhatsAppModal';
-import {
-  DailyProductionReport,
-  DirectorSummaryOptions,
-  buildDirectorSummaryWhatsApp,
-} from './dailyProductionReport';
+import { DailyProductionReport, buildDirectorSummaryWhatsApp } from './dailyProductionReport';
 import {
   formatWhatsAppPhoneWithCountryCode,
   useWhatsAppSettingsVersion,
@@ -25,174 +16,153 @@ export interface DirectorSummaryWhatsAppModalProps {
   reportModel: DailyProductionReport | null;
 }
 
+const sections = [
+  { key: 'output', name: 'Production Output', help: 'Division and department totals' },
+  { key: 'items', name: 'Item Breakdown', help: 'Output by finished good or item' },
+  { key: 'rejection', name: 'Rejection & Scrap', help: 'Part rejection and process scrap' },
+  { key: 'hours', name: 'Downtime & Overtime', help: 'Reported hours by department' },
+] as const;
+
+type Section = typeof sections[number]['key'];
+const allSections: Record<Section, boolean> = { output: true, items: true, rejection: true, hours: true };
+const noSections: Record<Section, boolean> = { output: false, items: false, rejection: false, hours: false };
+
 export const DirectorSummaryWhatsAppModal: React.FC<DirectorSummaryWhatsAppModalProps> = ({
-  open,
-  onClose,
-  reportModel,
+  open, onClose, reportModel,
 }) => {
   const { token } = theme.useToken();
   const settingsVersion = useWhatsAppSettingsVersion();
   const [phone, setPhone] = useState('');
-  const [copied, setCopied] = useState(false);
-  const [mode, setMode] = useState<NonNullable<DirectorSummaryOptions['mode']>>('full');
-  const [includeItems, setIncludeItems] = useState(true);
-  const [includeRejection, setIncludeRejection] = useState(true);
-  const [includeHours, setIncludeHours] = useState(true);
+  const [selected, setSelected] = useState(allSections);
+  const count = sections.filter(({ key }) => selected[key]).length;
+
+  // The existing renderer always includes output. Details depend on that base section.
+  const changeSection = (key: Section, checked: boolean) => {
+    setSelected(previous => key === 'output' && !checked
+      ? noSections
+      : { ...previous, output: true, [key]: checked });
+  };
 
   const formattedText = useMemo(() => {
-    if (!reportModel || !open) return '';
-    return buildDirectorSummaryWhatsApp(reportModel, undefined, { mode, includeItems, includeRejection, includeHours });
-  }, [reportModel, open, mode, includeItems, includeRejection, includeHours, settingsVersion]);
-
-  const cleanPhone = formatWhatsAppPhoneWithCountryCode(phone);
+    if (!reportModel || !open || !selected.output) return '';
+    return buildDirectorSummaryWhatsApp(reportModel, undefined, {
+      mode: selected.items ? 'full' : 'executive',
+      includeItems: selected.items,
+      includeRejection: selected.rejection,
+      includeHours: selected.hours,
+    });
+  }, [reportModel, open, selected, settingsVersion]);
 
   const handleCopy = async () => {
     if (!formattedText) return;
     try {
       await navigator.clipboard.writeText(formattedText);
-      setCopied(true);
-      message.success('Executive summary copied to clipboard.');
-      setTimeout(() => setCopied(false), 2500);
+      message.success('Message copied.');
     } catch {
-      message.error('Failed to copy message to clipboard');
+      message.error('Could not copy the message to the clipboard.');
     }
   };
 
   const handleOpenWhatsApp = () => {
     if (!formattedText) return;
-    const baseUrl = cleanPhone
-      ? `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(formattedText)}`
-      : `https://api.whatsapp.com/send?text=${encodeURIComponent(formattedText)}`;
-    window.open(baseUrl, '_blank');
+    const cleanPhone = formatWhatsAppPhoneWithCountryCode(phone);
+    const recipient = cleanPhone ? 'phone=' + cleanPhone + '&' : '';
+    window.open('https://api.whatsapp.com/send?' + recipient + 'text=' + encodeURIComponent(formattedText), '_blank', 'noopener,noreferrer');
   };
 
   if (!reportModel) return null;
 
   const label: React.CSSProperties = {
-    display: 'block', marginBottom: token.marginXS, fontSize: token.fontSizeSM, fontWeight: 600,
+    display: 'block', fontSize: 11, fontWeight: 600, letterSpacing: '.09em',
     textTransform: 'uppercase', color: token.colorTextSecondary,
   };
-  const formats: Array<{ value: typeof mode; name: string; help: string }> = [
-    { value: 'full', name: 'Full summary', help: 'Division totals, every department and its items' },
-    { value: 'executive', name: 'Executive summary', help: 'Division and department totals only' },
-  ];
-  const toggles = [
-    { name: 'Item breakdown', checked: mode === 'full' && includeItems, onChange: setIncludeItems, disabled: mode === 'executive' },
-    { name: 'Rejection & scrap', checked: includeRejection, onChange: setIncludeRejection },
-    { name: 'Downtime & overtime', checked: includeHours, onChange: setIncludeHours },
-  ];
+  const row: React.CSSProperties = {
+    display: 'flex', gap: token.marginSM, alignItems: 'center', justifyContent: 'space-between',
+  };
   const departments = reportModel.sections.length;
+  const allChecked = count === sections.length;
 
   return (
-    <DraggableResizableModal
+    <EngineeringSheetModal
       open={open}
       onCancel={onClose}
-      width={880}
-      height={760}
+      width={980}
+      height={740}
       destroyOnHidden
       minimizedTitle="Director WhatsApp Summary"
-      wrapClassName="engineering-sheet-window"
-      styles={{ wrapper: {
-        '--sheet-frame-fill': token.colorFillSecondary,
-        '--sheet-frame-border': token.colorBorder,
-        '--sheet-frame-surface': token.colorBgContainer,
-        '--sheet-frame-shadow': token.boxShadow,
-        '--sheet-inner-shadow': token.boxShadowSecondary,
-      } as React.CSSProperties }}
+      footer={null}
       title={
-        <div className="sheet-title" style={{ lineHeight: 1.35, fontVariantNumeric: 'tabular-nums' }}>
+        <div className="sheet-title" style={{ lineHeight: 1.4, fontVariantNumeric: 'tabular-nums' }}>
           <div style={{ fontSize: token.fontSizeLG, fontWeight: 700, color: token.colorTextHeading }}>
-            <WhatsAppOutlined style={{ marginInlineEnd: token.marginXS, color: token.colorSuccess }} />
             Director WhatsApp Summary Preview
           </div>
           <div style={{ fontSize: token.fontSizeSM, fontWeight: 400, color: token.colorTextSecondary }}>
-            {reportModel.divisionName}, {reportModel.dateLabel.replace(/^Date:\s*/, '')}, {departments} department{departments === 1 ? '' : 's'}
+            {reportModel.divisionName} · {reportModel.dateLabel.replace(/^Date:\s*/, '')} · {departments} department{departments === 1 ? '' : 's'}
           </div>
         </div>
       }
-      footer={[
-        <Button key="close" onClick={onClose}>Close</Button>,
-        <Button
-          key="copy"
-          icon={copied ? <CheckOutlined style={{ color: token.colorSuccess }} /> : <CopyOutlined />}
-          onClick={handleCopy}
-        >
-          {copied ? 'Copied' : 'Copy to Clipboard'}
-        </Button>,
-        <Button key="send" type="primary" icon={<SendOutlined />} onClick={handleOpenWhatsApp}>Send via WhatsApp</Button>,
-      ]}
     >
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: token.marginLG }}>
-        <div style={{ flex: '1 1 300px', display: 'flex', flexDirection: 'column', gap: token.marginLG }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: token.marginLG, alignItems: 'flex-start' }}>
+        <section aria-label="Message options" style={{
+          flex: '1 1 340px', minWidth: 0, display: 'grid', gap: token.marginLG, fontVariantNumeric: 'tabular-nums',
+        }}>
           <div>
-            <span style={label}>Report format</span>
-            <Radio.Group value={mode} onChange={(e) => setMode(e.target.value)}>
-              <Space direction="vertical" size={token.marginSM}>
-                {formats.map((format) => (
-                  <Radio key={format.value} value={format.value}>
-                    <span style={{ fontWeight: 600 }}>{format.name}</span>
-                    <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>{format.help}</div>
-                  </Radio>
-                ))}
-              </Space>
-            </Radio.Group>
-          </div>
-          <div>
-            <span style={label}>Include</span>
-            <Space direction="vertical" size={token.marginSM}>
-              {toggles.map(({ name, ...toggle }) => (
-                <label key={name} style={{ color: toggle.disabled ? token.colorTextDisabled : token.colorText }}>
-                  <Switch size="small" {...toggle} style={{ marginInlineEnd: token.marginXS }} />
-                  {name}
-                </label>
+            <div style={{ ...row, flexWrap: 'wrap', marginBottom: token.marginXS }}>
+              <span style={label}>Sections · {count} of {sections.length}</span>
+              <div>
+                <Button size="small" type="link" disabled={allChecked} onClick={() => setSelected(allSections)}>Select All</Button>
+                <Button size="small" type="link" disabled={!count} onClick={() => setSelected(noSections)}>Clear</Button>
+              </div>
+            </div>
+            <div style={{ border: '1px solid ' + token.colorBorderSecondary, borderRadius: 12, overflow: 'hidden' }}>
+              <div style={{ ...row, padding: token.padding, background: token.colorFillAlter }}>
+                <strong>All Sections</strong>
+                <Switch aria-label="All Sections" checked={allChecked} onChange={on => setSelected(on ? allSections : noSections)} />
+              </div>
+              {sections.map(({ key, name, help }) => (
+                <div key={key} style={{
+                  ...row, padding: token.paddingSM, paddingInline: token.padding,
+                  borderTop: '1px solid ' + token.colorBorderSecondary,
+                }}>
+                  <div>
+                    <div style={{ fontWeight: 600 }}>{name}</div>
+                    <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>{help}</div>
+                  </div>
+                  <Switch aria-label={name} checked={selected[key]} onChange={on => changeSection(key, on)} />
+                </div>
               ))}
-            </Space>
+            </div>
+            <div style={{ marginTop: token.marginXS, color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
+              Every message includes production output. Turning it off clears all sections.
+            </div>
           </div>
           <div>
-            <label htmlFor="director-summary-whatsapp-number" style={label}>WhatsApp number (optional)</label>
+            <label htmlFor="director-summary-whatsapp-number" style={label}>WhatsApp Number (Optional)</label>
             <Input
               id="director-summary-whatsapp-number"
+              type="tel"
               placeholder="923001234567"
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
+              onChange={e => setPhone(e.target.value)}
               allowClear
+              style={{ marginBlock: token.marginXS, height: 42, borderRadius: 8 }}
             />
-            <div style={{ marginTop: token.marginXXS, fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
-              Include the country code. Leave blank to choose a contact or group in WhatsApp.
+            <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
+              Include the country code or leave blank to choose a contact or group in WhatsApp.
             </div>
           </div>
-        </div>
-
-        <div style={{ flex: '1 1 380px', minWidth: 0 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-            <span style={label}>Message preview</span>
-            <Tag style={{ marginInlineEnd: 0, fontVariantNumeric: 'tabular-nums' }}>
-              {formattedText.length.toLocaleString('en-US')} characters
-            </Tag>
+          <div style={{ display: 'flex', gap: token.marginSM, flexWrap: 'wrap' }}>
+            <Button type="primary" size="large" style={{ flex: '1 1 auto' }} disabled={!formattedText} icon={<CopyOutlined />} onClick={handleCopy}>
+              Copy Message
+            </Button>
+            <Button type="primary" size="large" style={{ flex: '1 1 auto' }} disabled={!formattedText} icon={<WhatsAppOutlined />} onClick={handleOpenWhatsApp}>
+              Send via WhatsApp
+            </Button>
           </div>
-          {/* Phone width, so lines wrap here as they will in the chat. */}
-          <div style={{ padding: token.paddingSM, borderRadius: token.borderRadiusLG, background: token.colorFillTertiary }}>
-            <div
-              style={{
-                maxWidth: 380,
-                marginInlineStart: 'auto',
-                padding: token.paddingSM,
-                borderRadius: token.borderRadiusLG,
-                background: token.colorSuccessBg,
-                color: token.colorText,
-                fontSize: token.fontSize,
-                lineHeight: 1.5,
-                whiteSpace: 'pre-wrap',
-                overflowWrap: 'anywhere',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              {whatsAppPreview(formattedText)}
-            </div>
-          </div>
-        </div>
+        </section>
+        <DirectorWhatsAppPreview text={formattedText}>{whatsAppPreview(formattedText)}</DirectorWhatsAppPreview>
       </div>
-    </DraggableResizableModal>
+    </EngineeringSheetModal>
   );
 };
 
