@@ -69,6 +69,7 @@ import {
 import './jobCardCreate.css';
 import { useModalDock } from '../../components/shared/GlobalModalWindows';
 import './maintTheme.css';
+import { formatPkr, partLineTotal, partQuantity, partsCostOf, partUnitCost } from './jobCardCost';
 import { downtimeEndMs } from './jobCardDowntime';
 import { JobCardField, MaximizeGlyph, jobCardTechnicianName, useCloseFormGuard, useJobCardFrameVars } from './jobCardFrame';
 
@@ -474,14 +475,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
     if (typeof card.totalPartsCost === 'number' && !Number.isNaN(card.totalPartsCost)) {
       return card.totalPartsCost;
     }
-    const partsList = Array.isArray(card.parts) ? card.parts : [];
-    return partsList.reduce((sum: number, p: any) => {
-      const explicitTotal = Number(p?.totalCost);
-      if (!Number.isNaN(explicitTotal) && explicitTotal > 0) return sum + explicitTotal;
-      const qty = Number(p?.quantityConsumed ?? p?.quantityIssued ?? p?.quantityRequested ?? p?.qty ?? 0);
-      const unit = Number(p?.unitCost ?? p?.item?.standardCost ?? p?.item?.purchasePrice ?? 0);
-      return sum + (Number.isNaN(qty * unit) ? 0 : qty * unit);
-    }, 0);
+    return partsCostOf(card.parts);
   }, []);
 
   const machineHistoryStats = useMemo(() => {
@@ -2430,7 +2424,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                             This Month Spend
                           </div>
                           <div style={{ fontSize: 13, fontWeight: 800, color: '#38bdf8', marginTop: 2 }}>
-                            Rs. {machineHistoryStats.thisMonthSpend.toLocaleString('en-PK')}
+                            {formatPkr(machineHistoryStats.thisMonthSpend)}
                           </div>
                         </div>
                         <div
@@ -2445,7 +2439,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                             This Quarter (3M)
                           </div>
                           <div style={{ fontSize: 13, fontWeight: 800, color: '#f59e0b', marginTop: 2 }}>
-                            Rs. {machineHistoryStats.thisQuarterSpend.toLocaleString('en-PK')}
+                            {formatPkr(machineHistoryStats.thisQuarterSpend)}
                           </div>
                         </div>
                         <div
@@ -2460,7 +2454,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                             Total Machine Spend
                           </div>
                           <div style={{ fontSize: 13, fontWeight: 800, color: '#10b981', marginTop: 2 }}>
-                            Rs. {machineHistoryStats.lifetimeSpend.toLocaleString('en-PK')}
+                            {formatPkr(machineHistoryStats.lifetimeSpend)}
                           </div>
                         </div>
                       </div>
@@ -2489,7 +2483,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                             </span>
                             <Space size={4}>
                               <Tag color="green" style={{ margin: 0, fontSize: 10, fontWeight: 700 }}>
-                                Rs. {getCardPartsCost(machineHistoryStats.lastCard).toLocaleString('en-PK')}
+                                {formatPkr(getCardPartsCost(machineHistoryStats.lastCard))}
                               </Tag>
                               <Tag color="geekblue" style={{ margin: 0, fontSize: 10, fontWeight: 600 }}>
                                 {machineHistoryStats.lastCardDaysAgo}
@@ -2586,7 +2580,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                                 </Tag>
                                 {m.totalCost > 0 && (
                                   <Tag color="green" style={{ margin: 0, fontWeight: 700, fontSize: 10 }}>
-                                    Rs. {m.totalCost.toLocaleString('en-PK')}
+                                    {formatPkr(m.totalCost)}
                                   </Tag>
                                 )}
                               </div>
@@ -2712,7 +2706,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                                       </Tag>
                                     )}
                                     <Tag color={cardCost > 0 ? 'green' : 'default'} style={{ margin: 0, fontSize: 10, fontWeight: 700 }}>
-                                      Rs. {cardCost.toLocaleString('en-PK')}
+                                      {formatPkr(cardCost)}
                                     </Tag>
                                   </Space>
                                   <Space size={4}>
@@ -3244,7 +3238,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                     {label(selectedHistoryCard.maintenanceType || 'BREAKDOWN')}
                   </Tag>
                   <Tag color="green" style={{ fontWeight: 800, margin: 0, borderRadius: 6, fontSize: 12 }}>
-                    Job Card Cost: Rs. {getCardPartsCost(selectedHistoryCard).toLocaleString('en-PK')}
+                    Job Card Cost: {formatPkr(getCardPartsCost(selectedHistoryCard))}
                   </Tag>
                 </Space>
                 <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--theme-text-secondary)' }}>
@@ -3415,7 +3409,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                     🔩 Spare Parts Fitted &amp; Repair Cost Breakdown
                   </span>
                   <Tag color="green" style={{ margin: 0, fontWeight: 800 }}>
-                    Total Ticket Cost: Rs. {getCardPartsCost(selectedHistoryCard).toLocaleString('en-PK')}
+                    Total Ticket Cost: {formatPkr(getCardPartsCost(selectedHistoryCard))}
                   </Tag>
                 </div>
                 {Array.isArray(selectedHistoryCard.parts) && selectedHistoryCard.parts.length > 0 ? (
@@ -3423,10 +3417,10 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                     {selectedHistoryCard.parts.map((pt: any, pIdx: number) => {
                       const pName = pt.partName || pt.item?.itemName || pt.item?.name || 'Spare Part';
                       const pCode = pt.partCode || pt.item?.itemCode || pt.item?.code || '';
-                      const pQty = Number(pt.quantityConsumed ?? pt.quantityIssued ?? pt.quantityRequested ?? pt.qty ?? 1);
+                      const pQty = partQuantity(pt);
                       const pUom = pt.uomCode || pt.uom?.uomCode || pt.uom?.name || 'Pcs';
-                      const pUnit = Number(pt.unitCost || 0);
-                      const pTotal = Number(pt.totalCost || pQty * pUnit);
+                      const pUnit = partUnitCost(pt);
+                      const pTotal = partLineTotal(pt);
                       return (
                         <div
                           key={pt.id || pIdx}
@@ -3454,10 +3448,10 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                               Qty: {pQty} {pUom}
                             </Tag>
                             <span style={{ fontSize: 11, color: 'var(--theme-text-secondary)' }}>
-                              @ Rs. {pUnit.toLocaleString('en-PK')}
+                              @ {pUnit === null ? 'No cost' : formatPkr(pUnit)}
                             </span>
                             <strong style={{ color: '#10b981', fontSize: 12 }}>
-                              Rs. {pTotal.toLocaleString('en-PK')}
+                              {formatPkr(pTotal)}
                             </strong>
                           </Space>
                         </div>
@@ -3466,7 +3460,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                   </div>
                 ) : (
                   <div style={{ fontSize: 12, color: 'var(--theme-text-muted)', fontStyle: 'italic' }}>
-                    No spare parts recorded on this Job Card yet (Rs. 0).
+                    No spare parts recorded on this Job Card yet.
                   </div>
                 )}
               </div>
@@ -3506,25 +3500,25 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                 </span>
                 <Space size={8} wrap>
                   <Tag color="cyan" style={{ margin: 0, fontWeight: 700 }}>
-                    This Month: Rs. {machineHistoryStats.thisMonthSpend.toLocaleString('en-PK')}
+                    This Month: {formatPkr(machineHistoryStats.thisMonthSpend)}
                   </Tag>
                   <Tag color="gold" style={{ margin: 0, fontWeight: 700 }}>
-                    This Quarter (3M): Rs. {machineHistoryStats.thisQuarterSpend.toLocaleString('en-PK')}
+                    This Quarter (3M): {formatPkr(machineHistoryStats.thisQuarterSpend)}
                   </Tag>
                   <Tag color="green" style={{ margin: 0, fontWeight: 800 }}>
-                    Total Machine Spend: Rs. {machineHistoryStats.lifetimeSpend.toLocaleString('en-PK')}
+                    Total Machine Spend: {formatPkr(machineHistoryStats.lifetimeSpend)}
                   </Tag>
                 </Space>
               </div>
               <Space wrap size={[8, 8]}>
                 {machineHistoryStats.quarterlyBreakdown.map((q) => (
                   <Tag key={q.quarterKey} color="purple" style={{ fontSize: 12, padding: '4px 12px', borderRadius: 8, margin: 0, fontWeight: 600 }}>
-                    <strong>{q.label}:</strong> {q.count} {q.count === 1 ? 'Job Card' : 'Job Cards'} &bull; Rs. {q.totalCost.toLocaleString('en-PK')}
+                    <strong>{q.label}:</strong> {q.count} {q.count === 1 ? 'Job Card' : 'Job Cards'} &bull; {formatPkr(q.totalCost)}
                   </Tag>
                 ))}
                 {machineHistoryStats.monthlyBreakdown.map((m) => (
                   <Tag key={m.monthKey} color="blue" style={{ fontSize: 12, padding: '4px 12px', borderRadius: 8, margin: 0, fontWeight: 600 }}>
-                    <strong>{m.label}:</strong> {m.count} {m.count === 1 ? 'Job Card' : 'Job Cards'} &bull; Rs. {m.totalCost.toLocaleString('en-PK')}
+                    <strong>{m.label}:</strong> {m.count} {m.count === 1 ? 'Job Card' : 'Job Cards'} &bull; {formatPkr(m.totalCost)}
                   </Tag>
                 ))}
               </Space>
@@ -3567,7 +3561,7 @@ export const JobCardCreate: React.FC<JobCardCreateProps> = ({
                           </Tag>
                         )}
                         <Tag color={rowCost > 0 ? 'green' : 'default'} style={{ margin: 0, fontSize: 10, flexShrink: 0, fontWeight: 700 }}>
-                          Rs. {rowCost.toLocaleString('en-PK')}
+                          {formatPkr(rowCost)}
                         </Tag>
                         <span
                           style={{

@@ -80,6 +80,7 @@ export class MaintenanceJobCardPart extends SoftDeletableEntity {
    *  - SIN:        issued from Store on this job card (a Store Issue Note was posted)
    *  - LINKED_SIN: an existing posted Store Issue Note line already issued to the machine
    *  - REQUESTED:  not yet available in Store (out of stock / pending procurement); no stock moved
+   *  - CUSTOM:     custom / fabricated part that is not a Store Item; entered rate, no stock moved
    *  - LEGACY:     recorded before the Store integration
    */
   @Column({ name: 'issue_source', type: 'varchar', length: 20, nullable: true })

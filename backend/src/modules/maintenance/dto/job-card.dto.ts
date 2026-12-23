@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsEnum, IsNumber, IsArray, ArrayMaxSize, MaxLength, Min, IsDateString } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsEnum, IsNumber, IsArray, IsBoolean, ArrayMaxSize, MaxLength, Min, IsDateString } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsUuid } from '../../../common/validators';
@@ -248,7 +248,12 @@ export class StartJobCardDto {
 }
 
 export class AddJobCardPartDto {
-  @ApiPropertyOptional({ description: 'Item ID (optional if custom partName is provided)' })
+  @ApiPropertyOptional({ description: 'Custom / fabricated part that is not a Store Item: partName, quantity and unitCost are recorded, no stock moves' })
+  @IsOptional()
+  @IsBoolean()
+  isCustom?: boolean;
+
+  @ApiPropertyOptional({ description: 'Item ID (not used for a custom part)' })
   @IsOptional()
   @IsUuid()
   itemId?: string;
@@ -279,7 +284,7 @@ export class AddJobCardPartDto {
   @IsString()
   uom?: string;
 
-  @ApiPropertyOptional({ description: 'Unit cost in PKR' })
+  @ApiPropertyOptional({ description: 'Entered unit cost in PKR: required for a custom part, otherwise used only when Store holds no cost for the item' })
   @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 4 })

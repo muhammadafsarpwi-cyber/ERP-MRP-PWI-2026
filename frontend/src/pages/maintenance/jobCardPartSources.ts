@@ -113,7 +113,7 @@ export const toStoreStock = (balances: any[]): StoreStock => {
     const onHand = Number(b.onHand ?? b.quantityOnHand ?? 0) || 0;
     const available = Number(b.available ?? b.availableQuantity ?? onHand) || 0;
     const prev: StoreStock[string] = out[id] ?? { onHand: 0, available: 0 };
-    const unitCost = Number(b.averageCost ?? b.unitCost ?? 0) || prev.unitCost;
+    const unitCost = Number(b.averageCost) || Number(b.unitCost) || prev.unitCost;
     out[id] = { onHand: prev.onHand + onHand, available: prev.available + available, unitCost };
   }
   return out;
@@ -150,14 +150,14 @@ export const itemLabel = (i: any, stock: StoreStock | null): string => {
   return s && s.available > 0 ? `${head} — Stock: ${qty(s.available)}${uom ? ` ${uom}` : ''}` : `${head} — Out of stock`;
 };
 
-/** `Item Name · [Code] · Qty 2 Pcs · 12-Dec-2026 · Rs. 1,200 · [SIN-…]`. */
+/** `Item Name · [Code] · Qty 2 Pcs · 12-Dec-2026 · PKR 1,200 · [SIN-…]`. */
 export const sinLineLabel = (l: any): string => {
   const item = l.itemCode ? `${l.itemName || 'Item'} · [${l.itemCode}]` : (l.itemName || 'Item');
   const parts = [
     item,
     `Qty ${qty(Number(l.quantity) || 0)}${l.uomCode ? ` ${unitText(l.uomCode)}` : ''}`,
     l.issueDate ? dayjs(l.issueDate).format('DD-MMM-YYYY') : '',
-    `Rs. ${Number(l.totalCost || 0).toLocaleString('en-PK', { maximumFractionDigits: 2 })}`,
+    `PKR ${Number(l.totalCost || 0).toLocaleString('en-PK', { maximumFractionDigits: 2 })}`,
     l.issueNumber ? `[${l.issueNumber}]` : '',
   ];
   return parts.filter(Boolean).join(' · ');

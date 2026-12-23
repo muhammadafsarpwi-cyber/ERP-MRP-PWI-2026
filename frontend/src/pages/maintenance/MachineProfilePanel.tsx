@@ -5,6 +5,7 @@ import apiService from '../../services/api';
 import { StatusBadge } from '../../components/shared';
 import { label } from './jobCards.types';
 import { formatHoursMinutes } from './machineShiftPlan';
+import { formatPkr } from './jobCardCost';
 
 const { Text } = Typography;
 
@@ -17,6 +18,8 @@ type MachineStats = {
   totalDowntimeMinutes: number;
   avgDowntimeMinutes: number;
   mtbfHours: number;
+  totalCost: number;
+  thisMonthCost: number;
   byType: { breakdown: number; preventive: number; corrective: number; inspection: number; emergency: number };
   recentCards: Record<string, any>[];
 };
@@ -37,7 +40,7 @@ export const MachineProfilePanel: React.FC<{ machineId: string; compact?: boolea
   }, [machineId]);
 
   if (loading || !stats) return null;
-  const { machine, total, approved, inProgress, completed, totalDowntimeMinutes, avgDowntimeMinutes, mtbfHours, byType } = stats;
+  const { machine, total, approved, inProgress, completed, totalDowntimeMinutes, avgDowntimeMinutes, mtbfHours, byType, totalCost, thisMonthCost } = stats;
 
   if (compact) {
     return (
@@ -48,6 +51,10 @@ export const MachineProfilePanel: React.FC<{ machineId: string; compact?: boolea
           {machine.location && <Descriptions.Item label="Location">{machine.location}</Descriptions.Item>}
           <Descriptions.Item label="Status"><StatusBadge status={machine.status} /></Descriptions.Item>
           <Descriptions.Item label="Criticality"><Tag color={machine.criticality === 'CRITICAL' ? 'red' : machine.criticality === 'HIGH' ? 'orange' : machine.criticality === 'LOW' ? 'green' : 'blue'}>{label(machine.criticality)}</Tag></Descriptions.Item>
+          <Descriptions.Item label="Maintenance Cost">
+            <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{formatPkr(totalCost)}</strong>
+            <Text type="secondary" style={{ marginInlineStart: 8, fontVariantNumeric: 'tabular-nums' }}>{formatPkr(thisMonthCost)} this month</Text>
+          </Descriptions.Item>
         </Descriptions>
       </Card>
     );
@@ -65,6 +72,7 @@ export const MachineProfilePanel: React.FC<{ machineId: string; compact?: boolea
         {machine.location && <Descriptions.Item label="Location">{machine.location}</Descriptions.Item>}
         <Descriptions.Item label="Status"><StatusBadge status={machine.status} /></Descriptions.Item>
         <Descriptions.Item label="Criticality"><Tag color={machine.criticality === 'CRITICAL' ? 'red' : machine.criticality === 'HIGH' ? 'orange' : machine.criticality === 'LOW' ? 'green' : 'blue'}>{label(machine.criticality)}</Tag></Descriptions.Item>
+        <Descriptions.Item label="Maintenance Cost"><strong style={{ fontVariantNumeric: 'tabular-nums' }}>{formatPkr(totalCost)}</strong></Descriptions.Item>
       </Descriptions>
       <Row gutter={16} style={{ marginBottom: 16 }}>
         <Col span={6}><Statistic title="Total Jobs" value={total} prefix={<ToolOutlined />} /></Col>

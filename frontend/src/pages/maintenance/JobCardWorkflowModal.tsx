@@ -75,7 +75,19 @@ import { usePermission } from '../../hooks/usePermission';
 import { askReason } from '../../utils/askReason';
 import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { useModalDock } from '../../components/shared/GlobalModalWindows';
-import { confirmJobCardCost } from './jobCardCost';
+import {
+  confirmJobCardCost,
+  formatPkr,
+  LiveLineTotal,
+  partCostColumns,
+  partLineTotal,
+  partsCostOf,
+  partUnitCost,
+  PartSourceSwitch,
+  PartUnitCostInput,
+  storeUnitCost,
+  TotalPartsCostBar,
+} from './jobCardCost';
 import { closeTimeError, defaultCloseTime, downtimeEndMs, JobCardCloseTimeFields } from './jobCardDowntime';
 import { isMaintenanceMaterialItem } from '../../utils/storeItemScope';
 import './jobCardCreate.css';
@@ -461,7 +473,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
 
   // Embedded Parts / Items Request Grid state
   const [gridItemId, setGridItemId] = useState<string>('');
-  const [gridCustomPartName, setGridCustomPartName] = useState<string>('');
+  const [partSource, setPartSource] = useState<'STORE' | 'CUSTOM'>('STORE');
+  const [customPart, setCustomPart] = useState({ name: '', code: '', uom: 'Pcs' });
   const [gridQty, setGridQty] = useState<number>(1);
   const [gridUnitCost, setGridUnitCost] = useState<number | undefined>(undefined);
   const [gridStockStatus, setGridStockStatus] = useState<'IN_STOCK' | 'OUT_OF_STOCK' | 'PENDING_PROCUREMENT'>('IN_STOCK');
@@ -619,15 +632,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     el.scrollTo({ top: ratio * maxScroll, behavior: 'smooth' });
   }, []);
 
-  const totalPartsCost = useMemo(() => {
-    return (cardParts || []).reduce((sum: number, p: any) => {
-      const explicitTotal = Number(p?.totalCost);
-      if (!Number.isNaN(explicitTotal) && explicitTotal > 0) return sum + explicitTotal;
-      const qty = Number(p?.quantity ?? p?.quantityConsumed ?? p?.quantityIssued ?? p?.quantityRequested ?? 1);
-      const unit = Number(p?.unitCost ?? p?.item?.standardCost ?? p?.item?.costPrice ?? 0);
-      return sum + (Number.isNaN(qty * unit) ? 0 : qty * unit);
-    }, 0);
-  }, [cardParts]);
+  const totalPartsCost = useMemo(() => partsCostOf(cardParts), [cardParts]);
 
   // Master Items & Org Options fetching for Spare Parts (via Singleton Cache for 0ms loading)
   useEffect(() => {
@@ -793,9 +798,17 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     [filteredItems, partDivisionId, cardDivisionId, storeStock],
   );
 
-  // Handle selecting an item: auto-fills OEM code, UOM, cost, and checks live store stock
+  // What Store will charge for the selected item; the user enters a rate only when Store holds no cost.
+  const storeCostOf = (itemId: string) => storeUnitCost(storeItemsList.find((i) => i.id === itemId), storeStock?.[itemId]?.unitCost);
+  const gridStoreCost = gridItemId ? storeCostOf(gridItemId) : 0;
+  const gridRate = (partSource === 'STORE' && gridStoreCost) || Number(gridUnitCost || 0);
+  const newPartStoreCost = newPartItemId ? storeCostOf(newPartItemId) : 0;
+  const newPartRate = newPartStoreCost || Number(newPartUnitCost || 0);
+
+  // Handle selecting an item: auto-fills OEM code, UOM, and checks live store stock
   const handleItemSelect = useCallback(async (val?: string) => {
     setNewPartItemId(val || '');
+    setNewPartUnitCost(undefined);
     if (!val) {
       setSelectedItemStock(null);
       return;
@@ -806,10 +819,6 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       setNewPartCode(found.itemCode || found.code || found.partNumber || found.manufacturerPartNumber || '');
       if (unitText(found.baseUom) || unitText(found.uom)) {
         setNewPartUom(unitText(found.baseUom) || unitText(found.uom));
-      }
-      const cost = found.costPrice || found.unitCost || storeStock?.[val]?.unitCost;
-      if (cost) {
-        setNewPartUnitCost(cost);
       }
     }
 
@@ -846,7 +855,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     } finally {
       setLoadingItemStock(false);
     }
-  }, [itemsList, storeStock]);
+  }, [itemsList]);
 
 
   // ── 4-Component Timing Calculation ──────────────────────────────────────
@@ -971,17 +980,17 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     await loadPartSources();
   };
 
-  /** Posts a spare part to the job card (issues a SIN, links a SIN line, or records a request line). */
-  const postJobCardPart = async (body: Record<string, any>, actionLabel = 'Add a spare part'): Promise<boolean> => {
+  /** Posts a part to the job card and returns the saved line with its cost, or null when nothing was saved. */
+  const postJobCardPart = async (body: Record<string, any>, actionLabel = 'Add a spare part'): Promise<any | null> => {
     if (!selectedCardId) {
       message.error('Save the job card before adding spare parts.');
-      return false;
+      return null;
     }
     const adminReason = await lockedCardReason(actionLabel);
-    if (adminReason === undefined) return false;
-    await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/parts`, { ...body, ...(adminReason ? { adminReason } : {}) });
+    if (adminReason === undefined) return null;
+    const res: any = await apiService.post(`${JOB_CARD_BASE}/${selectedCardId}/parts`, { ...body, ...(adminReason ? { adminReason } : {}) });
     await reloadCardParts();
-    return true;
+    return res?.data ?? res ?? {};
   };
 
   const handleLinkIssueLine = async () => {
@@ -1002,7 +1011,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         remarks: gridRemarks.trim() || `Linked to ${line.issueNumber}`,
       }, 'Link a Store Issue Note');
       if (ok) {
-        message.success(`${line.issueNumber} (${line.itemName}) linked to Job Card #${jobCardNo}. No additional stock was deducted.`);
+        message.success(`${line.issueNumber} (${line.itemName}) linked to Job Card #${jobCardNo} at ${formatPkr(partLineTotal(ok))}. No additional stock was deducted.`);
         setGridLinkLineId('');
       }
     } catch (err) {
@@ -1028,10 +1037,14 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       message.error('Quantity must be greater than zero.');
       return;
     }
+    if (!(newPartRate > 0)) {
+      message.error(`Store holds no cost for "${resolvedName}". Enter its unit cost.`);
+      return;
+    }
 
     Modal.confirm({
       title: 'Issue Spare Part from Store?',
-      content: `Issue "${resolvedName}" (Qty: ${newPartQty} ${newPartUom || 'Pcs'}) from the selected Store to Job Card #${jobCardNo}? A Store Issue Note is posted and stock is deducted at valuation cost.`,
+      content: `Issue "${resolvedName}" (Qty: ${newPartQty} ${newPartUom || 'Pcs'}) from the selected Store to Job Card #${jobCardNo}? Estimated cost ${formatPkr(newPartQty * newPartRate)}. A Store Issue Note is posted and stock is deducted at valuation cost.`,
       okText: 'Yes, Issue Part',
       okButtonProps: { style: { backgroundColor: '#2563eb', borderColor: '#2563eb', color: '#ffffff', fontWeight: 600 } },
       cancelText: 'Cancel',
@@ -1046,13 +1059,14 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
             partCode: resolvedCode,
             quantity: newPartQty,
             uom: newPartUom || unitText(selectedItem?.uom) || 'Pcs',
+            unitCost: Number(newPartRate.toFixed(4)),
             stockStatus: 'IN_STOCK',
             remarks: newPartRemarks.trim() || 'Consumed during maintenance repair',
           };
 
           const ok = await postJobCardPart(payload);
           if (!ok) return;
-          message.success(`Spare part "${resolvedName}" issued from Store to Job Card #${jobCardNo}.`);
+          message.success(`Spare part "${resolvedName}" issued from Store to Job Card #${jobCardNo} at ${formatPkr(partLineTotal(ok))}.`);
 
           // Reset form
           setNewPartItemId('');
@@ -1111,13 +1125,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   // Fast Selection & Stock Check for Embedded Parts Grid
   const handleSelectGridItem = (itemId: string) => {
     setGridItemId(itemId || '');
+    setGridUnitCost(undefined);
     const item = storeItemsList.find((i) => i.id === itemId);
     if (item) {
-      setGridCustomPartName(item.name || item.itemName || '');
-      const defaultCost = Number(item.standardCost ?? item.costPrice ?? item.unitCost ?? item.purchasePrice ?? storeStock?.[itemId]?.unitCost ?? 0);
-      if (defaultCost > 0) {
-        setGridUnitCost(defaultCost);
-      }
       const stock = storeStock?.[itemId] || partStockMap[itemId] || {
         onHand: Number(item.onHand ?? item.currentStock ?? 0),
         available: Number(item.available ?? item.onHand ?? item.currentStock ?? 0),
@@ -1132,6 +1142,44 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
   };
 
   // Embedded Parts / Items Request Grid Handlers
+  const handleAddCustomPart = async () => {
+    const name = customPart.name.trim();
+    if (!name) {
+      message.warning('Enter the name of the custom or fabricated part.');
+      return;
+    }
+    if (!(gridQty > 0)) {
+      message.warning('Quantity must be greater than zero.');
+      return;
+    }
+    if (!(gridRate > 0)) {
+      message.warning('Enter the unit cost of the custom or fabricated part.');
+      return;
+    }
+    setGridAdding(true);
+    try {
+      const saved = await postJobCardPart({
+        isCustom: true,
+        partName: name,
+        partCode: customPart.code.trim() || undefined,
+        quantity: Number(gridQty),
+        uom: customPart.uom,
+        unitCost: gridRate,
+        remarks: gridRemarks.trim() || undefined,
+      }, 'Add a custom part');
+      if (!saved) return;
+      message.success(`"${name}" (Qty: ${gridQty} ${customPart.uom}) added to Job Card #${jobCardNo} at ${formatPkr(partLineTotal(saved))}.`);
+      setCustomPart({ name: '', code: '', uom: 'Pcs' });
+      setGridQty(1);
+      setGridUnitCost(undefined);
+      setGridRemarks('');
+    } catch (err) {
+      message.error(errorText(err));
+    } finally {
+      setGridAdding(false);
+    }
+  };
+
   const handleAddPartFromGrid = async () => {
     const selectedItem = storeItemsList.find((i) => i.id === gridItemId);
     if (!selectedItem) {
@@ -1145,6 +1193,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
     const isRequest = gridStockStatus === 'OUT_OF_STOCK' || gridStockStatus === 'PENDING_PROCUREMENT';
     if (!isRequest && !partStoreId) {
       message.warning('Select the Store the spare part is issued from.');
+      return;
+    }
+    if (!isRequest && !(gridRate > 0)) {
+      message.warning('Store holds no cost for this item. Enter its unit cost.');
       return;
     }
 
@@ -1161,6 +1213,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         partCode: pCode || undefined,
         quantity: Number(gridQty),
         uom: pUom,
+        unitCost: isRequest ? undefined : Number(gridRate.toFixed(4)),
         stockStatus: gridStockStatus,
         remarks: gridRemarks.trim() || (isRequest ? 'Awaiting procurement' : 'Fitted during maintenance repair'),
       });
@@ -1168,10 +1221,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       if (isRequest) {
         message.warning(`"${pName}" recorded as ${gridStockStatus.replace(/_/g, ' ').toLowerCase()}. No stock was issued; the job card is on procurement hold.`);
       } else {
-        message.success(`"${pName}" (Qty: ${gridQty} ${pUom}) issued from Store to Job Card #${jobCardNo} at valuation cost.`);
+        message.success(`"${pName}" (Qty: ${gridQty} ${pUom}) issued from Store to Job Card #${jobCardNo} at ${formatPkr(partLineTotal(ok))}.`);
       }
       setGridItemId('');
-      setGridCustomPartName('');
       setGridQty(1);
       setGridUnitCost(undefined);
       setGridStockStatus('IN_STOCK');
@@ -1224,9 +1276,6 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <Tag color="green" style={{ margin: 0, fontWeight: 800, fontSize: 12, padding: '2px 10px', borderRadius: 8 }}>
-              Total Parts Cost: Rs. {totalPartsCost.toLocaleString('en-PK')}
-            </Tag>
             {outOfStockCount > 0 ? (
               <span
                 className="erp-pill-badge erp-pill-badge--warning"
@@ -1246,7 +1295,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           </div>
         </div>
 
-        {/* Embedded High-Density Row Input Bar (Master Item OR Custom Part Name + Qty + Unit Cost Rs.) */}
+        {/* Embedded High-Density Row Input Bar (Master Item OR Custom Part Name + Qty + Unit Cost) */}
         <div
           style={{
             background: 'var(--theme-surface-alt)',
@@ -1258,41 +1307,81 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
         >
           {/* One full-width entry row: fields grow to fill the card and Add stays on the right edge. */}
           <style>{'.jc-qty-center .ant-input-number-input{text-align:center}'}</style>
+          <PartSourceSwitch
+            options={[{ key: 'STORE', label: 'Store Item' }, { key: 'CUSTOM', label: 'Custom / Fabricated Part' }]}
+            value={partSource}
+            onChange={(key) => { setPartSource(key); setGridUnitCost(undefined); }}
+          />
           <div className="jc-parts-entry" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: token.marginSM }}>
-            <div style={{ flex: '1 1 240px', minWidth: 0 }}>
-              <SheetFieldLabel required>Issue From Store</SheetFieldLabel>
-              <Select
-                showSearch
-                className={completionClass(partStoreId)}
-                placeholder={scopedStores.length ? 'Select store...' : noStoreText}
-                style={{ width: '100%' }}
-                value={partStoreId || undefined}
-                onChange={(v) => setPartStoreId(v || '')}
-                optionFilterProp="label"
-                {...widePopup(320)}
-                options={scopedStores.map((st) => ({ value: st.id, label: storeLabel(st) }))}
-              />
-            </div>
+            {partSource === 'CUSTOM' ? (
+              <>
+                <div style={{ flex: '2 1 280px', minWidth: 0 }}>
+                  <SheetFieldLabel required>Part Name</SheetFieldLabel>
+                  <Input
+                    className={completionClass(customPart.name.trim())}
+                    maxLength={255}
+                    placeholder="e.g. Lathe-made drive pin"
+                    value={customPart.name}
+                    onChange={(e) => setCustomPart((prev) => ({ ...prev, name: e.target.value }))}
+                  />
+                </div>
+                <div style={{ flex: '1 1 140px', minWidth: 0 }}>
+                  <SheetFieldLabel>Part Code</SheetFieldLabel>
+                  <Input
+                    maxLength={100}
+                    placeholder="Optional"
+                    value={customPart.code}
+                    onChange={(e) => setCustomPart((prev) => ({ ...prev, code: e.target.value }))}
+                  />
+                </div>
+                <div style={{ flex: '0 0 96px' }}>
+                  <SheetFieldLabel>Unit</SheetFieldLabel>
+                  <Select
+                    style={{ width: '100%' }}
+                    value={customPart.uom}
+                    onChange={(uom) => setCustomPart((prev) => ({ ...prev, uom }))}
+                    options={['Pcs', 'Set', 'Mtr', 'Kg', 'Ltr', 'Roll'].map((uom) => ({ value: uom, label: uom }))}
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div style={{ flex: '1 1 240px', minWidth: 0 }}>
+                  <SheetFieldLabel required>Issue From Store</SheetFieldLabel>
+                  <Select
+                    showSearch
+                    className={completionClass(partStoreId)}
+                    placeholder={scopedStores.length ? 'Select store...' : noStoreText}
+                    style={{ width: '100%' }}
+                    value={partStoreId || undefined}
+                    onChange={(v) => setPartStoreId(v || '')}
+                    optionFilterProp="label"
+                    {...widePopup(320)}
+                    options={scopedStores.map((st) => ({ value: st.id, label: storeLabel(st) }))}
+                  />
+                </div>
 
-            <div style={{ flex: '2 1 320px', minWidth: 0 }}>
-              <SheetFieldLabel required>Store Item / Material</SheetFieldLabel>
-              <Select
-                showSearch
-                allowClear
-                className={completionClass(gridItemId)}
-                placeholder="Search Store Items and materials..."
-                style={{ width: '100%' }}
-                value={gridItemId || undefined}
-                onChange={handleSelectGridItem}
-                filterOption={(input, option) =>
-                  String(option?.label || '').toLowerCase().includes(input.toLowerCase())
-                }
-                {...widePopup(420)}
-                loading={itemListState === 'loading'}
-                notFoundContent={noItemText}
-                options={gridItems.map((i: any) => ({ value: i.id, label: itemLabel(i, storeStock) }))}
-              />
-            </div>
+                <div style={{ flex: '2 1 320px', minWidth: 0 }}>
+                  <SheetFieldLabel required>Store Item / Material</SheetFieldLabel>
+                  <Select
+                    showSearch
+                    allowClear
+                    className={completionClass(gridItemId)}
+                    placeholder="Search Store Items and materials..."
+                    style={{ width: '100%' }}
+                    value={gridItemId || undefined}
+                    onChange={handleSelectGridItem}
+                    filterOption={(input, option) =>
+                      String(option?.label || '').toLowerCase().includes(input.toLowerCase())
+                    }
+                    {...widePopup(420)}
+                    loading={itemListState === 'loading'}
+                    notFoundContent={noItemText}
+                    options={gridItems.map((i: any) => ({ value: i.id, label: itemLabel(i, storeStock) }))}
+                  />
+                </div>
+              </>
+            )}
 
             <div style={{ flex: '0 0 104px' }}>
               <SheetFieldLabel>Qty</SheetFieldLabel>
@@ -1312,27 +1401,37 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
               />
             </div>
 
-            <div style={{ flex: '1 1 210px', minWidth: 210 }}>
-              <SheetFieldLabel>Stock Status</SheetFieldLabel>
-              <Select
-                className="jc-complete"
-                style={{ width: '100%' }}
-                value={gridStockStatus}
-                onChange={(v) => setGridStockStatus(v)}
-                {...widePopup(220)}
-                options={STOCK_STATUS_OPTIONS}
-              />
+            <div style={{ flex: '0 1 150px', minWidth: 130 }}>
+              <SheetFieldLabel required>Unit Cost (PKR)</SheetFieldLabel>
+              <PartUnitCostInput storeCost={partSource === 'STORE' ? gridStoreCost : 0} value={gridUnitCost} onChange={setGridUnitCost} />
             </div>
+
+            {partSource === 'STORE' && (
+              <div style={{ flex: '1 1 210px', minWidth: 210 }}>
+                <SheetFieldLabel>Stock Status</SheetFieldLabel>
+                <Select
+                  className="jc-complete"
+                  style={{ width: '100%' }}
+                  value={gridStockStatus}
+                  onChange={(v) => setGridStockStatus(v)}
+                  {...widePopup(220)}
+                  options={STOCK_STATUS_OPTIONS}
+                />
+              </div>
+            )}
 
             <Button
               type="primary"
               icon={<PlusOutlined />}
               loading={gridAdding}
-              onClick={handleAddPartFromGrid}
+              onClick={partSource === 'CUSTOM' ? handleAddCustomPart : handleAddPartFromGrid}
               style={{ flex: '0 0 auto', marginInlineStart: 'auto', height: 42, minWidth: 104, borderRadius: 8, fontWeight: 700 }}
             >
               Add
             </Button>
+          </div>
+          <div style={{ marginTop: token.marginXS }}>
+            <LiveLineTotal quantity={gridQty} unitCost={gridRate} requested={partSource === 'STORE' && gridStockStatus !== 'IN_STOCK'} />
           </div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: token.marginSM, marginTop: token.marginSM }}>
@@ -1362,7 +1461,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
             </Button>
           </div>
           <div style={{ fontSize: 11, color: 'var(--theme-text-muted)', marginTop: 6 }}>
-            Issued parts post a Store Issue Note at valuation cost (Dr Repairs &amp; Maintenance, Cr Inventory). Linking an existing Store Issue Note does not deduct stock again.
+            Issued parts post a Store Issue Note at valuation cost (Dr Repairs &amp; Maintenance, Cr Inventory). Linking an existing Store Issue Note does not deduct stock again. Custom parts add their cost to the job card only; no stock or ledger entry is posted.
           </div>
         </div>
 
@@ -1410,30 +1509,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                 </span>
               ),
             },
-            {
-              title: 'Unit Cost (Rs.)',
-              key: 'unitCost',
-              width: 110,
-              render: (_: any, r: any) => {
-                const u = Number(r.unitCost ?? r.item?.standardCost ?? 0);
-                return <span style={{ fontSize: 12 }}>Rs. {u.toLocaleString('en-PK')}</span>;
-              },
-            },
-            {
-              title: 'Total Cost (Rs.)',
-              key: 'totalCost',
-              width: 120,
-              render: (_: any, r: any) => {
-                const q = Number(r.quantity ?? r.quantityConsumed ?? r.quantityRequested ?? 1);
-                const u = Number(r.unitCost ?? r.item?.standardCost ?? 0);
-                const tot = Number(r.totalCost) > 0 ? Number(r.totalCost) : q * u;
-                return (
-                  <strong style={{ color: '#10b981', fontSize: 12 }}>
-                    Rs. {tot.toLocaleString('en-PK')}
-                  </strong>
-                );
-              },
-            },
+            ...partCostColumns,
             {
               title: 'Stock Status',
               key: 'stockStatus',
@@ -1456,6 +1532,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                   );
                 }
                 const src = String(r.issueSource || '').toUpperCase();
+                if (src === 'CUSTOM') {
+                  return <span className="erp-pill-badge erp-pill-badge--info" style={{ fontSize: 10 }}>Custom Part</span>;
+                }
                 return (
                   <span className="erp-pill-badge erp-pill-badge--success" style={{ fontSize: 10 }}>
                     {src === 'LINKED_SIN' ? 'Linked SIN' : src === 'SIN' ? 'Issued (SIN)' : 'In Stock (Store)'}{r.issueNumber ? ` ${r.issueNumber}` : ''}
@@ -1480,7 +1559,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
               ) : null,
             },
           ]}
+          scroll={{ x: 820 }}
         />
+        <TotalPartsCostBar parts={cardParts} />
       </div>
     );
   };
@@ -1753,16 +1834,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
 
         <Col xs={24} sm={6}>
           <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
-            Unit Cost (Rs.):
+            Unit Cost (PKR):
           </label>
-          <InputNumber
-            min={0}
-            step={100}
-            style={{ width: '100%' }}
-            placeholder="e.g. 2500"
-            value={newPartUnitCost}
-            onChange={(v) => setNewPartUnitCost(v !== null && v !== undefined ? Number(v) : undefined)}
-          />
+          <PartUnitCostInput storeCost={newPartStoreCost} value={newPartUnitCost} onChange={setNewPartUnitCost} />
         </Col>
 
         <Col xs={24} sm={10}>
@@ -1778,9 +1852,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
       </Row>
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 12 }}>
-        <Tag color="green" style={{ margin: 0, fontWeight: 700 }}>
-          Line Total: Rs. {((Number(newPartUnitCost || 0) * Number(newPartQty || 1)) || 0).toLocaleString('en-PK')}
-        </Tag>
+        <LiveLineTotal quantity={newPartQty} unitCost={newPartRate} />
         <Space size={8}>
           <Button size="small" onClick={() => setShowAddPartInline(false)}>
             Cancel
@@ -2413,13 +2485,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           partCode: p.partCode || (p as any).code || undefined,
           quantity: Number(p.quantity ?? (p as any).quantityConsumed ?? (p as any).quantityRequested ?? 1),
           uom: partUnitText(p),
-          unitCost: p.unitCost !== undefined && p.unitCost !== null ? Number(p.unitCost) : undefined,
-          totalCost:
-            p.totalCost !== undefined && p.totalCost !== null
-              ? Number(p.totalCost)
-              : p.unitCost
-              ? Number(p.unitCost) * Number(p.quantity || 1)
-              : undefined,
+          unitCost: partUnitCost(p) ?? undefined,
+          totalCost: partLineTotal(p),
           stockStatus: p.stockStatus || 'IN_STOCK',
           isProcurementHold: !!p.isProcurementHold,
           delayMinutes: p.delayMinutes || 0,
@@ -2451,13 +2518,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
           partCode: p.partCode || (p as any).code || undefined,
           quantity: Number(p.quantity ?? (p as any).quantityConsumed ?? (p as any).quantityRequested ?? 1),
           uom: partUnitText(p),
-          unitCost: p.unitCost !== undefined && p.unitCost !== null ? Number(p.unitCost) : undefined,
-          totalCost:
-            p.totalCost !== undefined && p.totalCost !== null
-              ? Number(p.totalCost)
-              : p.unitCost
-              ? Number(p.unitCost) * Number(p.quantity || 1)
-              : undefined,
+          unitCost: partUnitCost(p) ?? undefined,
+          totalCost: partLineTotal(p),
           stockStatus: p.stockStatus || 'IN_STOCK',
           isProcurementHold: !!p.isProcurementHold,
           delayMinutes: p.delayMinutes || 0,
@@ -3472,7 +3534,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                       <div
                                         style={{
                                           display: 'grid',
-                                          gridTemplateColumns: 'repeat(4, 1fr)',
+                                          gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))',
                                           gap: 8,
                                           marginBottom: 12,
                                         }}
@@ -3492,6 +3554,10 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                         <div style={{ background: 'var(--theme-surface-alt, #18223c)', padding: '8px 10px', borderRadius: 6, textAlign: 'center' }}>
                                           <div style={{ fontSize: 11, color: 'var(--theme-text-muted)' }}>Breakdowns</div>
                                           <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--maint-danger-fg)' }}>{machineStats.byType?.breakdown || 0}</div>
+                                        </div>
+                                        <div style={{ background: 'var(--theme-surface-alt)', padding: '8px 10px', borderRadius: 6, textAlign: 'center' }}>
+                                          <div style={{ fontSize: 11, color: 'var(--theme-text-muted)' }}>Maintenance Cost</div>
+                                          <div style={{ fontSize: 18, fontWeight: 700, color: token.colorText, fontVariantNumeric: 'tabular-nums' }}>{formatPkr(machineStats.totalCost)}</div>
                                         </div>
                                       </div>
                                     )}
@@ -4370,10 +4436,11 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                               width: 110,
                               render: (_: any, r: any) => (
                                 <Tag color="blue" style={{ fontWeight: 600 }}>
-                                  {r.quantity} {partUnitText(r)}
+                                  {Number(r.quantity)} {partUnitText(r)}
                                 </Tag>
                               ),
                             },
+                            ...partCostColumns,
                             {
                               title: 'Remarks',
                               dataIndex: 'remarks',
@@ -4397,6 +4464,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                             },
                           ]}
                         />
+                        <TotalPartsCostBar parts={cardParts} />
                       </div>
 
                       {/* Section 4: Classification */}
@@ -4595,7 +4663,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                               CONSUMED SPARE PARTS &amp; REPAIR COST SUMMARY:
                             </span>
                             <Tag color="green" style={{ margin: 0, fontWeight: 800 }}>
-                              Total Parts Cost: Rs. {totalPartsCost.toLocaleString('en-PK')}
+                              Total Parts Cost: {formatPkr(totalPartsCost)}
                             </Tag>
                           </div>
                           <div
@@ -4610,8 +4678,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                                 {cardParts.map((p: any, idx: number) => {
                                   const q = Number(p.quantity ?? p.quantityConsumed ?? p.quantityRequested ?? 1);
-                                  const u = Number(p.unitCost ?? p.item?.standardCost ?? 0);
-                                  const tot = Number(p.totalCost) > 0 ? Number(p.totalCost) : q * u;
+                                  const unit = partUnitCost(p);
                                   return (
                                     <div
                                       key={p.id || idx}
@@ -4630,9 +4697,9 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                       </span>
                                       <Space size={8}>
                                         <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
-                                          {q} {partUnitText(p)}
+                                          {q} {partUnitText(p)}{unit === null ? '' : ` × ${formatPkr(unit)}`}
                                         </Tag>
-                                        <strong style={{ color: '#10b981' }}>Rs. {tot.toLocaleString('en-PK')}</strong>
+                                        <strong style={{ color: token.colorText, fontVariantNumeric: 'tabular-nums' }}>{formatPkr(partLineTotal(p))}</strong>
                                       </Space>
                                     </div>
                                   );
@@ -4640,7 +4707,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                               </div>
                             ) : (
                               <span style={{ fontSize: 12, color: 'var(--theme-text-muted)' }}>
-                                No spare parts recorded on this Job Card (Rs. 0).
+                                No spare parts recorded on this Job Card.
                               </span>
                             )}
                           </div>
@@ -4842,64 +4909,7 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                     {showAddPartInline ? 'Cancel Add' : '+ Add Consumed Part'}
                                   </Button>
                                 </div>
-                                {showAddPartInline && (
-                                  <div style={{ background: 'var(--theme-surface-alt, #0f172a)', border: '1px solid var(--theme-border, #2a385f)', borderRadius: 8, padding: 10, marginBottom: 10 }}>
-                                    <Row gutter={[8, 8]}>
-                                      <Col xs={24} sm={16}>
-                                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 2 }}>Item / Part Name *:</label>
-                                        <Select
-                                          showSearch
-                                          allowClear
-                                          size="small"
-                                          style={{ width: '100%' }}
-                                          placeholder="Search item..."
-                                          value={newPartItemId || undefined}
-                                          onChange={(val) => {
-                                            setNewPartItemId(val || '');
-                                            const f = storeItemsList.find((i) => i.id === val);
-                                            if (f) {
-                                              setNewPartName(f.name || f.itemName || '');
-                                              setNewPartCode(f.itemCode || f.code || '');
-                                              if (unitText(f.uom)) setNewPartUom(unitText(f.uom));
-                                            }
-                                          }}
-                                          optionFilterProp="label"
-                                          {...widePopup(420)}
-                                          notFoundContent={noItemText}
-                                          options={gridItems.map((i) => ({ value: i.id, label: itemLabel(i, storeStock) }))}
-                                        />
-                                      </Col>
-                                      <Col xs={24}>
-                                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 2 }}>Issue From Store *:</label>
-                                        <Select
-                                          size="small"
-                                          style={{ width: '100%' }}
-                                          placeholder={scopedStores.length ? 'Select store...' : noStoreText}
-                                          value={partStoreId || undefined}
-                                          onChange={(v) => setPartStoreId(v || '')}
-                                          optionFilterProp="label"
-                                          {...widePopup(320)}
-                                          options={scopedStores.map((st) => ({ value: st.id, label: storeLabel(st) }))}
-                                        />
-                                      </Col>
-                                      <Col xs={12} sm={4}>
-                                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 2 }}>Qty:</label>
-                                        <InputNumber size="small" min={0.1} style={{ width: '100%' }} value={newPartQty} onChange={(v) => setNewPartQty(v || 1)} />
-                                      </Col>
-                                      <Col xs={12} sm={4}>
-                                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 2 }}>UOM:</label>
-                                        <Select size="small" style={{ width: '100%' }} value={newPartUom} onChange={(v) => setNewPartUom(v)} options={[{ value: 'Pcs', label: 'Pcs' }, { value: 'Mtr', label: 'Mtr' }, { value: 'Kg', label: 'Kg' }, { value: 'Set', label: 'Set' }, { value: 'Ltr', label: 'Ltr' }]} />
-                                      </Col>
-                                      <Col xs={24}>
-                                        <Input size="small" placeholder="Remarks..." value={newPartRemarks} onChange={(e) => setNewPartRemarks(e.target.value)} />
-                                      </Col>
-                                    </Row>
-                                    <div style={{ marginTop: 8, display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                                      <Button size="small" onClick={() => setShowAddPartInline(false)}>Cancel</Button>
-                                      <Button size="small" type="primary" loading={addingPart} style={{ backgroundColor: '#2563eb', color: '#ffffff' }} onClick={handleAddConsumedPart}>Save</Button>
-                                    </div>
-                                  </div>
-                                )}
+                                {showAddPartInline && renderAddPartInlineForm()}
                                 <Table
                                   size="small"
                                   rowKey="id"
@@ -4908,7 +4918,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                                   locale={{ emptyText: 'No spare parts logged.' }}
                                   columns={[
                                     { title: 'Part', dataIndex: 'partName', render: (v, r) => <div><strong>{v}</strong>{r.partCode && <div style={{ fontSize: 10, color: 'var(--theme-text-muted)' }}>{r.partCode}</div>}</div> },
-                                    { title: 'Qty', key: 'q', width: 90, render: (_, r) => <Tag color="blue">{r.quantity} {partUnitText(r)}</Tag> },
+                                    { title: 'Qty', key: 'q', width: 90, render: (_, r) => <Tag color="blue">{Number(r.quantity)} {partUnitText(r)}</Tag> },
+                                    ...partCostColumns,
                                     { title: 'Remarks', dataIndex: 'remarks', render: (v) => v || '—' },
                                     { title: '', key: 'd', width: 40, render: (_, r) => <Button type="text" danger size="small" icon={<DeleteOutlined />} onClick={() => handleRemovePart(r.id)} /> },
                                   ]}
@@ -5215,26 +5226,25 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                           CONSUMED SPARE PARTS ({cardParts.length})
                         </div>
                         <Tag color="green" style={{ margin: 0, fontWeight: 800, fontSize: 11 }}>
-                          Total: Rs. {totalPartsCost.toLocaleString('en-PK')}
+                          Total: {formatPkr(totalPartsCost)}
                         </Tag>
                       </div>
                       {cardParts.length > 0 ? (
                         <Space wrap size={4}>
                           {cardParts.map((p: any, idx: number) => {
                             const q = Number(p.quantity ?? p.quantityConsumed ?? p.quantityRequested ?? 1);
-                            const u = Number(p.unitCost ?? p.item?.standardCost ?? 0);
-                            const tot = Number(p.totalCost) > 0 ? Number(p.totalCost) : q * u;
+                            const tot = partLineTotal(p);
                             return (
                               <Tag key={p.id || idx} color="cyan" style={{ margin: 0, fontSize: 11 }}>
                                 {fieldText(p.partName) || fieldText(p.item) || 'Part'} &times; {q} {partUnitText(p, '')}
-                                {tot > 0 ? ` (Rs. ${tot.toLocaleString('en-PK')})` : ''}
+                                {tot > 0 ? ` (${formatPkr(tot)})` : ''}
                               </Tag>
                             );
                           })}
                         </Space>
                       ) : (
                         <div style={{ fontSize: 11, color: 'var(--theme-text-muted)' }}>
-                          No spare parts recorded yet (Rs. 0)
+                          No spare parts recorded yet
                         </div>
                       )}
                     </div>

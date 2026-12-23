@@ -1,11 +1,12 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { App as AntApp, Button, Card, Descriptions, Empty, Form, Input, InputNumber, Modal, Radio, Select, Space, Table, Tag, Typography } from 'antd';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { App as AntApp, Button, Card, Descriptions, Empty, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import { PlusOutlined, DeleteOutlined, ShoppingCartOutlined } from '@ant-design/icons';
 import apiService from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import { askReason } from '../../utils/askReason';
 import { isMaintenanceMaterialItem } from '../../utils/storeItemScope';
 import { errorText } from './jobCards.types';
+import { formatPkr, LiveLineTotal, partCostColumns, partLineTotal, PartSourceSwitch, PartUnitCostInput, storeUnitCost, TotalPartsCostBar } from './jobCardCost';
 
 type SparePart = Record<string, any>;
 type StockInfo = { balances: any[]; totalOnHand: number; totalReserved: number; totalAvailable: number };
@@ -31,10 +32,22 @@ export const SparePartsPanel: React.FC<{
   const [form] = Form.useForm();
   const [submitting, setSubmitting] = useState(false);
   const [stockInfo, setStockInfo] = useState<StockInfo | null>(null);
-  const [mode, setMode] = useState<'ISSUE' | 'LINK'>('ISSUE');
+  const stockRequest = useRef(0);
+  const [mode, setMode] = useState<'ISSUE' | 'CUSTOM' | 'LINK'>('ISSUE');
   const [stores, setStores] = useState<any[]>([]);
   const [linkableLines, setLinkableLines] = useState<any[]>([]);
   const [storeItems, setStoreItems] = useState<any[]>([]);
+
+  const itemId = Form.useWatch('itemId', form);
+  const storeId = Form.useWatch('storeId', form);
+  const quantity = Form.useWatch('quantity', form);
+  const enteredCost = Form.useWatch('unitCost', form);
+  const store = stores.find((st: any) => st.id === storeId);
+  const balance = stockInfo?.balances.find((b: any) => b.warehouseId === store?.warehouseId && (Number(b.averageCost) || Number(b.unitCost)) > 0);
+  const storeCost = mode === 'ISSUE' && itemId
+    ? storeUnitCost(storeItems.find((i: any) => i.id === itemId), Number(balance?.averageCost) || Number(balance?.unitCost))
+    : 0;
+  const unitCost = storeCost || Number(enteredCost || 0);
 
   const locked = LOCKED_STATUSES.includes(String(status || '').toUpperCase());
   const canChange = isEditable && can('maintenance.job_card.update') && (!locked || isAdmin);
@@ -82,12 +95,13 @@ export const SparePartsPanel: React.FC<{
   };
 
   const checkStock = async (itemId: string) => {
+    const request = ++stockRequest.current;
     if (!itemId || !companyId) { setStockInfo(null); return; }
     try {
       const result = await apiService.get<any>(`${BASE}/stock-check`, { companyId, itemId });
-      setStockInfo(result);
+      if (request === stockRequest.current) setStockInfo(result);
     } catch {
-      setStockInfo(null);
+      if (request === stockRequest.current) setStockInfo(null);
     }
   };
 
@@ -108,7 +122,7 @@ export const SparePartsPanel: React.FC<{
   };
 
   const addPart = async (values: any) => {
-    const adminReason = await overrideReason(mode === 'LINK' ? 'Link a Store Issue Note' : 'Add a spare part');
+    const adminReason = await overrideReason(mode === 'LINK' ? 'Link a Store Issue Note' : 'Add a part');
     if (adminReason === undefined) return;
     setSubmitting(true);
     try {
@@ -124,6 +138,16 @@ export const SparePartsPanel: React.FC<{
           quantity: Number(line.quantity),
           remarks: values.remarks || `Linked to ${line.issueNumber}`,
         };
+      } else if (mode === 'CUSTOM') {
+        body = {
+          isCustom: true,
+          partName: values.partName.trim(),
+          partCode: values.partCode?.trim() || undefined,
+          quantity: values.quantity,
+          uom: values.uom || 'Pcs',
+          unitCost,
+          remarks: values.remarks || undefined,
+        };
       } else {
         const item = storeItems.find((i: any) => i.id === values.itemId);
         body = {
@@ -132,12 +156,17 @@ export const SparePartsPanel: React.FC<{
           partName: item?.name || item?.itemName,
           partCode: item?.itemCode || undefined,
           quantity: values.quantity,
+          unitCost: Number(unitCost.toFixed(4)),
           stockStatus: 'IN_STOCK',
           remarks: values.remarks || undefined,
         };
       }
-      await apiService.post(`${BASE}/${jobCardId}/parts`, { ...body, ...(adminReason ? { adminReason } : {}) });
-      message.success(mode === 'LINK' ? 'Store Issue Note linked. No additional stock was deducted.' : 'Spare part issued from Store at valuation cost.');
+      const res: any = await apiService.post(`${BASE}/${jobCardId}/parts`, { ...body, ...(adminReason ? { adminReason } : {}) });
+      const cost = formatPkr(partLineTotal(res?.data ?? res));
+      message.success(
+        mode === 'LINK' ? `Store Issue Note linked at ${cost}. No additional stock was deducted.`
+          : mode === 'CUSTOM' ? `Custom part added at ${cost}.` : `Spare part issued from Store at ${cost}.`,
+      );
       setAddOpen(false);
       form.resetFields();
       setStockInfo(null);
@@ -189,27 +218,19 @@ export const SparePartsPanel: React.FC<{
         </Space>
       ),
     },
-    { title: 'Quantity', dataIndex: 'quantity', render: (v: number) => <Tag>{v}</Tag> },
+    { title: 'Quantity', dataIndex: 'quantity', render: (v: number) => <Tag>{Number(v)}</Tag> },
     {
       title: 'UOM',
       render: (_: any, r: SparePart) => r.uom?.code || r.uomCode || '—',
     },
-    {
-      title: 'Unit Cost',
-      dataIndex: 'unitCost',
-      render: (v: number) => v ? `Rs. ${Number(v).toLocaleString()}` : '—',
-    },
-    {
-      title: 'Total Cost',
-      dataIndex: 'totalCost',
-      render: (v: number) => v ? <Typography.Text type="success">Rs. {Number(v).toLocaleString()}</Typography.Text> : '—',
-    },
+    ...partCostColumns,
     {
       title: 'Source',
       render: (_: any, r: SparePart) => {
         const src = String(r.issueSource || '').toUpperCase();
         if (src === 'SIN') return <Tag color="blue">{r.issueNumber || 'Store Issue Note'}</Tag>;
         if (src === 'LINKED_SIN') return <Tag color="purple">{r.issueNumber ? `Linked ${r.issueNumber}` : 'Linked SIN'}</Tag>;
+        if (src === 'CUSTOM') return <Tag color="cyan">Custom Part</Tag>;
         if (src === 'REQUESTED') return <Tag color="orange">Requested</Tag>;
         return <Tag>{r.issuedFromWarehouse?.name || 'Legacy'}</Tag>;
       },
@@ -236,7 +257,25 @@ export const SparePartsPanel: React.FC<{
       : []),
   ];
 
-  const totalCost = parts.reduce((sum, p) => sum + Number(p.totalCost || 0), 0);
+  const quantityAndCost = (quantityLabel: string) => (
+    <>
+      <Space size={16} align="start" wrap>
+        <Form.Item name="quantity" label={quantityLabel} rules={[{ required: true, message: 'Quantity is required' }]} style={{ width: 180 }}>
+          <InputNumber min={0.0001} step={1} style={{ width: '100%' }} />
+        </Form.Item>
+        <Form.Item
+          name="unitCost"
+          label="Unit Cost (PKR)"
+          required
+          style={{ width: 180 }}
+          rules={[{ validator: () => (unitCost > 0 ? Promise.resolve() : Promise.reject(new Error('Enter the unit cost'))) }]}
+        >
+          <PartUnitCostInput storeCost={storeCost} />
+        </Form.Item>
+      </Space>
+      <LiveLineTotal quantity={quantity} unitCost={unitCost} />
+    </>
+  );
 
   return (
     <Card
@@ -257,37 +296,27 @@ export const SparePartsPanel: React.FC<{
         pagination={false}
         size="small"
         locale={{ emptyText: <Empty description="No spare parts recorded" /> }}
-        summary={() => parts.length > 0 ? (
-          <Table.Summary.Row>
-            <Table.Summary.Cell index={0} colSpan={3}>
-              <Typography.Text strong>Total ({parts.length} items)</Typography.Text>
-            </Table.Summary.Cell>
-            <Table.Summary.Cell index={3} colSpan={2}>
-              <Typography.Text type="success" strong>Rs. {totalCost.toLocaleString()}</Typography.Text>
-            </Table.Summary.Cell>
-          </Table.Summary.Row>
-        ) : null}
+        scroll={{ x: 900 }}
       />
+      <TotalPartsCostBar parts={parts} />
 
       <Modal
-        title="Add Spare Part"
+        title="Add Part"
         open={addOpen}
         confirmLoading={submitting}
-        okText={mode === 'LINK' ? 'Link SIN' : 'Issue from Store'}
+        okText={mode === 'LINK' ? 'Link SIN' : mode === 'CUSTOM' ? 'Add Custom Part' : 'Issue from Store'}
         onCancel={() => { setAddOpen(false); setStockInfo(null); }}
         onOk={() => form.submit()}
         width={640}
       >
-        <Radio.Group
-          value={mode}
-          onChange={(e) => { setMode(e.target.value); form.resetFields(); setStockInfo(null); }}
-          optionType="button"
-          buttonStyle="solid"
-          style={{ marginBottom: 16 }}
+        <PartSourceSwitch
           options={[
-            { value: 'ISSUE', label: 'Issue from Store' },
-            { value: 'LINK', label: `Link Existing SIN (${linkableLines.length})` },
+            { key: 'ISSUE', label: 'Issue from Store' },
+            { key: 'CUSTOM', label: 'Custom / Fabricated Part' },
+            { key: 'LINK', label: `Link Existing SIN (${linkableLines.length})` },
           ]}
+          value={mode}
+          onChange={(key) => { setMode(key); form.resetFields(); setStockInfo(null); }}
         />
         <Form form={form} layout="vertical" onFinish={addPart}>
           {mode === 'ISSUE' ? (
@@ -308,7 +337,7 @@ export const SparePartsPanel: React.FC<{
                   showSearch
                   optionFilterProp="label"
                   placeholder="Search Store Items and materials"
-                  onChange={(v: string) => checkStock(v)}
+                  onChange={(v: string) => { form.setFieldValue('unitCost', undefined); setStockInfo(null); void checkStock(v); }}
                   options={storeItems.map((i: any) => ({
                     value: i.id,
                     label: `${i.itemCode ? `[${i.itemCode}] ` : ''}${i.name || i.itemName}`,
@@ -328,11 +357,25 @@ export const SparePartsPanel: React.FC<{
                 </Descriptions>
               )}
 
-              <Form.Item name="quantity" label="Quantity (base UOM)" rules={[{ required: true, message: 'Quantity is required' }]} style={{ width: 180 }}>
-                <InputNumber min={0.0001} step={1} style={{ width: '100%' }} />
-              </Form.Item>
-              <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
+              {quantityAndCost('Quantity (base UOM)')}
+              <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
                 A Store Issue Note is posted at valuation cost (Dr Repairs &amp; Maintenance, Cr Inventory).
+              </Typography.Paragraph>
+            </>
+          ) : mode === 'CUSTOM' ? (
+            <>
+              <Form.Item name="partName" label="Part Name" rules={[{ required: true, whitespace: true, message: 'Enter the part name' }]}>
+                <Input maxLength={255} placeholder="e.g. Lathe-made drive pin" />
+              </Form.Item>
+              <Space size={16} align="start" wrap>
+                <Form.Item name="partCode" label="Part Code"><Input maxLength={100} placeholder="Optional" /></Form.Item>
+                <Form.Item name="uom" label="Unit" initialValue="Pcs" style={{ width: 110 }}>
+                  <Select options={['Pcs', 'Set', 'Mtr', 'Kg', 'Ltr', 'Roll'].map((uom) => ({ value: uom, label: uom }))} />
+                </Form.Item>
+              </Space>
+              {quantityAndCost('Quantity')}
+              <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
+                The cost is added to the job card only. No stock or ledger entry is posted.
               </Typography.Paragraph>
             </>
           ) : (
@@ -343,7 +386,7 @@ export const SparePartsPanel: React.FC<{
                 placeholder={linkableLines.length ? 'Posted SIN lines issued to this machine' : 'No unlinked Store Issue Note lines for this machine'}
                 options={linkableLines.map((l: any) => ({
                   value: l.lineId,
-                  label: `${l.issueNumber} • ${l.itemCode ? `[${l.itemCode}] ` : ''}${l.itemName} • Qty ${Number(l.quantity)} ${l.uomCode || ''} • Rs. ${Number(l.totalCost || 0).toLocaleString()}`,
+                  label: `${l.issueNumber} • ${l.itemCode ? `[${l.itemCode}] ` : ''}${l.itemName} • Qty ${Number(l.quantity)} ${l.uomCode || ''} • ${formatPkr(l.totalCost)}`,
                 }))}
               />
             </Form.Item>

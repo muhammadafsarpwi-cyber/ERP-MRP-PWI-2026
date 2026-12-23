@@ -5,7 +5,7 @@ import {
 } from 'antd';
 import {
   PlusOutlined, ReloadOutlined, DownloadOutlined,
-  FilePdfOutlined, PrinterOutlined, CaretDownOutlined, ImportOutlined,
+  FileExcelOutlined, FilePdfOutlined, PrinterOutlined, CaretDownOutlined, ImportOutlined,
   EyeOutlined, DeleteOutlined, PlayCircleOutlined, CheckCircleOutlined, TeamOutlined,
   AppstoreOutlined, ToolOutlined, AuditOutlined, RollbackOutlined,
   EditOutlined, StopOutlined, CloseCircleOutlined, UndoOutlined, ClockCircleOutlined, UnorderedListOutlined,
@@ -13,8 +13,6 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import apiService from '../../services/api';
 import FilterToolbarLead from '../../components/shared/FilterToolbarLead';
 import CardSelectDropdown from '../../components/dashboard/CardSelectDropdown';
@@ -22,7 +20,8 @@ import dayjs from 'dayjs';
 import { StatusBadge, PriorityBadge, MaintenanceTypeBadge, ERPTable, GlobalLoading } from '../../components/shared';
 import { usePermission } from '../../hooks/usePermission';
 import { askReason } from '../../utils/askReason';
-import { confirmJobCardCost } from './jobCardCost';
+import { confirmJobCardCost, formatPkr, partsCostOf } from './jobCardCost';
+import { exportSheets, type Mode } from '../../components/maintenanceDashboard/report';
 import { TimeMetricsInline } from './JobCardTimeBreakdown';
 import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { downtimeEndMs, jobCardDowntimeMinutes } from './jobCardDowntime';
@@ -92,6 +91,7 @@ const COLUMN_META: Record<string, { label: string }> = {
   job: { label: 'Job Card' },
   machine: { label: 'Machine' },
   downtime: { label: 'Downtime / Elapsed' },
+  partsCost: { label: 'Total Parts Cost' },
   complaint: { label: 'Complaint' },
   type: { label: 'Type' },
   priority: { label: 'Priority' },
@@ -367,6 +367,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
     machine: true,
     downtime: true,
     timeBreakdown: true,
+    partsCost: true,
     complaint: true,
     type: true,
     priority: true,
@@ -1107,11 +1108,11 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
     try {
       const dataList = await buildExportRows();
       if (!dataList.length) { message.info('No job cards to export'); return; }
-      const header = ['Job Card No', 'Machine', 'Machine Code', 'Complaint', 'Maintenance Type', 'Priority', 'Technicians', 'Department', 'Status', 'Requested', 'Work Completed / Closed', 'Downtime'];
+      const header = ['Job Card No', 'Machine', 'Machine Code', 'Complaint', 'Maintenance Type', 'Priority', 'Technicians', 'Department', 'Status', 'Requested', 'Work Completed / Closed', 'Downtime', 'Total Parts Cost (PKR)'];
       const esc = (v: any) => { const s = v == null ? '' : String(v); return `"${s.replace(/"/g, '""')}"`; };
       const lines = dataList.map(r => {
         const m = machineDisplay(r);
-        return [r.jobCardNo, m.name, m.code, r.complaint, r.maintenanceType, r.priority, technicianNames(r), r.assignedDepartment?.name || '', r.currentStatus, pktText(r.requestedAt), ...exportTimes(r)].map(esc).join(',');
+        return [r.jobCardNo, m.name, m.code, r.complaint, r.maintenanceType, r.priority, technicianNames(r), r.assignedDepartment?.name || '', r.currentStatus, pktText(r.requestedAt), ...exportTimes(r), partsCostOf(r.parts).toFixed(2)].map(esc).join(',');
       });
       const blob = new Blob(['\uFEFF' + [header.join(','), ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
@@ -1122,61 +1123,30 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
     } catch (e) { message.error(errorText(e)); }
   };
 
-  const exportPdf = async () => {
+  /** Excel, PDF and Print View share one sheet, so all three always show the same rows and total. */
+  const exportReport = async (mode: Mode) => {
     try {
       const dataList = await buildExportRows();
       if (!dataList.length) { message.info('No job cards to export'); return; }
-      const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
-      doc.setFontSize(14);
-      doc.text('Maintenance Job Cards', 40, 40);
-      doc.setFontSize(9);
-      doc.setTextColor(120);
-      doc.text(`Generated ${pktText(Date.now())} \u00B7 ${dataList.length} record(s)`, 40, 55);
-      const head = [['Job Card No', 'Machine', 'Code', 'Complaint', 'Type', 'Priority', 'Assigned To', 'Department', 'Status', 'Requested', 'Completed / Closed', 'Downtime']];
-      const body = dataList.map(r => {
+      const columns = ['Job Card No', 'Machine', 'Code', 'Complaint', 'Type', 'Priority', 'Assigned To', 'Department', 'Status', 'Requested', 'Completed / Closed', 'Downtime', 'Total Parts Cost (PKR)'];
+      const rows = dataList.map(r => {
         const m = machineDisplay(r);
         return [
-          String(r.jobCardNo || ''),
-          m.name,
-          m.code,
-          String(r.complaint || ''),
-          label(r.maintenanceType).replace(/_/g, ' '),
-          String(r.priority || ''),
-          technicianNames(r),
-          r.assignedDepartment?.name || '',
-          label(r.currentStatus).replace(/_/g, ' '),
-          pktText(r.requestedAt),
-          ...exportTimes(r),
+          String(r.jobCardNo || ''), m.name, m.code, String(r.complaint || ''), label(r.maintenanceType), String(r.priority || ''),
+          technicianNames(r), r.assignedDepartment?.name || '', label(r.currentStatus), pktText(r.requestedAt), ...exportTimes(r),
+          Number(partsCostOf(r.parts).toFixed(2)),
         ];
-
       });
-      autoTable(doc, { head, body, startY: 70, styles: { fontSize: 8, cellPadding: 4 }, headStyles: { fillColor: [31, 41, 55], textColor: 255 }, alternateRowStyles: { fillColor: [245, 245, 245] } });
-      const pageCount = (doc as any).internal.getNumberOfPages();
-      for (let i = 1; i <= pageCount; i += 1) {
-        doc.setPage(i);
-        doc.setFontSize(8);
-        doc.setTextColor(120);
-        doc.text(`Page ${i} of ${pageCount}`, doc.internal.pageSize.getWidth() - 40, doc.internal.pageSize.getHeight() - 20, { align: 'right' });
-      }
-      doc.save(`maintenance-job-cards-${new Date().toISOString().slice(0, 10)}.pdf`);
-      message.success(`Exported ${dataList.length} job cards to PDF`);
+      const total = Number(dataList.reduce((sum, r) => sum + partsCostOf(r.parts), 0).toFixed(2));
+      await exportSheets(
+        mode,
+        [{ name: 'Job Cards', columns, rows, totals: [['Total', ...Array(columns.length - 2).fill(''), total]] }],
+        `Generated ${pktText(Date.now())} · ${dataList.length} record(s)`,
+        'Maintenance Job Cards',
+        `maintenance-job-cards-${dayjs().format('YYYY-MM-DD')}`,
+      );
+      if (mode !== 'print') message.success(`Exported ${dataList.length} job cards to ${mode === 'excel' ? 'Excel' : 'PDF'}`);
     } catch (e) { message.error(errorText(e)); }
-  };
-
-  const printWindow = async () => {
-    const dataList = (await buildExportRows()).slice(0, 500);
-    if (!dataList.length) { message.info('No job cards to export'); return; }
-    const rowHtml = dataList.map(r => {
-      const m = machineDisplay(r);
-      const [closedText, downtimeText] = exportTimes(r);
-      return `<tr><td>${(r.jobCardNo || '').replace(/[<>&]/g, '')}</td><td>${m.name.replace(/[<>&]/g, '')}</td><td>${m.code.replace(/[<>&]/g, '')}</td><td>${(r.complaint || '').replace(/[<>&]/g, '')}</td><td>${(r.maintenanceType || '').replace(/_/g, ' ')}</td><td>${(r.priority || '').replace(/[<>&]/g, '')}</td><td>${technicianNames(r).replace(/[<>&]/g, '')}</td><td>${((r.assignedDepartment?.name) || '').replace(/[<>&]/g, '')}</td><td>${(r.currentStatus || '').replace(/_/g, ' ')}</td><td>${pktText(r.requestedAt)}</td><td>${closedText}</td><td>${downtimeText.replace('<', '&lt;')}</td></tr>`;
-    }).join('');
-    const html = `<!doctype html><html><head><title>Maintenance Job Cards</title><style>body{font-family:Arial,sans-serif;margin:24px}h1{font-size:20px;margin-bottom:4px}p{color:#555;margin-bottom:16px}table{border-collapse:collapse;width:100%;font-size:12px}th,td{border:1px solid #ccc;padding:6px 8px;text-align:left}th{background:#f0f0f0}th,tbody tr:nth-child(even){background:#fafafa}@media print{@page{size:landscape;margin:12mm}}</style></head><body><h1>Maintenance Job Cards</h1><p>Generated ${pktText(Date.now())} · ${dataList.length} record(s)</p><table><thead><tr><th>Job Card No</th><th>Machine</th><th>Code</th><th>Complaint</th><th>Type</th><th>Priority</th><th>Technicians</th><th>Department</th><th>Status</th><th>Requested</th><th>Completed / Closed</th><th>Downtime</th></tr></thead><tbody>${rowHtml}</tbody></table><script>window.onload=function(){window.print();}</script></body></html>`;
-    const blob = new Blob([html], { type: 'text/html' });
-    const url = URL.createObjectURL(blob);
-    const w = window.open(url, '_blank');
-    if (!w) message.warning('Popup blocked — please allow popups for this site to print.');
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
   };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1232,11 +1202,6 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
     {
       title: 'Job Card', key: 'job', width: isMobile ? 130 : 155, fixed: isMobile ? undefined : 'left',
       render: (_: any, r: JobCard) => {
-        const partsArr = Array.isArray((r as any).parts) ? (r as any).parts : [];
-        const partsCost = partsArr.reduce((acc: number, p: any) => {
-          const lineTotal = Number(p.totalCost) || (Number(p.quantity || 0) * Number(p.unitCost || 0));
-          return acc + (Number.isFinite(lineTotal) ? lineTotal : 0);
-        }, 0);
         return (
           <div className="jc-id-cell">
             <a
@@ -1258,11 +1223,6 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
             )}
             <div className="jc-sub-date" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <span>{r.requestedAt ? new Date(r.requestedAt).toLocaleDateString() : '—'}</span>
-              {partsCost > 0 && (
-                <Tag color="green" style={{ margin: 0, fontSize: 10, lineHeight: '16px', padding: '0 5px', fontWeight: 700 }}>
-                  Rs. {partsCost.toLocaleString()}
-                </Tag>
-              )}
             </div>
           </div>
         );
@@ -1292,6 +1252,13 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
     {
       title: 'Time Breakdown', key: 'timeBreakdown', width: isMobile ? 160 : 180,
       render: (_: any, r: JobCard) => <TimeMetricsInline metrics={(r as any).timeMetrics} />,
+    },
+    {
+      title: 'Total Parts Cost', key: 'partsCost', width: 140, align: 'right',
+      sorter: (a, b) => partsCostOf(a.parts) - partsCostOf(b.parts),
+      render: (_: any, r: JobCard) => (
+        <strong style={{ fontVariantNumeric: 'tabular-nums', color: token.colorText }}>{formatPkr(partsCostOf(r.parts))}</strong>
+      ),
     },
     {
       title: 'Complaint', dataIndex: 'complaint', key: 'complaint', width: isMobile ? 180 : 240, ellipsis: true,
@@ -1459,9 +1426,10 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
   const { setHeaderActions, clearHeaderActions } = useHeaderActions.getState();
   const canCreate = can(USER_PERMISSIONS.create);
   const exportMenuItems = [
-    { key: 'csv', label: 'Export CSV', icon: <FilePdfOutlined />, onClick: exportCsv },
-    { key: 'pdf', label: 'Export PDF', icon: <FilePdfOutlined />, onClick: exportPdf },
-    { key: 'print', label: 'Print', icon: <PrinterOutlined />, onClick: printWindow },
+    { key: 'excel', label: 'Export Excel', icon: <FileExcelOutlined />, onClick: () => void exportReport('excel') },
+    { key: 'pdf', label: 'Export PDF', icon: <FilePdfOutlined />, onClick: () => void exportReport('pdf') },
+    { key: 'print', label: 'Print View', icon: <PrinterOutlined />, onClick: () => void exportReport('print') },
+    { key: 'csv', label: 'Export CSV', icon: <DownloadOutlined />, onClick: exportCsv },
   ];
   const importMenuItems = [
     { key: 'import', label: importing ? 'Importing...' : 'Import from CSV', icon: <ImportOutlined />, disabled: importing, onClick: () => { if (!importing) triggerImport(); } },
@@ -1808,11 +1776,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
             const deptName = (r.assignedDepartment && (r.assignedDepartment.name || r.assignedDepartment.departmentCode)) || '—';
             const action = nextActionOf(r);
             const nxtLabel = NEXT_ACTION_LABEL[r.currentStatus] || (action || {}).label || '';
-            const partsArr = Array.isArray((r as any).parts) ? (r as any).parts : [];
-            const partsCost = partsArr.reduce((acc: number, p: any) => {
-              const lineTotal = Number(p.totalCost) || (Number(p.quantity || 0) * Number(p.unitCost || 0));
-              return acc + (Number.isFinite(lineTotal) ? lineTotal : 0);
-            }, 0);
+            const partsCost = partsCostOf(r.parts);
 
             const isSelectable = isStartedQueue
               ? ['OPEN', 'ASSIGNED'].includes(r.currentStatus)
@@ -1888,7 +1852,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
                           <span>{r.requestedAt ? dayjs(r.requestedAt).format('DD MMM YYYY · HH:mm') : '—'}</span>
                           {partsCost > 0 && (
                             <Tag color="green" style={{ margin: 0, fontSize: 10, lineHeight: '16px', padding: '0 5px', fontWeight: 700 }}>
-                              Rs. {partsCost.toLocaleString()}
+                              {formatPkr(partsCost)}
                             </Tag>
                           )}
                         </div>
@@ -2429,7 +2393,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
               columns={visibleColumns}
               dataSource={displayRows}
               pagination={false}
-              scroll={{ x: isMobile ? 1050 : 1300 }}
+              scroll={{ x: isMobile ? 1190 : 1440 }}
               loading={false}
               onRow={(record: JobCard) => ({
                 onClick: (e: React.MouseEvent) => {

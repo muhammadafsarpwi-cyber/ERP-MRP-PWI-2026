@@ -16,7 +16,7 @@ import './maintTheme.css';
 import { ShiftPlanHint } from './machineShiftPlan';
 import { downtimeEndMs, formatDowntimeWords, jobCardDowntimeMinutes } from './jobCardDowntime';
 import { TimeMetricsPanel, JobCardTimeMetrics } from './JobCardTimeBreakdown';
-import { fetchJobCardCost, formatRs, sourceTag, JobCardCostSummary } from './jobCardCost';
+import { fetchJobCardCost, formatPkr, partCostColumns, partLineTotal, partsCostOf, sourceTag, JobCardCostSummary } from './jobCardCost';
 
 const { Text } = Typography;
 
@@ -263,16 +263,16 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, marginBottom: 14 }}>
               {[
                 { label: 'Parts & Materials Issued', value: `${cost.issuedLines} line(s)${cost.requestedLines ? ` + ${cost.requestedLines} requested` : ''}` },
-                { label: 'Total Material / Parts Cost', value: formatRs(cost.totalCost), strong: true },
+                { label: 'Total Parts Cost', value: formatPkr(cost.totalCost), strong: true },
               ].map((t) => (
                 <div key={t.label} style={{ background: 'var(--theme-surface-alt)', border: '1px solid var(--theme-border)', borderRadius: 8, padding: '8px 10px' }}>
                   <div style={{ fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', color: 'var(--theme-text-muted)' }}>{t.label}</div>
-                  <div style={{ fontSize: t.strong ? 16 : 14, fontWeight: 700, color: t.strong ? 'var(--maint-success-fg, #059669)' : 'var(--theme-text)' }}>{t.value}</div>
+                  <div style={{ fontSize: t.strong ? 16 : 14, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: t.strong ? 'var(--maint-success-fg, #059669)' : 'var(--theme-text)' }}>{t.value}</div>
                 </div>
               ))}
               {(card as any).costConfirmedAt && (
                 <div style={{ gridColumn: '1 / -1', fontSize: 11.5, color: 'var(--theme-text-muted)' }}>
-                  Cost confirmed on {dayjs((card as any).costConfirmedAt).format('DD MMM YYYY, hh:mm A')}: {formatRs((card as any).confirmedTotalCost)}
+                  Cost confirmed on {dayjs((card as any).costConfirmedAt).format('DD MMM YYYY, hh:mm A')}: {formatPkr((card as any).confirmedTotalCost)}
                 </div>
               )}
             </div>
@@ -381,16 +381,15 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                           { title: 'Item Code', dataIndex: ['item', 'itemCode'], key: 'code', render: (v, r) => v || r.partCode || r.itemCode || '—' },
                           { title: 'Part Description', dataIndex: ['item', 'name'], key: 'name', render: (v, r) => v || r.partName || r.description || '—' },
                           { title: 'Quantity', dataIndex: 'quantity', key: 'qty', width: 100, render: (v, r) => `${Number(v)} ${partUnitText(r, '')}` },
-                          { title: 'Unit Cost', dataIndex: 'unitCost', key: 'unit', width: 110, render: (v) => (v == null ? '—' : formatRs(v)) },
-                          { title: 'Total Cost', dataIndex: 'totalCost', key: 'cost', width: 120, render: (v) => formatRs(v) },
+                          ...partCostColumns,
                           { title: 'Source', key: 'src', width: 120, render: (_, r) => sourceTag(r.issueSource) },
                           { title: 'SIN No.', dataIndex: 'issueNumber', key: 'sin', width: 150, render: (v) => v || '—' },
                           { title: 'Remarks', dataIndex: 'remarks', key: 'remarks', render: v => v || '—' },
                         ]}
                         summary={() => (
                           <Table.Summary.Row>
-                            <Table.Summary.Cell index={0} colSpan={4}><strong>Total Material / Parts Cost</strong></Table.Summary.Cell>
-                            <Table.Summary.Cell index={4}><strong>{formatRs(cost?.totalCost ?? parts.reduce((sum, p) => sum + Number(p.totalCost || 0), 0))}</strong></Table.Summary.Cell>
+                            <Table.Summary.Cell index={0} colSpan={4}><strong>Total Parts Cost</strong></Table.Summary.Cell>
+                            <Table.Summary.Cell index={4} align="right"><strong style={{ fontVariantNumeric: 'tabular-nums' }}>{formatPkr(cost?.totalCost ?? partsCostOf(parts))}</strong></Table.Summary.Cell>
                             <Table.Summary.Cell index={5} colSpan={3} />
                           </Table.Summary.Row>
                         )}
@@ -416,6 +415,12 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                         size="small"
                         rowKey="id"
                         dataSource={machineParts}
+                        footer={() => (
+                          <strong style={{ display: 'flex', justifyContent: 'space-between', fontVariantNumeric: 'tabular-nums' }}>
+                            <span>Machine Maintenance Cost (reversed lines excluded)</span>
+                            <span>{formatPkr(partsCostOf(machineParts.filter((r: any) => !r.reversed && !r.jobCardDeleted)))}</span>
+                          </strong>
+                        )}
                         pagination={{ pageSize: 10, size: 'small', showSizeChanger: false }}
                         scroll={{ x: 760 }}
                         columns={[
@@ -431,7 +436,7 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
                             ),
                           },
                           { title: 'Quantity', key: 'qty', width: 100, render: (_, r: any) => `${Number(r.quantity)} ${r.uomCode || ''}` },
-                          { title: 'Cost', dataIndex: 'totalCost', key: 'cost', width: 120, render: (v) => formatRs(v) },
+                          { title: 'Cost', key: 'cost', width: 130, align: 'right', render: (_, r: any) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatPkr(partLineTotal(r))}</span> },
                           { title: 'SIN No.', dataIndex: 'issueNumber', key: 'sin', width: 150, render: (v) => v || '—' },
                           {
                             title: 'Status', key: 'st', width: 140,

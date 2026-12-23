@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert, Button, Card, Col, Input, Row, Select, Space, Table, Tag, Tooltip, Typography,
+  Alert, App as AntApp, Button, Card, Col, Dropdown, Input, Row, Select, Space, Table, Tag, Tooltip, Typography,
 } from 'antd';
 import {
   BarChartOutlined,
@@ -8,6 +8,7 @@ import {
   ClearOutlined,
   ClockCircleOutlined,
   DollarCircleOutlined,
+  DownloadOutlined,
   FilterOutlined,
   InfoCircleOutlined,
   ReloadOutlined,
@@ -26,6 +27,8 @@ import { LoadingState } from '../../components/shared';
 import { usePermission } from '../../hooks/usePermission';
 import { label, OrgOption } from './jobCards.types';
 import { formatHoursMinutes } from './machineShiftPlan';
+import { formatPkr } from './jobCardCost';
+import { exportSheets, type Cell, type Mode, type Sheet } from '../../components/maintenanceDashboard/report';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { useMaintenanceHierarchy, divisionLabel, sectionLabel, departmentLabel } from './useMaintenanceHierarchy';
 import { panelCard, shadowSm, tint, TYPE_COLORS } from './maintTheme';
@@ -100,6 +103,7 @@ const PanelSection: React.FC<{ title: string; extra?: React.ReactNode; children:
 );
 
 export const MaintenanceReports: React.FC = () => {
+  const { message } = AntApp.useApp();
   const { user, can } = usePermission();
   const navigate = useNavigate();
   const defaultCompanyId = user?.defaultCompanyId as string | undefined;
@@ -202,6 +206,35 @@ export const MaintenanceReports: React.FC = () => {
     { title: 'Approved Jobs', dataIndex: 'totalJobs', render: (v: string) => Number(v) || 0 },
   ];
 
+  const costColumns: ColumnsType<Any> = [
+    { title: 'Machine', key: 'machine', render: (_: any, r: Any) => <Space size={4}><Typography.Text strong>{r.machineCode || '—'}</Typography.Text><Text type="secondary">{r.machineName || ''}</Text></Space> },
+    { title: 'Job Cards with Parts', dataIndex: 'jobCount', align: 'right', render: (v: string) => Number(v) || 0 },
+    { title: 'Total Parts Cost', dataIndex: 'partsCost', align: 'right', sorter: (a: Any, b: Any) => Number(a.partsCost) - Number(b.partsCost), render: (v: number) => <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{formatPkr(v)}</strong> },
+  ];
+  const costTotal = (reports?.costByMachine || []).reduce((sum: number, r: Any) => sum + Number(r.partsCost || 0), 0);
+
+  const exportReport = async (mode: Mode) => {
+    const total = (rows: Cell[][], i: number) => rows.reduce((sum, r) => sum + Number(r[i] || 0), 0);
+    const n = (v: unknown) => Number(Number(v || 0).toFixed(2));
+    const hours = (minutes: unknown) => n(Number(minutes || 0) / 60);
+    const cost: Cell[][] = (reports?.costByMachine || []).map((r: Any) => [r.machineCode || '—', r.machineName || '', n(r.jobCount), n(r.partsCost)]);
+    const problem: Cell[][] = (reports?.topProblemMachines || []).map((r: Any) => [r.machineCode || '—', r.machineName || '', n(r.jobCount), n(r.approvedCount), hours(r.totalDowntime)]);
+    const types: Cell[][] = (reports?.downtimeByType || []).map((r: Any) => [label(r.type), n(r.count), hours(r.avgDowntime), hours(r.totalDowntime)]);
+    const sheets: Sheet[] = [
+      { name: 'Maintenance Cost', columns: ['Machine Code', 'Machine', 'Job Cards with Parts', 'Total Parts Cost (PKR)'], rows: cost, totals: [['Total', '', total(cost, 2), n(total(cost, 3))]] },
+      { name: 'Top Problem Machines', columns: ['Machine Code', 'Machine', 'Total Jobs', 'Approved', 'Total Downtime (h)'], rows: problem, totals: [['Total', '', total(problem, 2), total(problem, 3), n(total(problem, 4))]] },
+      { name: 'Downtime by Type', columns: ['Maintenance Type', 'Count', 'Avg Duration (h)', 'Total Downtime (h)'], rows: types, totals: [['Total', total(types, 1), '', n(total(types, 3))]] },
+    ];
+    const generated = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date()).replace(',', '');
+    const picked = (list: OrgOption[], id: string | undefined, text: (o: any) => string) => { const o = list.find(x => x.id === id); return o ? text(o) : ''; };
+    const scope = [picked(divisions as any, divisionId, divisionLabel), picked(sections as any, sectionId, sectionLabel), picked(departments as any, departmentId, departmentLabel), picked(machines, machineId, machineOptionLabel), search && `Search: ${search}`].filter(Boolean).join(' · ') || 'All Machines';
+    try {
+      await exportSheets(mode, sheets, `${scope} · Generated ${generated} PKT`, 'Maintenance Reports', 'maintenance-reports');
+    } catch {
+      message.error('The report could not be exported. Try again.');
+    }
+  };
+
   const kpiCards = useMemo(() => kpi ? [
     <KpiCard key="mttr" label="MTTR" value={metricValue(kpi.mttrMinutes)} icon={<ToolOutlined />} color="#1890ff" hint="Mean Time To Repair — average active repair duration for completed repair jobs." />,
     <KpiCard key="mtbf" label="MTBF" value={metricValue(kpi.mtbfMinutes)} icon={<ClockCircleOutlined />} color="#722ed1" hint="Mean Time Between Failures — average interval between consecutive breakdown occurrences per machine." />,
@@ -210,13 +243,34 @@ export const MaintenanceReports: React.FC = () => {
     <KpiCard key="downtime" label="Total Downtime" value={metricValue(kpi.totalDowntimeMinutes)} icon={<WarningOutlined />} color="#fa541c" hint={`Planned: ${metricValue(kpi.plannedDowntimeMinutes)} | Unplanned: ${metricValue(kpi.unplannedDowntimeMinutes)}`} />,
     <KpiCard key="breakdown" label="Breakdown Count" value={kpiNumber(kpi.breakdownJobs)} icon={<BuildOutlined />} color="#cf1322" hint="Breakdown / emergency / corrective events in scope." />,
     <KpiCard key="pm" label="PM Compliance %" value={formatPct(kpi.pmCompliancePercent)} icon={<ScheduleOutlined />} color="#faad14" hint="Completed on-time PMs ÷ total scheduled PMs × 100." />,
-    <KpiCard key="cost" label="Maintenance Cost" value={formatMoney(kpi.maintenanceCost)} icon={<DollarCircleOutlined />} color="#2f9e44" hint="Sum of spare parts total_cost consumed for maintenance (PKR)." />,
+    <KpiCard key="cost" label="Maintenance Cost" value={formatMoney(kpi.maintenanceCost)} icon={<DollarCircleOutlined />} color="#2f9e44" hint="Total cost of the parts recorded on job cards (PKR). Labour is not costed." />,
   ] : null, [kpi]);
 
   const { setHeaderActions, clearHeaderActions } = useHeaderActions.getState();
   useEffect(() => {
     setHeaderActions([
       { key: 'refresh', node: (<Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>Refresh</Button>) },
+      ...(canReports && reports
+        ? [{
+            key: 'export',
+            node: (
+              <Dropdown
+                trigger={['click']}
+                disabled={loading || !!error}
+                menu={{
+                  items: [
+                    { key: 'excel', label: 'Export Excel' },
+                    { key: 'pdf', label: 'Export PDF' },
+                    { key: 'print', label: 'Print View' },
+                  ],
+                  onClick: ({ key }) => void exportReport(key as Mode),
+                }}
+              >
+                <Button icon={<DownloadOutlined />} disabled={loading || !!error}>Export</Button>
+              </Dropdown>
+            ),
+          }]
+        : []),
       ...(canReports
         ? [{
             key: 'open-job-cards',
@@ -230,9 +284,9 @@ export const MaintenanceReports: React.FC = () => {
     ]);
     return () => clearHeaderActions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setHeaderActions, clearHeaderActions, load, loading, navigate, canReports]);
+  }, [setHeaderActions, clearHeaderActions, load, loading, error, navigate, canReports, reports]);
 
-  const hasReportData = !!(reports?.topProblemMachines?.length || reports?.downtimeByType?.length || reports?.mtbfByMachine?.length);
+  const hasReportData = !!(reports?.topProblemMachines?.length || reports?.downtimeByType?.length || reports?.mtbfByMachine?.length || reports?.costByMachine?.length);
 
   return (
     <div>
@@ -327,6 +381,27 @@ export const MaintenanceReports: React.FC = () => {
               </PanelSection>
             </Col>
           </Row>
+
+          <div style={{ marginTop: 12 }}>
+            <PanelSection title="Maintenance Cost by Machine">
+              {loading ? <Text type="secondary">Loading…</Text> : reports?.costByMachine?.length ? (
+                <Table
+                  rowKey="machineId"
+                  columns={costColumns}
+                  dataSource={reports.costByMachine}
+                  pagination={false}
+                  size="small"
+                  scroll={{ x: 480 }}
+                  summary={() => (
+                    <Table.Summary.Row>
+                      <Table.Summary.Cell index={0} colSpan={2}><strong>Total</strong></Table.Summary.Cell>
+                      <Table.Summary.Cell index={2} align="right"><strong style={{ fontVariantNumeric: 'tabular-nums' }}>{formatPkr(costTotal)}</strong></Table.Summary.Cell>
+                    </Table.Summary.Row>
+                  )}
+                />
+              ) : <Text type="secondary">No parts cost is recorded on job cards in this selection.</Text>}
+            </PanelSection>
+          </div>
 
           <div style={{ marginTop: 12 }}>
             <PanelSection title="MTBF by Machine (Approved)">

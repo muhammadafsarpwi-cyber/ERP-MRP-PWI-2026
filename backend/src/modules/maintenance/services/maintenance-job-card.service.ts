@@ -36,6 +36,7 @@ import { AdminAuditActor } from '../../../common/utils/admin-override.util';
 import { ensureComponentLifePmSchema, ensureJobCardCloseoutSchema, ensureMaintenanceStoreLinkSchema } from './maintenance-store-link.schema';
 import { computeJobCardTimeMetrics, JobCardTimeMetrics } from './job-card-time-metrics.util';
 import { downtimeMinutesSql, isWorkFinished, parsePktDateTime, recordDowntime } from './job-card-downtime.util';
+import { partLineTotal, partLineTotalSql, resolvePartCost, sumPartLines } from './job-card-cost.util';
 import { syncMachineMaintenanceStatus } from './machine-breakdown.util';
 import { completePmForClosedJobCardTx } from './pm-completion.util';
 import {
@@ -986,7 +987,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     erpUserId: string,
     action: string,
   ): Promise<string> {
-    const summary = await this.getCostSummary(jobCard.id);
+    const summary = await this.loadPartsCost(jobCard.id);
     const fmt = (n: number) => `Rs ${Number(n || 0).toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const confirmed = input?.costConfirmed === true || input?.costConfirmed === 'true';
     const raw = input?.confirmedTotalCost;
@@ -1203,6 +1204,22 @@ export class MaintenanceJobCardService implements OnModuleInit {
     return reversedSin;
   }
 
+  /**
+   * Keep the saved cost of a card equal to its part lines when a part is added or removed after
+   * the cost was confirmed (awaiting review, or an Administrator override on a closed card).
+   */
+  private async syncConfirmedCostTx(manager: EntityManager, jobCardId: string): Promise<void> {
+    await manager.query(
+      `UPDATE maintenance_job_cards jc
+          SET confirmed_parts_cost = c.total, confirmed_total_cost = c.total
+         FROM (SELECT COALESCE(SUM(${partLineTotalSql('p')}), 0) AS total
+                 FROM maintenance_job_card_parts p
+                WHERE p.job_card_id = $1 AND p.deleted_at IS NULL) c
+        WHERE jc.id = $1 AND jc.cost_confirmed_at IS NOT NULL`,
+      [jobCardId],
+    );
+  }
+
   /** Reverse every active spare part of a job card; returns the number of Store Issue Notes reversed. */
   private async reverseAllPartsTx(
     manager: EntityManager,
@@ -1216,6 +1233,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
     for (const part of parts) {
       if (await this.reversePartTx(manager, jobCard, part, erpUserId, ctx, reason)) reversed++;
     }
+    if (parts.length) await this.syncConfirmedCostTx(manager, jobCard.id);
     return reversed;
   }
 
@@ -1705,7 +1723,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
   }
 
   /**
-   * C1: add a spare part to a job card. Three ways, all atomic with the audit row:
+   * C1: add a spare part to a job card. Four ways, all atomic with the audit row:
    *  1. Issue from Store (default): a Store and a Store Item are required. A
    *     Store Issue Note is created and posted in the same transaction - stock
    *     OUT at valuation cost, GL DR 5600 Repairs & Maintenance / CR 1210 Inventory.
@@ -1713,19 +1731,28 @@ export class MaintenanceJobCardService implements OnModuleInit {
    *     machine (`storeIssueLineId`): cost recorded, no second stock deduction.
    *  3. Request only (stock status OUT_OF_STOCK / PENDING_PROCUREMENT): a Store
    *     Item demand line for the procurement hold; no stock and no cost yet.
+   *  4. Custom / fabricated part (`isCustom`): not a Store Item, so nothing moves in
+   *     Store or the ledger; the entered name, quantity and unit cost are recorded.
    * A closed / cancelled card is locked: only an Administrator, with a reason.
    */
   async addPart(id: string, dto: AddJobCardPartDto, userId: string, ctx?: MaintenanceActorContext): Promise<MaintenanceJobCardPart> {
     const jobCard = await this.findOne(id);
     const override = this.assertEditable(jobCard, ctx, dto.adminReason, 'add spare parts to');
     const erpUserId = await this.userResolver.resolve(userId);
-    const mode: 'SIN' | 'LINKED_SIN' | 'REQUESTED' = dto.storeIssueLineId
+    const mode: 'SIN' | 'LINKED_SIN' | 'REQUESTED' | 'CUSTOM' = dto.storeIssueLineId
       ? 'LINKED_SIN'
+      : dto.isCustom
+      ? 'CUSTOM'
       : REQUEST_ONLY_STOCK_STATUSES.includes(String(dto.stockStatus || '').toUpperCase())
       ? 'REQUESTED'
       : 'SIN';
 
-    if (mode !== 'LINKED_SIN') {
+    if (mode === 'CUSTOM') {
+      if (!dto.partName?.trim()) throw new BadRequestException('Enter the name of the custom or fabricated part.');
+      if (!(resolvePartCost(Number(dto.quantity), null, dto.unitCost).unitCost! > 0)) {
+        throw new BadRequestException('Enter the unit cost of the custom or fabricated part.');
+      }
+    } else if (mode !== 'LINKED_SIN') {
       if (!dto.itemId || !isUUID(dto.itemId)) {
         throw new BadRequestException('Select a Store Item for this spare part.');
       }
@@ -1756,8 +1783,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
           );
         }
         const qty = Number(line.quantity || 0);
-        const unitCost = Number(line.unitCost || 0) > 0 ? Number(line.unitCost) : null;
-        const totalCost = Number(line.totalCost || 0) > 0 ? Number(line.totalCost) : unitCost !== null ? Number((unitCost * qty).toFixed(4)) : null;
+        const { unitCost, totalCost } = resolvePartCost(qty, line, dto.unitCost);
         part = await partRepo.save(
           partRepo.create({
             jobCardId: id,
@@ -1781,7 +1807,31 @@ export class MaintenanceJobCardService implements OnModuleInit {
             remarks: dto.remarks?.trim() || `Linked to Store Issue Note ${line.issueNumber}`,
           }),
         );
-        details = `Linked Store Issue Note ${line.issueNumber} (${line.itemCode || line.itemName}, qty ${qty}) to job card ${locked.jobCardNo}; no additional stock movement.`;
+        details = `Linked Store Issue Note ${line.issueNumber} (${line.itemCode || line.itemName}, qty ${qty}, cost ${totalCost ?? 0}) to job card ${locked.jobCardNo}; no additional stock movement.`;
+      } else if (mode === 'CUSTOM') {
+        const { unitCost, totalCost } = resolvePartCost(Number(dto.quantity), null, dto.unitCost);
+        const partName = dto.partName!.trim().slice(0, 255);
+        part = await partRepo.save(
+          partRepo.create({
+            jobCardId: id,
+            itemId: null,
+            partName,
+            partCode: dto.partCode?.trim().slice(0, 100) || null,
+            quantity: Number(dto.quantity),
+            uomId: null,
+            uomCode: dto.uom?.trim().slice(0, 30) || 'Pcs',
+            unitCost,
+            totalCost,
+            stockStatus: null,
+            issueSource: 'CUSTOM',
+            issuedAt: new Date(),
+            issuedBy: erpUserId,
+            createdBy: erpUserId,
+            updatedBy: erpUserId,
+            remarks: dto.remarks?.trim() || 'Custom / fabricated part',
+          }),
+        );
+        details = `Custom part ${partName} (qty ${dto.quantity}, unit cost ${unitCost}, cost ${totalCost}) recorded; no Store stock or GL movement.`;
       } else {
         const itemRows: Array<{ name: string; item_code: string | null; uom_id: string | null; uom_code: string | null }> = await manager.query(
           `SELECT i.name, i.item_code, i.base_uom_id AS uom_id, u.code AS uom_code
@@ -1808,6 +1858,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
             userId: erpUserId,
             remarks: dto.remarks?.trim() || null,
           });
+          const { unitCost, totalCost } = resolvePartCost(Number(dto.quantity), issue, dto.unitCost);
           part = await partRepo.save(
             partRepo.create({
               jobCardId: id,
@@ -1817,8 +1868,8 @@ export class MaintenanceJobCardService implements OnModuleInit {
               quantity: Number(dto.quantity),
               uomId: issue.uomId,
               uomCode: item?.uom_code || dto.uom || 'Pcs',
-              unitCost: issue.unitCost,
-              totalCost: issue.totalCost,
+              unitCost,
+              totalCost,
               stockStatus: 'IN_STOCK',
               issueSource: 'SIN',
               storeId: dto.storeId!,
@@ -1832,7 +1883,9 @@ export class MaintenanceJobCardService implements OnModuleInit {
               remarks: dto.remarks?.trim() || `Issued from Store on ${issue.issueNumber}`,
             }),
           );
-          details = `Spare part ${item?.item_code || item?.name} (qty ${dto.quantity}) issued from Store on ${issue.issueNumber}; stock deducted and GL posted (cost ${issue.totalCost ?? 0}).`;
+          details = `Spare part ${item?.item_code || item?.name} (qty ${dto.quantity}) issued from Store on ${issue.issueNumber}; stock deducted and GL posted (cost ${issue.totalCost ?? 0}).${
+            issue.totalCost === null && totalCost !== null ? ` Store holds no cost for this item, so the entered unit cost ${unitCost} is used (job card cost ${totalCost}).` : ''
+          }`;
         } else {
           part = await partRepo.save(
             partRepo.create({
@@ -1856,6 +1909,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
         }
       }
 
+      await this.syncConfirmedCostTx(manager, id);
       await this.auditTx(manager, erpUserId, ctx, {
         action: override ? 'ADMIN_OVERRIDE_PART_ADD' : 'JOB_CARD_PART_ADDED',
         jobCard: locked,
@@ -1887,6 +1941,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       const fresh = await manager.getRepository(MaintenanceJobCardPart).findOne({ where: { id: partId, jobCardId } });
       if (!fresh) throw new NotFoundException('This spare part was already removed.');
       const reversedSin = await this.reversePartTx(manager, locked, fresh, erpUserId, ctx, reason);
+      await this.syncConfirmedCostTx(manager, jobCardId);
       await this.auditTx(manager, erpUserId, ctx, {
         action: override ? 'ADMIN_OVERRIDE_PART_REMOVE' : 'JOB_CARD_PART_REMOVED',
         jobCard: locked,
@@ -1936,10 +1991,34 @@ export class MaintenanceJobCardService implements OnModuleInit {
   }
 
   /**
+   * Parts cost of one job card for the cost review, plus the Store Issue Notes posted for its
+   * machine during the repair that no job card carries yet: their cost is missing from the
+   * card until they are linked.
+   */
+  async getCostSummary(jobCardId: string) {
+    const summary = await this.loadPartsCost(jobCardId);
+    const rows: Array<{ lines: number | string; cost: number | string }> = await this.dataSource.query(
+      `SELECT COUNT(*)::int AS lines, COALESCE(SUM(COALESCE(NULLIF(l.total_cost, 0), l.quantity * l.unit_cost, 0)), 0) AS cost
+         FROM maintenance_job_cards jc
+         JOIN material_issues mi ON mi.company_id = jc.company_id AND mi.status = 'POSTED' AND mi.deleted_at IS NULL
+         JOIN material_issue_lines l ON l.issue_id = mi.id AND l.machine_id = jc.machine_id
+        WHERE jc.id = $1
+          AND mi.issue_date >= (jc.requested_at AT TIME ZONE 'Asia/Karachi')::date
+          AND mi.issue_date <= (COALESCE(jc.downtime_end, jc.completed_at, NOW()) AT TIME ZONE 'Asia/Karachi')::date
+          AND NOT EXISTS (SELECT 1 FROM maintenance_job_card_parts p WHERE p.store_issue_line_id = l.id AND p.deleted_at IS NULL)`,
+      [jobCardId],
+    );
+    return {
+      ...summary,
+      unlinkedIssues: { lines: Number(rows?.[0]?.lines || 0), cost: partLineTotal({ totalCost: rows?.[0]?.cost }) },
+    };
+  }
+
+  /**
    * Spare parts and material cost of one job card: every active line with its
    * Store Issue Note, and the total (labour is not costed - technicians are salaried).
    */
-  async getCostSummary(jobCardId: string): Promise<{
+  private async loadPartsCost(jobCardId: string): Promise<{
     partsCost: number;
     totalCost: number;
     issuedLines: number;
@@ -1964,9 +2043,9 @@ export class MaintenanceJobCardService implements OnModuleInit {
       ...l,
       quantity: Number(l.quantity || 0),
       unitCost: l.unitCost == null ? null : Number(l.unitCost),
-      totalCost: Math.round(Number(l.totalCost || 0) * 100) / 100,
+      totalCost: partLineTotal(l),
     }));
-    const partsCost = Math.round(rows.reduce((s, l) => s + l.totalCost, 0) * 100) / 100;
+    const partsCost = sumPartLines(rows);
     const requestedLines = rows.filter((l) => String((l as any).issueSource || '').toUpperCase() === 'REQUESTED').length;
     return { partsCost, totalCost: partsCost, issuedLines: rows.length - requestedLines, requestedLines, lines: rows };
   }
@@ -2000,7 +2079,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       ...r,
       quantity: Number(r.quantity || 0),
       unitCost: r.unitCost == null ? null : Number(r.unitCost),
-      totalCost: Math.round(Number(r.totalCost || 0) * 100) / 100,
+      totalCost: partLineTotal(r),
       reversed: !!r.reversedAt,
     }));
   }
@@ -2333,10 +2412,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       const cardMonth = d ? d.getMonth() : -1;
       const cardQuarterKey = d && !Number.isNaN(d.getTime()) ? toFiscalQuarterKey(d) : '';
 
-      const cardSpend = (c.parts || []).reduce((sum, p) => {
-        const tc = p.totalCost != null ? Number(p.totalCost) : (p.unitCost != null ? Number(p.unitCost) * Number(p.quantity || 1) : 0);
-        return sum + (Number.isNaN(tc) ? 0 : tc);
-      }, 0);
+      const cardSpend = sumPartLines(c.parts);
 
       totalCost += cardSpend;
       if (cardYear === curYear && cardMonth === curMonth) {
@@ -2721,7 +2797,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       const costQb = this.partRepo
         .createQueryBuilder('p')
         .where('p.jobCardId IN (:...cardIds)', { cardIds })
-        .select('COALESCE(SUM(p.totalCost), 0)', 'total');
+        .select(`COALESCE(SUM(${partLineTotalSql('p')}), 0)`, 'total');
       const costRow = await costQb.getRawOne<{ total: string }>();
       const total = parseFloat(costRow?.total || '0');
       maintenanceCost = total > 0 ? Math.round(total) : null;
@@ -2922,7 +2998,7 @@ export class MaintenanceJobCardService implements OnModuleInit {
       const costRows = await this.partRepo
         .createQueryBuilder('p')
         .select('p.jobCardId', 'jobCardId')
-        .addSelect('COALESCE(SUM(p.totalCost), 0)', 'total')
+        .addSelect(`COALESCE(SUM(${partLineTotalSql('p')}), 0)`, 'total')
         .where('p.jobCardId IN (:...cardIds)', { cardIds })
         .groupBy('p.jobCardId')
         .getRawMany<{ jobCardId: string; total: string }>();
@@ -3110,7 +3186,25 @@ export class MaintenanceJobCardService implements OnModuleInit {
       .having('COUNT(*) > 1')
       .getRawMany();
 
-    return { topProblemMachines, downtimeByType, mtbfByMachine };
+    const costByMachine = await this.jobCardRepo
+      .createQueryBuilder('jc')
+      .innerJoin('jc.machine', 'machine')
+      .innerJoin('jc.parts', 'p')
+      .select('machine.id', 'machineId')
+      .addSelect('machine.machine_name', 'machineName')
+      .addSelect('machine.machine_code', 'machineCode')
+      .addSelect('COUNT(DISTINCT jc.id)::int', 'jobCount')
+      .addSelect(`SUM(${partLineTotalSql('p')})::float8`, 'partsCost')
+      .where('jc.companyId = :companyId' + machineFilter(), { ...params(), companyId })
+      .andWhere('jc.isActive = true')
+      .groupBy('machine.id')
+      .addGroupBy('machine.machine_name')
+      .addGroupBy('machine.machine_code')
+      .having(`SUM(${partLineTotalSql('p')}) > 0`)
+      .orderBy('"partsCost"', 'DESC')
+      .getRawMany();
+
+    return { topProblemMachines, downtimeByType, mtbfByMachine, costByMachine };
   }
 
   private buildDashboardSearchClause(search: string, params: Record<string, unknown>): string {

@@ -14,7 +14,7 @@ import { JOB_CARD_DATE_TIME_FORMAT, JobCardField, JobCardSheetBody, isExternalTe
 import { MachineProfilePanel } from './MachineProfilePanel';
 import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { SparePartsPanel } from './SparePartsPanel';
-import { confirmJobCardCost } from './jobCardCost';
+import { confirmJobCardCost, formatPkr, partsCostOf } from './jobCardCost';
 import { closeTimeError, defaultCloseTime, downtimeEndMs, JobCardCloseTimeFields, jobCardDowntimeMinutes } from './jobCardDowntime';
 import dayjs, { type Dayjs } from 'dayjs';
 
@@ -338,8 +338,8 @@ export const JobCardDetail: React.FC = () => {
     if (!partsUsed.length) return '—';
     return partsUsed.map((p: any) => {
       const item = p.item || p;
-      const code = item.itemCode || item.item_code || '';
-      const name = item.name || p.itemName || p.item_name || '';
+      const code = item.itemCode || item.item_code || p.partCode || '';
+      const name = item.name || p.partName || p.itemName || p.item_name || '';
       const part = `${code ? `${code} ` : ''}${name}`.trim() || 'Part';
       return typeof p.quantity !== 'undefined' && p.quantity !== null ? `${part} × ${p.quantity}` : part;
     }).join(', ');
@@ -428,6 +428,7 @@ export const JobCardDetail: React.FC = () => {
             <Descriptions.Item label="Root Cause Category">{card.rootCauseCategory?.name || '—'}</Descriptions.Item>
             <Descriptions.Item label="Failure Category">{card.failureCategory?.name || '—'}</Descriptions.Item>
             <Descriptions.Item label="Description">{card.description || '—'}</Descriptions.Item>
+            <Descriptions.Item label="Total Parts Cost"><strong style={{ fontVariantNumeric: 'tabular-nums' }}>{formatPkr(partsCostOf(related.parts))}</strong></Descriptions.Item>
             <Descriptions.Item label="Reported by">{uName(card.requestedByUser)}</Descriptions.Item>
             {card.diagnosis && <Descriptions.Item label="Diagnosis">{card.diagnosis}</Descriptions.Item>}
             {card.correctiveAction && <Descriptions.Item label="Corrective Action">{card.correctiveAction}</Descriptions.Item>}
@@ -709,6 +710,7 @@ export const JobCardDetail: React.FC = () => {
             {card.correctiveAction && <Descriptions.Item label="Corrective Action">{card.correctiveAction}</Descriptions.Item>}
             {card.preventiveAction && <Descriptions.Item label="Preventive Action">{card.preventiveAction}</Descriptions.Item>}
             <Descriptions.Item label="Spare Parts">{sparePartsText}</Descriptions.Item>
+            <Descriptions.Item label="Total Parts Cost"><strong style={{ fontVariantNumeric: 'tabular-nums' }}>{formatPkr(partsCostOf(related.parts))}</strong></Descriptions.Item>
             <Descriptions.Item label="Technician Remarks">{technicianRemarks.length ? technicianRemarks.map((r, i) => <div key={i} style={{ marginBottom: 2 }}>{r}</div>) : '—'}</Descriptions.Item>
           </Descriptions>
         </Card>}
