@@ -5,8 +5,10 @@ import { DataSource } from 'typeorm';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import * as bcrypt from 'bcrypt';
 import * as jwt from 'jsonwebtoken';
+import { randomUUID } from 'crypto';
 import { SupabaseUser, SupabaseJwtPayload } from '../interfaces/supabase-user.interface';
 import { resolveLocalJwtSecret } from '../local-jwt-secret';
+import { sessionIdFromClaims } from '../session-identity';
 
 @Injectable()
 export class SupabaseAuthService {
@@ -336,11 +338,13 @@ export class SupabaseAuthService {
 
     // Generate local JWT tokens
     const now = Math.floor(Date.now() / 1000);
+    const sessionId = randomUUID();
     const accessPayload = {
       sub: authUser.id,
       email: authUser.email,
       role: authUser.role || 'authenticated',
       iss: 'pwi-local-auth',
+      session_id: sessionId,
       iat: now,
     };
 
@@ -350,7 +354,7 @@ export class SupabaseAuthService {
 
     const refreshExpiration = this.configService.get<string>('JWT_REFRESH_EXPIRATION', '7d');
     const refreshToken = jwt.sign(
-      { sub: authUser.id, type: 'refresh', iss: 'pwi-local-auth', iat: now },
+      { sub: authUser.id, type: 'refresh', iss: 'pwi-local-auth', session_id: sessionId, iat: now },
       this.localJwtSecret,
       { expiresIn: refreshExpiration },
     );
@@ -376,7 +380,7 @@ export class SupabaseAuthService {
     try {
       const payload = jwt.verify(refreshToken, this.localJwtSecret, { algorithms: ['HS256'] }) as any;
       if (payload.iss === 'pwi-local-auth' && payload.type === 'refresh' && payload.sub) {
-        return this.refreshLocalSession(payload.sub);
+        return this.refreshLocalSession(payload.sub, sessionIdFromClaims(payload) ?? randomUUID());
       }
     } catch {
       // Not a local token — try Supabase
@@ -431,6 +435,20 @@ export class SupabaseAuthService {
   }
 
   /**
+   * A verified access token of the session being signed out, or null. After a
+   * long idle time the access token has expired and the refresh token proves
+   * the session instead.
+   */
+  async verifiedTokenForSignOut(accessToken?: string, refreshToken?: string): Promise<string | null> {
+    if (accessToken) {
+      const valid = await this.verifyToken(accessToken).then(() => true, () => false);
+      if (valid) return accessToken;
+    }
+    if (!refreshToken) return null;
+    return this.refreshSession(refreshToken).then((session) => session.accessToken, () => null);
+  }
+
+  /**
    * Issue a session for a user whose identity was already proven by a verified
    * passkey. Supabase cannot issue one without the password, so this uses the
    * same locally signed tokens as the password fallback login.
@@ -438,7 +456,7 @@ export class SupabaseAuthService {
   async createSessionForVerifiedUser(
     authUserId: string,
   ): Promise<{ accessToken: string; refreshToken: string; user: any }> {
-    const session = await this.refreshLocalSession(authUserId);
+    const session = await this.refreshLocalSession(authUserId, randomUUID());
     void this.dataSource
       .query(`UPDATE auth.users SET last_sign_in_at = NOW(), updated_at = NOW() WHERE id = $1`, [authUserId])
       .catch((err) => this.logger.warn(`Failed to update last_sign_in_at: ${err.message}`));
@@ -447,9 +465,11 @@ export class SupabaseAuthService {
 
   /**
    * Issue a new local access+refresh token pair for a known auth user ID.
+   * A refresh passes the session it continues; a sign-in passes a new one.
    */
   private async refreshLocalSession(
     authUserId: string,
+    sessionId: string,
   ): Promise<{ accessToken: string; refreshToken: string; user: any }> {
     const rows = await this.dataSource.query(
       `SELECT id, email, role, raw_user_meta_data, banned_until FROM auth.users WHERE id = $1 LIMIT 1`,
@@ -467,14 +487,14 @@ export class SupabaseAuthService {
     const now = Math.floor(Date.now() / 1000);
 
     const accessToken = jwt.sign(
-      { sub: authUser.id, email: authUser.email, role: authUser.role || 'authenticated', iss: 'pwi-local-auth', iat: now },
+      { sub: authUser.id, email: authUser.email, role: authUser.role || 'authenticated', iss: 'pwi-local-auth', session_id: sessionId, iat: now },
       this.localJwtSecret,
       { expiresIn: this.localJwtExpiration },
     );
 
     const refreshExpiration = this.configService.get<string>('JWT_REFRESH_EXPIRATION', '7d');
     const newRefreshToken = jwt.sign(
-      { sub: authUser.id, type: 'refresh', iss: 'pwi-local-auth', iat: now },
+      { sub: authUser.id, type: 'refresh', iss: 'pwi-local-auth', session_id: sessionId, iat: now },
       this.localJwtSecret,
       { expiresIn: refreshExpiration },
     );

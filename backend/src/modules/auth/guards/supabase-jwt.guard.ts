@@ -1,8 +1,11 @@
 import { PARTY_SESSION } from '../party-access';
 import { Injectable, CanActivate, ExecutionContext, UnauthorizedException, Logger } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { SupabaseJwtPayload } from '../interfaces/supabase-user.interface';
 import { SupabaseAuthService } from '../services/supabase-auth.service';
+import { AuthSessionService } from '../services/auth-session.service';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import { sessionIdentityOf } from '../session-identity';
 
 @Injectable()
 export class SupabaseJwtGuard implements CanActivate {
@@ -11,6 +14,7 @@ export class SupabaseJwtGuard implements CanActivate {
   constructor(
     private readonly supabaseAuthService: SupabaseAuthService,
     private readonly reflector: Reflector,
+    private readonly sessions: AuthSessionService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -39,17 +43,21 @@ export class SupabaseJwtGuard implements CanActivate {
       throw new UnauthorizedException('No authentication token provided');
     }
 
+    let payload: SupabaseJwtPayload;
     try {
-      const payload = await this.supabaseAuthService.verifyToken(token);
-      request.user = {
-        id: payload.sub,
-        email: payload.email,
-        role: payload.role,
-      };
-      return true;
+      payload = await this.supabaseAuthService.verifyToken(token);
     } catch (error) {
       throw new UnauthorizedException('Invalid authentication token');
     }
+    // A signed-out session is refused here, and "last seen" is kept up to date.
+    await this.sessions.assertActive(request, token);
+    request.user = {
+      id: payload.sub,
+      email: payload.email,
+      role: payload.role,
+    };
+    request.authSessionId = sessionIdentityOf(token)?.sessionId ?? null;
+    return true;
   }
 
   private extractTokenFromHeader(request: any): string | undefined {

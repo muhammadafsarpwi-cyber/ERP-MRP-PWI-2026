@@ -1,0 +1,137 @@
+/* Login & Session Audit. Every colour comes from the --lsa-* variables that the
+   page sets from Ant Design theme tokens, so all palettes apply. */
+.lsa-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lsa-gap);
+}
+
+.lsa-toolbar,
+.lsa-section-head,
+.lsa-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lsa-gap-sm);
+}
+
+.lsa-push { margin-inline-start: auto; }
+
+.lsa-checked {
+  padding: 5px 14px;
+  border: 1px solid var(--lsa-border);
+  border-radius: 999px;
+  background: var(--lsa-fill);
+  color: var(--lsa-text-soft);
+  font-variant-numeric: tabular-nums;
+}
+.lsa-checked strong { color: var(--lsa-text); font-weight: 600; }
+
+/* KPIs: "Online Now" is the one bold surface on the page. */
+.lsa-kpi {
+  height: 100%;
+  padding: 20px 24px;
+  border: 1px solid var(--lsa-border-soft);
+  border-radius: var(--lsa-radius);
+  background: var(--lsa-surface);
+}
+.lsa-kpi-label {
+  color: var(--lsa-text-soft);
+  font-size: var(--lsa-font-sm);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.lsa-kpi-value {
+  margin: 6px 0 4px;
+  color: var(--lsa-text);
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+.lsa-kpi-note { color: var(--lsa-text-soft); font-variant-numeric: tabular-nums; }
+.lsa-kpi--accent { border-color: var(--lsa-accent); background: var(--lsa-accent); }
+.lsa-kpi--accent > * { color: var(--lsa-on-accent); }
+
+.lsa-section {
+  padding: 20px 24px 24px;
+  border: 1px solid var(--lsa-border-soft);
+  border-radius: var(--lsa-radius);
+  background: var(--lsa-surface);
+}
+.lsa-section h2 { margin: 0; color: var(--lsa-text); font-size: 17px; font-weight: 600; }
+.lsa-section-head { margin-bottom: 16px; }
+.lsa-filters { align-items: flex-end; margin-bottom: 16px; }
+.lsa-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.lsa-field > span { color: var(--lsa-text-soft); font-size: var(--lsa-font-sm); font-weight: 600; }
+
+.lsa-num,
+.lsa-section .ant-pagination { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lsa-soft { color: var(--lsa-text-soft); font-size: var(--lsa-font-sm); }
+.lsa-person { display: flex; align-items: center; gap: 10px; }
+.lsa-person > div { min-width: 0; }
+.lsa-person strong { display: block; font-weight: 600; }
+
+.lsa-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px 24px;
+  margin: 0;
+}
+.lsa-details dt { color: var(--lsa-text-soft); font-size: var(--lsa-font-sm); }
+.lsa-details dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.lsa-details .lsa-wide { grid-column: 1 / -1; }
+
+/* Segmented view switch, as in StoreIssues.tsx. */
+.lsa-pill-track {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: nowrap;
+  border: 1px solid var(--lsa-border);
+  border-radius: 22px;
+  background: var(--lsa-fill);
+}
+.lsa-pill-track > button {
+  min-height: 34px;
+  padding: 6px 14px;
+  border: 1px solid var(--lsa-border);
+  border-radius: 999px;
+  background: var(--lsa-surface);
+  color: var(--lsa-text);
+  font: inherit;
+  font-size: var(--lsa-font-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.1s, border-color 0.1s, box-shadow 0.1s;
+}
+.lsa-pill-track > button[aria-pressed='true'] {
+  border-color: var(--lsa-accent);
+  background: var(--lsa-accent);
+  color: var(--lsa-on-accent);
+  font-weight: 700;
+  box-shadow: var(--lsa-shadow);
+}
+.lsa-pill-track > button[aria-pressed='false']:hover {
+  border-color: var(--lsa-accent-hover);
+  background: var(--lsa-accent-bg);
+  color: var(--lsa-accent-text);
+}
+.lsa-pill-track > button:focus-visible { outline: 2px solid var(--lsa-accent); outline-offset: 2px; }
+
+@media (max-width: 575px) {
+  .lsa-kpi,
+  .lsa-section { padding: 16px; }
+  .lsa-kpi-value { font-size: 28px; }
+  .lsa-push { margin-inline-start: 0; }
+  .lsa-field,
+  .lsa-field > .ant-select,
+  .lsa-field > .ant-picker { width: 100% !important; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lsa-pill-track > button { transition: none; }
+}

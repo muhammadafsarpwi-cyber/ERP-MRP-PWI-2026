@@ -104,6 +104,8 @@ export interface NavItem {
    * Empty / undefined means "no permission required".
    */
   permissions?: string[];
+  /** Shown only to the Administrator and Super Administrator roles, whatever permissions others hold. */
+  adminOnly?: boolean;
 }
 
 export interface NavGroup extends NavItem {
@@ -220,6 +222,7 @@ export const NAV_ENTRIES: NavEntry[] = [
       { key: '/admin/permissions', label: 'Permissions', icon: KeyOutlined, color: 'warning', permissions: ['admin.permissions.view'] },
       { key: '/admin/permissions-matrix', label: 'Roles & Permissions', icon: SafetyCertificateOutlined, color: 'indigo', permissions: ['admin.matrix.view'] },
       { key: '/admin/recycle-bin', label: 'Recycle Bin', icon: DeleteOutlined, color: 'warning', permissions: ['admin.recycle_bin.view'] },
+      { key: '/admin/login-audit', label: 'Login & Session Audit', icon: HistoryOutlined, color: 'warning', permissions: ['admin.users.view'], adminOnly: true },
     ],
   },
 

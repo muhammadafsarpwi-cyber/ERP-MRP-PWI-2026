@@ -190,6 +190,7 @@ export class AuthService {
         avatarUrl: erpUser.avatarUrl,
         defaultCompanyId: erpUser.defaultCompanyId,
         status: erpUser.status,
+        userRoles: publicRoles(erpUser),
         permissions,
         divisions,
       },
@@ -219,6 +220,7 @@ export class AuthService {
         avatarUrl: erpUser.avatarUrl,
         defaultCompanyId: erpUser.defaultCompanyId,
         status: erpUser.status,
+        userRoles: publicRoles(erpUser),
         permissions,
         divisions,
       },
@@ -467,4 +469,15 @@ export class AuthService {
       // non-fatal: file may have been deleted already
     }
   }
+}
+
+/** Role names in the shape of GET /auth/me, so role-only menu items show right after sign-in. */
+function publicRoles(user: ErpUser) {
+  return (user.userRoles ?? []).map((link) => ({
+    id: link.id,
+    roleId: link.roleId,
+    status: link.status,
+    isActive: link.isActive,
+    role: link.role && { id: link.role.id, roleCode: link.role.roleCode, name: link.role.name, status: link.role.status },
+  }));
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Button, Modal, Progress, Typography, theme } from 'antd';
 import { ClockCircleOutlined } from '@ant-design/icons';
 import { useBusinessSetting } from '../../utils/businessSettings';
+import type { SignOutReason } from './signOut';
 
 /** Shared across tabs so activity in any tab keeps every tab signed in. */
 const LAST_ACTIVITY_KEY = 'erp_last_activity_at';
@@ -26,7 +27,7 @@ function writeLastActivity(at = Date.now()): void {
  * configured minutes without mouse, keyboard or touch activity, with a
  * countdown warning first. Does nothing while the policy is off (0 minutes).
  */
-const IdleSignOutGuard: React.FC<{ onSignOut: () => void }> = ({ onSignOut }) => {
+const IdleSignOutGuard: React.FC<{ onSignOut: (reason: SignOutReason) => void }> = ({ onSignOut }) => {
   const { token } = theme.useToken();
   const { idleTimeoutMinutes, warningSeconds } = useBusinessSetting('security_session');
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
@@ -58,7 +59,7 @@ const IdleSignOutGuard: React.FC<{ onSignOut: () => void }> = ({ onSignOut }) =>
       if (remaining <= 0) {
         window.clearInterval(tick);
         setSecondsLeft(null);
-        onSignOutRef.current();
+        onSignOutRef.current('IDLE_TIMEOUT');
       } else if (remaining <= warnMs) {
         setSecondsLeft(Math.ceil(remaining / 1000));
       } else {
@@ -87,7 +88,7 @@ const IdleSignOutGuard: React.FC<{ onSignOut: () => void }> = ({ onSignOut }) =>
       width={420}
       footer={
         <div style={{ display: 'flex', justifyContent: 'center', gap: token.marginSM }}>
-          <Button onClick={() => onSignOutRef.current()}>Sign Out Now</Button>
+          <Button onClick={() => onSignOutRef.current('LOGOUT')}>Sign Out Now</Button>
           <Button type="primary" onClick={staySignedIn}>
             Stay Signed In
           </Button>

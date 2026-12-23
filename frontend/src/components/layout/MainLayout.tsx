@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { startCompanySettingsSync } from '../../utils/settingsSync';
 import IdleSignOutGuard from './IdleSignOutGuard';
+import { hasAdminRole } from './adminRole';
+import { signOutThisBrowser, type SignOutReason } from './signOut';
 import { Layout, Menu, Drawer, Grid, Button, Avatar, Input } from 'antd';
 import { MenuOutlined, SettingOutlined, LogoutOutlined, UserOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import type { MenuProps } from 'antd';
-import { useUserStore } from '../../store/userStore';
 import ThemeSettingsButton from './ThemeCustomizer';
 import UiSoundToggle from './UiSoundToggle';
 import HeaderSearch from './HeaderSearch';
@@ -89,8 +90,10 @@ const MAINTENANCE_HEADER_META: Record<string, { title: string }> = {
 export function buildMenuItems(
   hasPermission: (code: string) => boolean,
   navBadges: Record<string, number> = {},
+  isAdminRole = false,
 ): MenuProps['items'] {
-  const can = (child: { permissions?: string[] }) => {
+  const can = (child: { permissions?: string[]; adminOnly?: boolean }) => {
+    if (child.adminOnly && !isAdminRole) return false;
     const required = child.permissions;
     if (!required || required.length === 0) return true;
     return required.some(p => hasPermission(p));
@@ -228,7 +231,11 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
     return can(key);
   }, [isLoaded, can]);
 
-  const menuItems = React.useMemo(() => buildMenuItems(effectiveCan, navBadges), [effectiveCan, navBadges]);
+  const isAdminRole = hasAdminRole(user);
+  const menuItems = React.useMemo(
+    () => buildMenuItems(effectiveCan, navBadges, isAdminRole),
+    [effectiveCan, navBadges, isAdminRole],
+  );
 
   const [sidebarSearch, setSidebarSearch] = useState<string>('');
 
@@ -322,11 +329,8 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
     }, 250);
   };
 
-  const handleLogout = React.useCallback(() => {
-    useUserStore.getState().clearUser();
-    localStorage.removeItem('token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('erp_user');
+  const handleLogout = React.useCallback((reason?: SignOutReason) => {
+    signOutThisBrowser(reason);
     navigate('/login');
   }, [navigate]);
 
@@ -762,7 +766,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
 
             {/* Logout */}
             <div
-              onClick={handleLogout}
+              onClick={() => handleLogout()}
               title="Logout"
               style={{
                 display: 'flex',

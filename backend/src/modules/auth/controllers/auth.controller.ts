@@ -3,11 +3,14 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagg
 import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/server';
 import { AuthService, LoginPreview } from '../services/auth.service';
 import { WebAuthnService } from '../services/webauthn.service';
+import { AuthSessionService } from '../services/auth-session.service';
+import { SupabaseAuthService } from '../services/supabase-auth.service';
 import { LoginAttemptService } from '../services/login-attempt.service';
 import { SupabaseJwtGuard } from '../guards/supabase-jwt.guard';
 import { Public } from '../decorators/public.decorator';
 import { AuthRateLimitGuard, AuthRateLimitProfileName } from '../guards/auth-rate-limit.guard';
 import { LoginDto, ForgotPasswordDto, ResetPasswordDto, ChangePasswordDto, UpdateOwnProfileDto, AvatarUploadDto } from '../dto/auth.dto';
+import { LogoutDto } from '../dto/session-audit.dto';
 import { PasskeyLoginOptionsDto, PasskeyLoginVerifyDto, PasskeyRegisterVerifyDto } from '../dto/passkey.dto';
 
 @ApiTags('auth')
@@ -17,6 +20,8 @@ export class AuthController {
     private readonly authService: AuthService,
     private readonly webAuthnService: WebAuthnService,
     private readonly loginAttempts: LoginAttemptService,
+    private readonly sessions: AuthSessionService,
+    private readonly supabaseAuthService: SupabaseAuthService,
   ) {}
 
   @Post('login')
@@ -29,7 +34,9 @@ export class AuthController {
   async login(@Request() req: any, @Body() loginDto: LoginDto) {
     // Resolve first, so guesses by username and by email share one failed-login limit.
     const email = await this.authService.resolveLoginEmail(loginDto.email);
-    return this.loginAttempts.run(req, 'password', email, () => this.authService.login({ ...loginDto, email }));
+    const session = await this.loginAttempts.run(req, 'password', email, () => this.authService.login({ ...loginDto, email }));
+    await this.sessions.recordLogin(req, session, 'PASSWORD');
+    return session;
   }
 
   @Get('login-preview')
@@ -52,11 +59,26 @@ export class AuthController {
   @ApiOperation({ summary: 'Refresh access token' })
   @ApiResponse({ status: 200, description: 'Token refreshed successfully' })
   @ApiResponse({ status: 401, description: 'Invalid refresh token' })
-  async refresh(@Body('refreshToken') refreshToken: string) {
+  async refresh(@Request() req: any, @Body('refreshToken') refreshToken: string) {
     if (!refreshToken) {
       throw new BadRequestException('refreshToken is required');
     }
-    return this.authService.refresh(refreshToken);
+    const session = await this.authService.refresh(refreshToken);
+    await this.sessions.continueSession(req, session);
+    return session;
+  }
+
+  @Post('logout')
+  @Public()
+  @AuthRateLimitProfileName('refresh')
+  @UseGuards(AuthRateLimitGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'End the current session; its tokens stop working. Always succeeds' })
+  async logout(@Request() req: any, @Body() dto: LogoutDto) {
+    const accessToken = /^Bearer (\S+)$/i.exec(req.headers?.authorization ?? '')?.[1];
+    const verified = await this.supabaseAuthService.verifiedTokenForSignOut(accessToken, dto?.refreshToken);
+    if (verified) await this.sessions.recordLogout(req, verified, dto?.reason ?? 'LOGOUT');
+    return { success: true };
   }
 
   @Get('me')
@@ -196,8 +218,10 @@ export class AuthController {
   @ApiOperation({ summary: 'Complete a fingerprint / passkey login; same response as POST /auth/login' })
   @ApiResponse({ status: 429, description: 'Too many failed attempts; 5-minute cooldown' })
   async passkeyLoginVerify(@Request() req: any, @Body() dto: PasskeyLoginVerifyDto) {
-    return this.loginAttempts.run(req, 'fingerprint', dto.credential?.id, () =>
+    const session = await this.loginAttempts.run(req, 'fingerprint', dto.credential?.id, () =>
       this.webAuthnService.verifyLogin(req, dto),
     );
+    await this.sessions.recordLogin(req, session, 'FINGERPRINT');
+    return session;
   }
 }

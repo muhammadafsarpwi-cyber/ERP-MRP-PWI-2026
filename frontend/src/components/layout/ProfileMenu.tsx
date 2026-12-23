@@ -15,12 +15,12 @@ import { usePwaInstall } from '../../context/PwaInstallContext';
 import { usePermission } from '../../hooks/usePermission';
 import { SETTINGS_VIEW_PERMISSIONS } from '../settings/settingsNavigationConfig';
 import UserAvatar from './UserAvatar';
+import { signOutThisBrowser } from './signOut';
 
 const ProfileMenu: React.FC = () => {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const user = useUserStore((s) => s.user);
-  const clearUser = useUserStore((s) => s.clearUser);
   const { isInstalled, promptInstall } = usePwaInstall();
   const { canAny } = usePermission();
   const canOpenSettings = canAny(...SETTINGS_VIEW_PERMISSIONS);
@@ -42,12 +42,9 @@ const ProfileMenu: React.FC = () => {
   }, [user]);
 
   const handleLogout = useCallback(() => {
-    clearUser();
-    localStorage.removeItem('token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('erp_user');
+    signOutThisBrowser();
     navigate('/login');
-  }, [clearUser, navigate]);
+  }, [navigate]);
 
   const handleMenuClick: NonNullable<MenuProps['onClick']> = useCallback(
     (info) => {
