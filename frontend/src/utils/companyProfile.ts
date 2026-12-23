@@ -101,12 +101,27 @@ export function applyCompanyProfile(raw: any): CompanyProfile {
   return memo;
 }
 
-/** Fetches the live profile from PostgreSQL. Throws on failure. */
-export async function fetchCompanyProfile(): Promise<CompanyProfile> {
-  const res = await apiService.get<{ success: boolean; data: CompanyProfile }>('/settings/company-profile', undefined, {
-    silent: true,
-  });
-  return applyCompanyProfile(res?.data);
+let profileRequest: Promise<CompanyProfile> | null = null;
+
+/**
+ * Fetches the live profile from PostgreSQL. Throws on failure. Callers that ask
+ * at the same time (the app shell and Company Settings on a page refresh) share
+ * one request, because the response can carry the whole logo.
+ */
+export function fetchCompanyProfile(): Promise<CompanyProfile> {
+  if (!profileRequest) {
+    profileRequest = (async () => {
+      try {
+        const res = await apiService.get<{ success: boolean; data: CompanyProfile }>('/settings/company-profile', undefined, {
+          silent: true,
+        });
+        return applyCompanyProfile(res?.data);
+      } finally {
+        profileRequest = null;
+      }
+    })();
+  }
+  return profileRequest;
 }
 
 /** Best-effort background refresh (start-up / window focus). */
@@ -152,8 +167,7 @@ export function getCompanyTaxLineHtml(): string {
 }
 
 /** Address, city and country on one line. */
-export function getCompanyAddressLine(): string {
-  const p = getCompanyProfile();
+export function getCompanyAddressLine(p: CompanyProfile = getCompanyProfile()): string {
   return [p.address, p.addressLine2, p.city, p.country].filter((v) => v && String(v).trim()).join(', ');
 }
 

@@ -5,12 +5,14 @@ import '@testing-library/jest-dom';
 import Welcome from '../pages/auth/Welcome';
 import WelcomeDivisionSettings from '../components/settings/WelcomeDivisionSettings';
 import {
+  COMPANY_SETTINGS_STORAGE_KEY,
   DEFAULT_DIVISION_LIFECYCLES,
   DEFAULT_WELCOME_PORTAL_CONFIG,
   FUTURISTIC_EARTH_BANNER_URL,
   SCENE_PRESET_MAP,
   WelcomePortalConfig,
   getDefaultDivisionLifecycles,
+  loadCentralizedCompanySettings,
   normalizeWelcomePortalConfig,
 } from './companyWelcomeConfig';
 import { useCompanyWelcomeStore } from '../store/companyWelcomeStore';
@@ -73,6 +75,43 @@ describe('Centralized Company & Department-Synchronized Background System', () =
       expect(wireDiv.stranding!.bundleSceneKey).toBe('wire_bundles');
       expect(wireDiv.stranding!.bundleOutput).toBe('Finished Inner Wire Bundles');
     }
+  });
+
+  it('uses the division codes of the divisions table', () => {
+    expect(getDefaultDivisionLifecycles().map((d) => [d.name, d.code])).toEqual([
+      ['Spoke Division', 'DIV-001-SPI'],
+      ['Control Cable Division', 'DIV-002-CCD'],
+      ['Main Division E-51', 'DIV-004-MDE51'],
+      ['NB Division', 'DIV-003-NB'],
+    ]);
+  });
+
+  it('upgrades an untouched version 1 copy once and keeps later edits', () => {
+    const portal = normalizeWelcomePortalConfig(DEFAULT_WELCOME_PORTAL_CONFIG);
+    const withoutCutting = portal.divisions.map((d) => ({
+      ...d,
+      code: d.id === 'div-control-cable' ? 'DIV-CCD' : 'MY-CODE',
+      departments: d.departments.filter((s) => s.name !== 'Cutting & Packing'),
+    }));
+    const load = (defaultsVersion?: number) => {
+      localStorage.setItem(
+        COMPANY_SETTINGS_STORAGE_KEY,
+        JSON.stringify({ welcomePortal: { ...portal, defaultsVersion, divisions: withoutCutting } }),
+      );
+      return loadCentralizedCompanySettings().welcomePortal.divisions;
+    };
+
+    const upgraded = load(undefined);
+    expect(upgraded[0].code).toBe('MY-CODE');
+    expect(upgraded[1].code).toBe('DIV-002-CCD');
+    expect(upgraded[1].departments.map((s) => s.name).slice(4)).toEqual([
+      'Packing Department',
+      'Cutting & Packing',
+      'Dispatch Department',
+    ]);
+
+    // Saved after the upgrade: a removed stage stays removed.
+    expect(load(2)[1].departments.map((s) => s.name)).not.toContain('Cutting & Packing');
   });
 
   it('synchronizes WelcomeBackground dynamically as departments and Stranding stages change across all 4 divisions', () => {

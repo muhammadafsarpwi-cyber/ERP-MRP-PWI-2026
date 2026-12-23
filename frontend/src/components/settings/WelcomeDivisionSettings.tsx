@@ -1,28 +1,15 @@
 import React, { useState } from 'react';
-import {
-  Card,
-  Input,
-  Select,
-  Switch,
-  Button,
-  Tag,
-  Space,
-  Tooltip,
-  Divider,
-  theme,
-} from 'antd';
+import { Button, ConfigProvider, Input, Select, Switch, Tooltip } from 'antd';
 import {
   PlusOutlined,
   DeleteOutlined,
   ArrowUpOutlined,
   ArrowDownOutlined,
-  ApartmentOutlined,
-  DeploymentUnitOutlined,
   ReloadOutlined,
   DownOutlined,
   RightOutlined,
-  PictureOutlined,
 } from '@ant-design/icons';
+import SettingsField from './SettingsField';
 import {
   DEPARTMENT_SCENE_CATALOG,
   DepartmentSceneKey,
@@ -30,8 +17,8 @@ import {
   DivisionFlowLayout,
   DivisionLifecycleConfig,
   SCENE_PRESET_MAP,
+  StrandingProcessConfig,
   WelcomePortalConfig,
-  formatDivisionFlowSummary,
   getDefaultDivisionLifecycles,
   getDefaultStrandingConfig,
   inferSceneKeyFromDepartmentName,
@@ -40,36 +27,34 @@ import {
 interface Props {
   value: WelcomePortalConfig;
   onChange: (next: WelcomePortalConfig) => void;
+  /** Read-only: divisions can still be opened, but nothing can be changed. */
+  disabled?: boolean;
 }
 
 const FLOW_LAYOUT_OPTIONS: { value: DivisionFlowLayout; label: string }[] = [
-  {
-    value: 'sequential',
-    label: 'Sequential Department Flow (Stage 1 → Stage 2 → Dispatch)',
-  },
-  {
-    value: 'wire_and_stranding',
-    label: 'Wire Drawing Cycle + Stranding Bundle Convergence Flow',
-  },
-  {
-    value: 'stranding',
-    label: 'Stranding Multi-Wire Convergence Flow Only',
-  },
+  { value: 'sequential', label: 'Department stages' },
+  { value: 'wire_and_stranding', label: 'Department stages, then stranding' },
+  { value: 'stranding', label: 'Stranding only' },
 ];
 
 const PULSE_SPEED_OPTIONS = [
-  { value: 1800, label: 'Fast (1.8s per department scene)' },
-  { value: 2600, label: 'Balanced (2.6s per department scene)' },
-  { value: 3800, label: 'Cinematic (3.8s per department scene)' },
+  { value: 1800, label: 'Fast, 1.8 s per stage' },
+  { value: 2600, label: 'Balanced, 2.6 s per stage' },
+  { value: 3800, label: 'Slow, 3.8 s per stage' },
 ];
 
 const SCENE_SELECT_OPTIONS = DEPARTMENT_SCENE_CATALOG.map((preset) => ({
   value: preset.key,
-  label: `3D Scene: ${preset.label}`,
+  label: preset.label,
 }));
 
-export const WelcomeDivisionSettings: React.FC<Props> = ({ value, onChange }) => {
-  const { token } = theme.useToken();
+const StageRoute: React.FC<{ label: string; stages: string[] }> = ({ label, stages }) => (
+  <ol className="welcome-route" aria-label={label}>
+    {stages.map((stage, idx) => <li key={idx}>{stage}</li>)}
+  </ol>
+);
+
+export const WelcomeDivisionSettings: React.FC<Props> = ({ value, onChange, disabled = false }) => {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>(() => {
     const first = value.divisions[0]?.id;
     return first ? { [first]: true } : {};
@@ -315,721 +300,318 @@ export const WelcomeDivisionSettings: React.FC<Props> = ({ value, onChange }) =>
   const activeCount = value.divisions.filter((d) => d.enabled).length;
 
   return (
-    <Card
-      data-testid="welcome-divisions-settings"
-      style={{
-        marginTop: 8,
-        borderColor: token.colorBorderSecondary,
-        borderRadius: 12,
-      }}
-    >
-      {/* Header Bar */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 12,
-          marginBottom: 16,
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <Space align="center" size={10} wrap>
-            <ApartmentOutlined style={{ color: token.colorPrimary, fontSize: 18 }} />
-            <span
-              style={{
-                fontSize: 17,
-                fontWeight: 700,
-                color: token.colorText,
-              }}
-            >
-              Welcome Screen &amp; Division Lifecycles
-            </span>
-            <Tag color="processing">
+    <ConfigProvider componentDisabled={disabled}>
+      <section className="welcome-divisions" data-testid="welcome-divisions-settings">
+        <div className="welcome-divisions-head">
+          <div>
+            <h3 className="company-settings-section-title">Welcome page divisions</h3>
+            <p className="company-settings-section-desc">
+              Divisions, stages and background scenes shown before sign-in. Saved in this browser only.
+            </p>
+            <span className="welcome-divisions-count">
               {activeCount} of {value.divisions.length} Active on Welcome Page
-            </Tag>
-          </Space>
-          <span style={{ fontSize: 13, color: token.colorTextSecondary }}>
-            Centralized configuration for all company divisions, department flows, and
-            synchronized 3D holographic background scenes. Adding a 5th or 6th division
-            updates the Welcome screen automatically upon saving.
-          </span>
+            </span>
+          </div>
+          <div className="welcome-divisions-actions">
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={() => onChange({ ...value, divisions: getDefaultDivisionLifecycles() })}
+              data-testid="reset-welcome-divisions-btn"
+            >
+              Reset to defaults
+            </Button>
+            <Button icon={<PlusOutlined />} onClick={handleAddDivision} data-testid="add-welcome-division-btn">
+              Add division
+            </Button>
+          </div>
         </div>
 
-        <Space wrap>
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={() =>
-              onChange({
-                ...value,
-                divisions: getDefaultDivisionLifecycles(),
-              })
-            }
-            data-testid="reset-welcome-divisions-btn"
-          >
-            Reset Default Lifecycles
-          </Button>
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={handleAddDivision}
-            data-testid="add-welcome-division-btn"
-          >
-            Add Division
-          </Button>
-        </Space>
-      </div>
-
-      {/* Global Welcome Portal Controls */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-          gap: 14,
-          padding: 14,
-          borderRadius: 10,
-          background: token.colorFillAlter,
-          border: `1px solid ${token.colorBorderSecondary}`,
-          marginBottom: 18,
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <label
-            style={{
-              fontSize: 12.5,
-              fontWeight: 600,
-              color: token.colorTextSecondary,
-            }}
-          >
-            Welcome Portal Subtitle
-          </label>
-          <Input
-            value={value.portalTagline}
-            onChange={(e) =>
-              onChange({ ...value, portalTagline: e.target.value })
-            }
-            placeholder="Enterprise Manufacturing & ERP System"
-          />
+        <div className="welcome-fields">
+          <SettingsField label="Page subtitle">
+            {(id) => (
+              <Input
+                id={id}
+                value={value.portalTagline}
+                onChange={(e) => onChange({ ...value, portalTagline: e.target.value })}
+              />
+            )}
+          </SettingsField>
+          <SettingsField label="Stage speed">
+            {(id) => (
+              <Select
+                id={id}
+                value={value.stagePulseIntervalMs}
+                onChange={(ms) => onChange({ ...value, stagePulseIntervalMs: ms })}
+                options={PULSE_SPEED_OPTIONS}
+              />
+            )}
+          </SettingsField>
+          <SettingsField label="Advance stages automatically">
+            {(id) => (
+              <div className="welcome-switch-line">
+                <Switch
+                  id={id}
+                  checked={value.autoCycleDivisions}
+                  onChange={(checked) => onChange({ ...value, autoCycleDivisions: checked })}
+                />
+              </div>
+            )}
+          </SettingsField>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <label
-            style={{
-              fontSize: 12.5,
-              fontWeight: 600,
-              color: token.colorTextSecondary,
-            }}
-          >
-            Synchronized Scene Transition Speed
-          </label>
-          <Select
-            value={value.stagePulseIntervalMs}
-            onChange={(ms) =>
-              onChange({ ...value, stagePulseIntervalMs: ms })
-            }
-            options={PULSE_SPEED_OPTIONS}
-          />
-        </div>
-
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            paddingTop: 18,
-          }}
-        >
-          <span
-            style={{
-              fontSize: 13,
-              fontWeight: 600,
-              color: token.colorText,
-            }}
-          >
-            Auto-Advance Departments &amp; Backgrounds
-          </span>
-          <Switch
-            checked={value.autoCycleDivisions}
-            onChange={(checked) =>
-              onChange({ ...value, autoCycleDivisions: checked })
-            }
-          />
-        </div>
-      </div>
-
-      {/* Division Lifecycle Cards */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         {value.divisions.map((div, idx) => {
           const isExpanded = Boolean(expandedIds[div.id]);
-          const showSequentialEditor =
-            div.flowLayout === 'sequential' ||
-            div.flowLayout === 'wire_and_stranding';
-          const showStrandingEditor =
-            div.flowLayout === 'stranding' ||
-            div.flowLayout === 'wire_and_stranding';
+          const hasStages = div.flowLayout !== 'stranding';
+          const stranding = div.flowLayout === 'sequential' ? undefined : div.stranding;
+          const patchStranding = (patch: Partial<StrandingProcessConfig>) =>
+            handlePatchDivision(div.id, {
+              stranding: { ...(div.stranding || getDefaultStrandingConfig()), ...patch },
+            });
 
           return (
-            <div
-              key={div.id}
-              data-testid={`division-config-card-${div.id}`}
-              style={{
-                border: `1px solid ${token.colorBorderSecondary}`,
-                borderRadius: 10,
-                background: token.colorBgContainer,
-                overflow: 'hidden',
-              }}
-            >
-              {/* Division Summary Header */}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: 10,
-                  padding: '12px 16px',
-                  background: token.colorFillAlter,
-                  borderBottom: isExpanded
-                    ? `1px solid ${token.colorBorderSecondary}`
-                    : 'none',
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 10,
-                    cursor: 'pointer',
-                    flex: 1,
-                    minWidth: 220,
-                  }}
+            <div key={div.id} className="welcome-division" data-testid={`division-config-card-${div.id}`}>
+              <div className="welcome-division-head">
+                <button
+                  type="button"
+                  className="welcome-division-toggle"
+                  aria-expanded={isExpanded}
                   onClick={() => toggleExpand(div.id)}
                 >
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={isExpanded ? <DownOutlined /> : <RightOutlined />}
-                    aria-label={
-                      isExpanded ? `Collapse ${div.name}` : `Expand ${div.name}`
-                    }
-                  />
-                  <Tag color="default" style={{ margin: 0, fontWeight: 700 }}>
-                    {String(idx + 1).padStart(2, '0')}
-                  </Tag>
-                  <Tag color="blue" style={{ margin: 0, fontWeight: 700 }}>
-                    {div.code}
-                  </Tag>
-                  <span
-                    style={{
-                      fontWeight: 700,
-                      fontSize: 14.5,
-                      color: token.colorText,
-                    }}
-                  >
-                    {div.name}
-                  </span>
-                  <Tag
-                    color={
-                      div.flowLayout === 'sequential' ? 'cyan' : 'geekblue'
-                    }
-                    style={{ margin: 0 }}
-                  >
-                    {div.flowLayout === 'wire_and_stranding'
-                      ? 'Wire Drawing + Stranding'
-                      : div.flowLayout === 'stranding'
-                        ? 'Stranding Flow'
-                        : `${div.departments.length} Departments`}
-                  </Tag>
-                </div>
-
-                <Space size={6} wrap>
-                  <Tooltip title="Show on Welcome Page">
+                  {isExpanded ? <DownOutlined /> : <RightOutlined />}
+                  <span className="welcome-division-name">{div.name}</span>
+                  <span>{div.code}</span>
+                </button>
+                <div className="welcome-division-actions">
+                  <Tooltip title="Show on Welcome page">
                     <Switch
                       size="small"
                       checked={div.enabled}
-                      onChange={(checked) =>
-                        handlePatchDivision(div.id, { enabled: checked })
-                      }
+                      onChange={(checked) => handlePatchDivision(div.id, { enabled: checked })}
+                      aria-label={`Show ${div.name} on the Welcome page`}
                     />
                   </Tooltip>
-                  <Tooltip title="Move Up">
-                    <Button
-                      size="small"
-                      icon={<ArrowUpOutlined />}
-                      disabled={idx === 0}
-                      onClick={() => handleMoveDivision(idx, -1)}
-                      aria-label={`Move ${div.name} up`}
-                    />
-                  </Tooltip>
-                  <Tooltip title="Move Down">
-                    <Button
-                      size="small"
-                      icon={<ArrowDownOutlined />}
-                      disabled={idx === value.divisions.length - 1}
-                      onClick={() => handleMoveDivision(idx, 1)}
-                      aria-label={`Move ${div.name} down`}
-                    />
-                  </Tooltip>
-                  <Tooltip title="Remove Division">
-                    <Button
-                      danger
-                      size="small"
-                      icon={<DeleteOutlined />}
-                      onClick={() => handleRemoveDivision(div.id)}
-                      aria-label={`Remove ${div.name}`}
-                    />
-                  </Tooltip>
-                </Space>
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<ArrowUpOutlined />}
+                    disabled={disabled || idx === 0}
+                    onClick={() => handleMoveDivision(idx, -1)}
+                    aria-label={`Move ${div.name} up`}
+                  />
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<ArrowDownOutlined />}
+                    disabled={disabled || idx === value.divisions.length - 1}
+                    onClick={() => handleMoveDivision(idx, 1)}
+                    aria-label={`Move ${div.name} down`}
+                  />
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<DeleteOutlined />}
+                    onClick={() => handleRemoveDivision(div.id)}
+                    aria-label={`Remove ${div.name}`}
+                  />
+                </div>
               </div>
 
-              {/* Live Flow Summary Strip */}
-              <div
-                style={{
-                  padding: '8px 16px',
-                  fontSize: 12,
-                  color: token.colorTextSecondary,
-                  borderBottom: isExpanded
-                    ? `1px dashed ${token.colorBorderSecondary}`
-                    : 'none',
-                }}
-              >
-                <strong style={{ color: token.colorText }}>Flow: </strong>
-                {formatDivisionFlowSummary(div)}
-              </div>
+              {hasStages && (
+                <StageRoute label={`${div.name} stages`} stages={div.departments.map((d) => d.name)} />
+              )}
+              {stranding && (
+                <StageRoute
+                  label={`${div.name} stranding`}
+                  stages={[
+                    stranding.inputStrands.join(' + '),
+                    stranding.strandingDepartment,
+                    stranding.bundleOutput,
+                    stranding.finalStage,
+                  ]}
+                />
+              )}
 
-              {/* Expanded Division & Department Flow Editor */}
               {isExpanded && (
-                <div
-                  style={{
-                    padding: 16,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 16,
-                  }}
-                >
-                  {/* Division Metadata Fields */}
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-                      gap: 12,
-                    }}
-                  >
-                    <div>
-                      <label
-                        style={{
-                          display: 'block',
-                          fontSize: 12,
-                          fontWeight: 600,
-                          color: token.colorTextSecondary,
-                          marginBottom: 4,
-                        }}
-                      >
-                        Division Name
-                      </label>
-                      <Input
-                        value={div.name}
-                        onChange={(e) =>
-                          handlePatchDivision(div.id, { name: e.target.value })
-                        }
-                        placeholder="e.g. Spoke Division"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        style={{
-                          display: 'block',
-                          fontSize: 12,
-                          fontWeight: 600,
-                          color: token.colorTextSecondary,
-                          marginBottom: 4,
-                        }}
-                      >
-                        Division Code
-                      </label>
-                      <Input
-                        value={div.code}
-                        onChange={(e) =>
-                          handlePatchDivision(div.id, { code: e.target.value })
-                        }
-                        placeholder="e.g. DIV-SPD"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        style={{
-                          display: 'block',
-                          fontSize: 12,
-                          fontWeight: 600,
-                          color: token.colorTextSecondary,
-                          marginBottom: 4,
-                        }}
-                      >
-                        Lifecycle Flow Layout
-                      </label>
-                      <Select
-                        style={{ width: '100%' }}
-                        value={div.flowLayout}
-                        onChange={(layout) =>
-                          handlePatchDivision(div.id, { flowLayout: layout })
-                        }
-                        options={FLOW_LAYOUT_OPTIONS}
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label
-                      style={{
-                        display: 'block',
-                        fontSize: 12,
-                        fontWeight: 600,
-                        color: token.colorTextSecondary,
-                        marginBottom: 4,
-                      }}
-                    >
-                      Division Operational Summary
-                    </label>
-                    <Input
-                      value={div.subtitle}
-                      onChange={(e) =>
-                        handlePatchDivision(div.id, {
-                          subtitle: e.target.value,
-                        })
-                      }
-                      placeholder="Short operational description displayed on Welcome screen"
-                    />
-                  </div>
-
-                  {/* Sequential Department Stages + Mapped 3D Background Scene Editor */}
-                  {showSequentialEditor && (
-                    <div
-                      style={{
-                        padding: 12,
-                        borderRadius: 8,
-                        background: token.colorFillAlter,
-                        border: `1px solid ${token.colorBorderSecondary}`,
-                      }}
-                    >
-                      <Space
-                        align="center"
-                        style={{
-                          fontWeight: 700,
-                          fontSize: 13,
-                          color: token.colorText,
-                          marginBottom: 10,
-                        }}
-                      >
-                        <PictureOutlined style={{ color: token.colorPrimary }} />
-                        <span>
-                          Sequential Department Flow &amp; Synchronized Background
-                          Scenes ({div.departments.length} Stages)
-                        </span>
-                      </Space>
-
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 8,
-                        }}
-                      >
-                        {div.departments.map((dept, dIdx) => {
-                          const effectiveScene =
-                            dept.sceneKey ||
-                            inferSceneKeyFromDepartmentName(dept.name);
-                          return (
-                            <div
-                              key={dept.id}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                flexWrap: 'wrap',
-                                gap: 8,
-                              }}
-                            >
-                              <Tag
-                                color="processing"
-                                style={{
-                                  margin: 0,
-                                  minWidth: 32,
-                                  textAlign: 'center',
-                                }}
-                              >
-                                {String(dIdx + 1).padStart(2, '0')}
-                              </Tag>
-                              <Input
-                                style={{ flex: '1 1 200px' }}
-                                value={dept.name}
-                                onChange={(e) =>
-                                  handleRenameDepartment(
-                                    div.id,
-                                    dept.id,
-                                    e.target.value,
-                                  )
-                                }
-                                aria-label={`${div.name} Stage ${dIdx + 1}`}
-                              />
-                              <Select
-                                style={{ flex: '1 1 240px', minWidth: 220 }}
-                                value={effectiveScene}
-                                onChange={(sceneKey) =>
-                                  handleChangeDepartmentScene(
-                                    div.id,
-                                    dept.id,
-                                    sceneKey,
-                                  )
-                                }
-                                options={SCENE_SELECT_OPTIONS}
-                                aria-label={`${dept.name} background scene`}
-                              />
-                              <Button
-                                size="small"
-                                icon={<ArrowUpOutlined />}
-                                disabled={dIdx === 0}
-                                onClick={() =>
-                                  handleMoveDepartment(div.id, dIdx, -1)
-                                }
-                                aria-label={`Move ${dept.name} earlier`}
-                              />
-                              <Button
-                                size="small"
-                                icon={<ArrowDownOutlined />}
-                                disabled={dIdx === div.departments.length - 1}
-                                onClick={() =>
-                                  handleMoveDepartment(div.id, dIdx, 1)
-                                }
-                                aria-label={`Move ${dept.name} later`}
-                              />
-                              <Button
-                                danger
-                                size="small"
-                                icon={<DeleteOutlined />}
-                                onClick={() =>
-                                  handleRemoveDepartment(div.id, dept.id)
-                                }
-                                aria-label={`Remove ${dept.name}`}
-                              />
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 8,
-                          marginTop: 10,
-                        }}
-                      >
+                <div className="welcome-division-body">
+                  <div className="welcome-fields">
+                    <SettingsField label="Division name">
+                      {(id) => (
                         <Input
-                          placeholder="Add new department stage (automatically maps matching 3D scene)"
+                          id={id}
+                          value={div.name}
+                          onChange={(e) => handlePatchDivision(div.id, { name: e.target.value })}
+                          placeholder="e.g. Spoke Division"
+                        />
+                      )}
+                    </SettingsField>
+                    <SettingsField label="Division code">
+                      {(id) => (
+                        <Input
+                          id={id}
+                          value={div.code}
+                          onChange={(e) => handlePatchDivision(div.id, { code: e.target.value })}
+                          placeholder="e.g. DIV-001-SPI"
+                        />
+                      )}
+                    </SettingsField>
+                    <SettingsField label="Flow">
+                      {(id) => (
+                        <Select
+                          id={id}
+                          value={div.flowLayout}
+                          onChange={(layout) => handlePatchDivision(div.id, { flowLayout: layout })}
+                          options={FLOW_LAYOUT_OPTIONS}
+                        />
+                      )}
+                    </SettingsField>
+                  </div>
+
+                  <SettingsField label="Description">
+                    {(id) => (
+                      <Input
+                        id={id}
+                        value={div.subtitle}
+                        onChange={(e) => handlePatchDivision(div.id, { subtitle: e.target.value })}
+                        placeholder="One line shown under the division name"
+                      />
+                    )}
+                  </SettingsField>
+
+                  {hasStages && (
+                    <div className="welcome-stage-group">
+                      <span className="company-settings-field-label">Stages and background scenes</span>
+                      {div.departments.map((dept, dIdx) => (
+                        <div key={dept.id} className="welcome-stage-row">
+                          <span className="welcome-stage-num">{dIdx + 1}</span>
+                          <Input
+                            value={dept.name}
+                            onChange={(e) => handleRenameDepartment(div.id, dept.id, e.target.value)}
+                            aria-label={`${div.name} stage ${dIdx + 1}`}
+                          />
+                          <Select
+                            value={dept.sceneKey || inferSceneKeyFromDepartmentName(dept.name)}
+                            onChange={(sceneKey) => handleChangeDepartmentScene(div.id, dept.id, sceneKey)}
+                            options={SCENE_SELECT_OPTIONS}
+                            aria-label={`${dept.name} background scene`}
+                          />
+                          <div className="welcome-division-actions">
+                            <Button
+                              type="text"
+                              size="small"
+                              icon={<ArrowUpOutlined />}
+                              disabled={disabled || dIdx === 0}
+                              onClick={() => handleMoveDepartment(div.id, dIdx, -1)}
+                              aria-label={`Move ${dept.name} earlier`}
+                            />
+                            <Button
+                              type="text"
+                              size="small"
+                              icon={<ArrowDownOutlined />}
+                              disabled={disabled || dIdx === div.departments.length - 1}
+                              onClick={() => handleMoveDepartment(div.id, dIdx, 1)}
+                              aria-label={`Move ${dept.name} later`}
+                            />
+                            <Button
+                              type="text"
+                              size="small"
+                              icon={<DeleteOutlined />}
+                              onClick={() => handleRemoveDepartment(div.id, dept.id)}
+                              aria-label={`Remove ${dept.name}`}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                      <div className="welcome-stage-row">
+                        <span className="welcome-stage-num" />
+                        <Input
+                          placeholder="New stage name"
+                          aria-label={`New stage for ${div.name}`}
                           value={newDeptInputs[div.id] || ''}
-                          onChange={(e) =>
-                            setNewDeptInputs((prev) => ({
-                              ...prev,
-                              [div.id]: e.target.value,
-                            }))
-                          }
+                          onChange={(e) => setNewDeptInputs((prev) => ({ ...prev, [div.id]: e.target.value }))}
                           onPressEnter={() => handleAddDepartment(div.id)}
                         />
-                        <Button
-                          type="dashed"
-                          icon={<PlusOutlined />}
-                          onClick={() => handleAddDepartment(div.id)}
-                        >
-                          Add Department
+                        <Button icon={<PlusOutlined />} onClick={() => handleAddDepartment(div.id)}>
+                          Add stage
                         </Button>
                       </div>
                     </div>
                   )}
 
-                  {/* Stranding Convergence Flow Editor */}
-                  {showStrandingEditor && div.stranding && (
-                    <div
-                      style={{
-                        padding: 12,
-                        borderRadius: 8,
-                        background: token.colorFillAlter,
-                        border: `1px solid ${token.colorBorderSecondary}`,
-                      }}
-                    >
-                      <Space
-                        align="center"
-                        style={{ marginBottom: 10, fontWeight: 700, fontSize: 13 }}
-                      >
-                        <DeploymentUnitOutlined
-                          style={{ color: token.colorPrimary }}
-                        />
-                        <span style={{ color: token.colorText }}>
-                          Stranding Process Flow (Multi-Strand Bundle Convergence)
-                        </span>
-                      </Space>
-
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 8,
-                          marginBottom: 12,
-                        }}
-                      >
-                        <span
-                          style={{
-                            fontSize: 12,
-                            fontWeight: 600,
-                            color: token.colorTextSecondary,
-                          }}
-                        >
-                          Converging Raw / Drawn Wire Strands
-                        </span>
-                        {div.stranding.inputStrands.map((strand, sIdx) => (
-                          <div
-                            key={sIdx}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 8,
-                            }}
-                          >
-                            <Tag style={{ margin: 0 }}>S{sIdx + 1}</Tag>
+                  {stranding && (
+                    <>
+                      <div className="welcome-stage-group">
+                        <span className="company-settings-field-label">Strands entering stranding</span>
+                        {stranding.inputStrands.map((strand, sIdx) => (
+                          <div key={sIdx} className="welcome-stage-row">
+                            <span className="welcome-stage-num">{sIdx + 1}</span>
                             <Input
                               value={strand}
-                              onChange={(e) =>
-                                handleUpdateStrand(div.id, sIdx, e.target.value)
-                              }
+                              onChange={(e) => handleUpdateStrand(div.id, sIdx, e.target.value)}
+                              aria-label={`${div.name} strand ${sIdx + 1}`}
                             />
                             <Button
-                              danger
+                              type="text"
                               size="small"
                               icon={<DeleteOutlined />}
-                              disabled={div.stranding!.inputStrands.length <= 1}
+                              disabled={disabled || stranding.inputStrands.length <= 1}
                               onClick={() => handleRemoveStrand(div.id, sIdx)}
+                              aria-label={`Remove strand ${sIdx + 1}`}
                             />
                           </div>
                         ))}
-
-                        <div style={{ display: 'flex', gap: 8 }}>
+                        <div className="welcome-stage-row">
+                          <span className="welcome-stage-num" />
                           <Input
-                            placeholder="Add input wire strand (e.g. Raw Wire Strand 4)"
+                            placeholder="New strand name"
+                            aria-label={`New strand for ${div.name}`}
                             value={newStrandInputs[div.id] || ''}
-                            onChange={(e) =>
-                              setNewStrandInputs((prev) => ({
-                                ...prev,
-                                [div.id]: e.target.value,
-                              }))
-                            }
+                            onChange={(e) => setNewStrandInputs((prev) => ({ ...prev, [div.id]: e.target.value }))}
                             onPressEnter={() => handleAddStrand(div.id)}
                           />
-                          <Button
-                            type="dashed"
-                            icon={<PlusOutlined />}
-                            onClick={() => handleAddStrand(div.id)}
-                          >
-                            Add Strand
+                          <Button icon={<PlusOutlined />} onClick={() => handleAddStrand(div.id)}>
+                            Add strand
                           </Button>
                         </div>
                       </div>
 
-                      <Divider style={{ margin: '10px 0' }} />
-
-                      <div
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns:
-                            'repeat(auto-fit, minmax(190px, 1fr))',
-                          gap: 12,
-                        }}
-                      >
-                        <div>
-                          <label
-                            style={{
-                              display: 'block',
-                              fontSize: 12,
-                              fontWeight: 600,
-                              color: token.colorTextSecondary,
-                              marginBottom: 4,
-                            }}
-                          >
-                            Stranding Department
-                          </label>
-                          <Input
-                            value={div.stranding.strandingDepartment}
-                            onChange={(e) =>
-                              handlePatchDivision(div.id, {
-                                stranding: {
-                                  ...div.stranding!,
-                                  strandingDepartment: e.target.value,
-                                },
-                              })
-                            }
-                          />
-                        </div>
-
-                        <div>
-                          <label
-                            style={{
-                              display: 'block',
-                              fontSize: 12,
-                              fontWeight: 600,
-                              color: token.colorTextSecondary,
-                              marginBottom: 4,
-                            }}
-                          >
-                            Combined Bundle Output
-                          </label>
-                          <Input
-                            value={div.stranding.bundleOutput}
-                            onChange={(e) =>
-                              handlePatchDivision(div.id, {
-                                stranding: {
-                                  ...div.stranding!,
-                                  bundleOutput: e.target.value,
-                                },
-                              })
-                            }
-                          />
-                        </div>
-
-                        <div>
-                          <label
-                            style={{
-                              display: 'block',
-                              fontSize: 12,
-                              fontWeight: 600,
-                              color: token.colorTextSecondary,
-                              marginBottom: 4,
-                            }}
-                          >
-                            Final Stage / Dispatch
-                          </label>
-                          <Input
-                            value={div.stranding.finalStage}
-                            onChange={(e) =>
-                              handlePatchDivision(div.id, {
-                                stranding: {
-                                  ...div.stranding!,
-                                  finalStage: e.target.value,
-                                },
-                              })
-                            }
-                          />
-                        </div>
+                      <div className="welcome-fields">
+                        <SettingsField label="Stranding department">
+                          {(id) => (
+                            <Input
+                              id={id}
+                              value={stranding.strandingDepartment}
+                              onChange={(e) => patchStranding({ strandingDepartment: e.target.value })}
+                            />
+                          )}
+                        </SettingsField>
+                        <SettingsField label="Bundle output">
+                          {(id) => (
+                            <Input
+                              id={id}
+                              value={stranding.bundleOutput}
+                              onChange={(e) => patchStranding({ bundleOutput: e.target.value })}
+                            />
+                          )}
+                        </SettingsField>
+                        <SettingsField label="Final stage">
+                          {(id) => (
+                            <Input
+                              id={id}
+                              value={stranding.finalStage}
+                              onChange={(e) => patchStranding({ finalStage: e.target.value })}
+                            />
+                          )}
+                        </SettingsField>
                       </div>
-                    </div>
+                    </>
                   )}
                 </div>
               )}
             </div>
           );
         })}
-      </div>
-    </Card>
+      </section>
+    </ConfigProvider>
   );
 };
 

@@ -394,6 +394,8 @@ export function collectDivisionImageUrls(
 }
 
 export interface WelcomePortalConfig {
+  /** Which generation of the built-in defaults this copy was saved from (see upgradeSavedWelcomePortal) */
+  defaultsVersion?: number;
   /** Fallback / global hero background image URL */
   heroBannerUrl: string;
   /** Corporate portal subtitle beneath the company title */
@@ -431,7 +433,7 @@ export interface CentralizedCompanySettings {
 export const DEFAULT_DIVISION_LIFECYCLES: DivisionLifecycleConfig[] = [
   {
     id: 'div-spoke',
-    code: 'DIV-SPD',
+    code: 'DIV-001-SPI',
     name: 'Spoke Division',
     subtitle:
       'End-to-end motorcycle & cycle spoke straightening, swagging, plating, packing, and dispatch.',
@@ -484,7 +486,7 @@ export const DEFAULT_DIVISION_LIFECYCLES: DivisionLifecycleConfig[] = [
   },
   {
     id: 'div-control-cable',
-    code: 'DIV-CCD',
+    code: 'DIV-002-CCD',
     name: 'Control Cable Division',
     subtitle:
       'Precision wire flattening, spiral winding, PVC extrusion coating, packing, and OEM dispatch.',
@@ -537,7 +539,7 @@ export const DEFAULT_DIVISION_LIFECYCLES: DivisionLifecycleConfig[] = [
   },
   {
     id: 'div-main-e51',
-    code: 'DIV-PWI',
+    code: 'DIV-004-MDE51',
     name: 'Main Division E-51',
     subtitle:
       'Sequential wire rod drawing cycle paired with multi-strand inner wire stranding & bundle finishing.',
@@ -594,7 +596,7 @@ export const DEFAULT_DIVISION_LIFECYCLES: DivisionLifecycleConfig[] = [
   },
   {
     id: 'div-nb',
-    code: 'DIV-NB',
+    code: 'DIV-003-NB',
     name: 'NB Division',
     subtitle:
       'High-speed fine wire drawing cycle & multi-filament stranding into finished inner wire bundles.',
@@ -674,7 +676,11 @@ export const getDefaultStrandingConfig = (): StrandingProcessConfig => ({
   finalStageSceneKey: 'global_earth',
 });
 
+/** Raise this when the built-in divisions change, and teach upgradeSavedWelcomePortal the difference. */
+export const WELCOME_DEFAULTS_VERSION = 2;
+
 export const DEFAULT_WELCOME_PORTAL_CONFIG: WelcomePortalConfig = {
+  defaultsVersion: WELCOME_DEFAULTS_VERSION,
   heroBannerUrl: FUTURISTIC_EARTH_BANNER_URL,
   portalTagline: 'Enterprise Manufacturing & ERP System',
   autoCycleDivisions: true,
@@ -697,6 +703,55 @@ export const DEFAULT_CENTRALIZED_COMPANY_SETTINGS: CentralizedCompanySettings = 
   timezone: 'Asia/Karachi',
   welcomePortal: DEFAULT_WELCOME_PORTAL_CONFIG,
 };
+
+/** Version 1 short codes and the codes the `divisions` table really uses. */
+const V1_DIVISION_CODES: Record<string, [oldCode: string, code: string]> = {
+  'div-spoke': ['DIV-SPD', 'DIV-001-SPI'],
+  'div-control-cable': ['DIV-CCD', 'DIV-002-CCD'],
+  'div-main-e51': ['DIV-PWI', 'DIV-004-MDE51'],
+  'div-nb': ['DIV-NB', 'DIV-003-NB'],
+};
+
+const V1_CONTROL_CABLE_FLOW =
+  'Raw Material > Flattening Department > Spiral Department > PVC Department > Packing Department > Dispatch Department';
+
+/**
+ * Brings a copy saved in this browser from the version 1 defaults up to date:
+ * real division codes, and Cutting & Packing for Control Cable. Only values that
+ * still equal the old default change, so an Administrator's own edits are kept.
+ */
+export function upgradeSavedWelcomePortal(
+  saved?: Partial<WelcomePortalConfig> | null,
+): Partial<WelcomePortalConfig> | null | undefined {
+  if (
+    !saved ||
+    !Array.isArray(saved.divisions) ||
+    (saved.defaultsVersion ?? 1) >= WELCOME_DEFAULTS_VERSION
+  ) {
+    return saved;
+  }
+
+  return {
+    ...saved,
+    divisions: saved.divisions.map((div) => {
+      const codes = V1_DIVISION_CODES[div?.id];
+      if (!codes) return div;
+      const next = div.code === codes[0] ? { ...div, code: codes[1] } : div;
+      const flow = Array.isArray(div.departments)
+        ? div.departments.map((d) => d?.name).join(' > ')
+        : '';
+      if (div.id !== 'div-control-cable' || flow !== V1_CONTROL_CABLE_FLOW) return next;
+      const departments = [...div.departments];
+      departments.splice(5, 0, {
+        id: 'ccd-cutting-packing',
+        name: 'Cutting & Packing',
+        sceneKey: 'packing_dispatch',
+        backgroundUrl: SCENE_PRESET_MAP.packing_dispatch.imageUrl,
+      });
+      return { ...next, departments };
+    }),
+  };
+}
 
 /**
  * Normalizes and validates any partial WelcomePortalConfig loaded from storage,
@@ -804,6 +859,7 @@ export function normalizeWelcomePortalConfig(
       : DEFAULT_WELCOME_PORTAL_CONFIG.stagePulseIntervalMs;
 
   return {
+    defaultsVersion: WELCOME_DEFAULTS_VERSION,
     heroBannerUrl: raw.heroBannerUrl?.trim() || FUTURISTIC_EARTH_BANNER_URL,
     portalTagline:
       raw.portalTagline?.trim() || DEFAULT_WELCOME_PORTAL_CONFIG.portalTagline,
@@ -903,7 +959,7 @@ export function loadCentralizedCompanySettings(): CentralizedCompanySettings {
       companyName:
         parsed?.companyName?.trim() || DEFAULT_CENTRALIZED_COMPANY_SETTINGS.companyName,
       logoUrl: parsed?.logoUrl ?? null,
-      welcomePortal: normalizeWelcomePortalConfig(parsed?.welcomePortal),
+      welcomePortal: normalizeWelcomePortalConfig(upgradeSavedWelcomePortal(parsed?.welcomePortal)),
     };
   } catch {
     return {

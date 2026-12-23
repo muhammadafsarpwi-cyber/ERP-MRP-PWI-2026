@@ -1,36 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import {
-  Input,
-  Select,
-  Button,
-  Tag,
-  Tooltip,
-  message,
-  Space,
-  Spin,
-  Alert,
-  theme,
-} from 'antd';
-import {
-  BankOutlined,
-  MailOutlined,
-  PhoneOutlined,
-  FileProtectOutlined,
-  EnvironmentOutlined,
-  DollarOutlined,
-  DollarCircleOutlined,
-  GlobalOutlined,
-  CalendarOutlined,
-  UploadOutlined,
-  CloudUploadOutlined,
-  InfoCircleOutlined,
-  DeleteOutlined,
-  SaveOutlined,
-  UndoOutlined,
-  CrownOutlined,
-  PictureOutlined,
-  CheckCircleOutlined,
-} from '@ant-design/icons';
+import { Alert, Button, ConfigProvider, Input, Select, Spin, message, theme } from 'antd';
+import { DeleteOutlined, SaveOutlined, UndoOutlined, UploadOutlined } from '@ant-design/icons';
 import apiService from '../../services/api';
 import { usePermission } from '../../hooks/usePermission';
 import {
@@ -40,18 +10,19 @@ import {
 } from '../../config/companyWelcomeConfig';
 import { useCompanyWelcomeStore } from '../../store/companyWelcomeStore';
 import WelcomeDivisionSettings from './WelcomeDivisionSettings';
+import SettingsField from './SettingsField';
 import BrandedSaveModal, { type BrandedSavePhase, serverErrorMessage } from '../shared/BrandedSaveModal';
 import {
   COMPANY_LOGO_ACCEPT,
   COMPANY_LOGO_MAX_BYTES,
   applyCompanyProfile,
   fetchCompanyProfile,
+  getCompanyAddressLine,
   getDefaultLogoUrl,
+  useCompanyProfile,
   type CompanyProfile,
 } from '../../utils/companyProfile';
 import './companySettings.css';
-
-const { TextArea } = Input;
 
 const CURRENCY_OPTIONS = [
   { value: 'PKR', label: 'PKR — Pakistani Rupee', symbol: 'Rs' },
@@ -106,6 +77,8 @@ const EMPTY_SETTINGS: CompanySettingsData = {
   welcomePortal: normalizeWelcomePortalConfig(DEFAULT_WELCOME_PORTAL_CONFIG),
 };
 
+const isFileDrag = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
+
 const TAX_ID_RE = /^[A-Za-z0-9 -]*$/;
 const symbolFor = (code: string) => CURRENCY_OPTIONS.find((c) => c.value === code)?.symbol || code;
 
@@ -134,6 +107,7 @@ export const CompanySettings: React.FC = () => {
   const { token } = theme.useToken();
   const canEdit = can('settings.profile_branding.update');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const savedProfile = useCompanyProfile();
 
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -142,6 +116,8 @@ export const CompanySettings: React.FC = () => {
   const [initialSettings, setInitialSettings] = useState<CompanySettingsData>(EMPTY_SETTINGS);
   const [savePhase, setSavePhase] = useState<BrandedSavePhase>('idle');
   const [saveError, setSaveError] = useState<string | undefined>();
+  const [dragOver, setDragOver] = useState(false);
+  const editable = canEdit && !loading && !loadError;
 
   const loadData = async () => {
     setLoading(true);
@@ -178,7 +154,7 @@ export const CompanySettings: React.FC = () => {
   }, [settings]);
 
   const handleChange = (key: keyof CompanySettingsData, value: any) => {
-    if (!canEdit && key !== 'welcomePortal') return;
+    if (!editable) return;
     setSettings((prev) => {
       const next = { ...prev, [key]: value };
       if (key === 'currency') next.currencySymbol = symbolFor(value);
@@ -186,10 +162,8 @@ export const CompanySettings: React.FC = () => {
     });
   };
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (fileInputRef.current) fileInputRef.current.value = '';
+  const readLogoFile = (file?: File) => {
+    if (!file || !editable) return;
 
     if (!COMPANY_LOGO_ACCEPT.split(',').includes(file.type)) {
       message.error('Please upload a PNG, JPEG, WebP or SVG image.');
@@ -210,12 +184,30 @@ export const CompanySettings: React.FC = () => {
           return;
         }
         handleChange('logoUrl', result);
-        message.info('Logo ready. Click Save Changes to apply it to all documents.');
+        message.info('Logo ready. Click Save changes to apply it to all documents.');
       };
       img.onerror = () => message.error('This image could not be read. Please choose another file.');
       img.src = result;
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    readLogoFile(file);
+  };
+
+  const handleLogoDrop = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    setDragOver(false);
+    readLogoFile(e.dataTransfer.files[0]);
+  };
+
+  // A file dropped beside the logo zone would otherwise open in the browser and lose unsaved edits.
+  const blockFileDrop = (e: React.DragEvent) => {
+    if (isFileDrag(e)) e.preventDefault();
   };
 
   const handleRemoveLogo = () => {
@@ -271,278 +263,258 @@ export const CompanySettings: React.FC = () => {
     }
   };
 
+  // 42px fields with 8px corners and an amber focus ring, as on the Engineering Sheets.
+  const sheetTheme = {
+    token: { controlHeight: 42, controlHeightSM: 32, borderRadius: 8 },
+    components: {
+      Input: { activeBorderColor: token.colorWarning, activeShadow: `0 0 0 3px ${token.colorWarningBg}` },
+      Select: { activeBorderColor: token.colorWarning, activeOutlineColor: token.colorWarningBg },
+    },
+  };
+  const colors = {
+    '--cs-text': token.colorText,
+    '--cs-muted': token.colorTextSecondary,
+    '--cs-surface': token.colorBgContainer,
+    '--cs-tint': token.colorFillAlter,
+    '--cs-border': token.colorBorderSecondary,
+    '--cs-line': token.colorBorder,
+    '--cs-accent': token.colorPrimary,
+    '--cs-accent-bg': token.colorPrimaryBg,
+    '--cs-label-size': `${token.fontSizeSM}px`,
+  } as React.CSSProperties;
+
+  const logoSrc = settings.logoUrl || getDefaultLogoUrl();
+  const contactLine = [
+    getCompanyAddressLine({ ...savedProfile, address: settings.address }),
+    settings.phone && `Tel: ${settings.phone}`,
+  ].filter(Boolean).join(' | ');
+  const taxLine = [settings.ntn && `NTN: ${settings.ntn}`, settings.strn && `STRN: ${settings.strn}`]
+    .filter(Boolean).join('  |  ');
 
   return (
     <div
       className="company-settings-container"
       data-testid="company-settings"
       data-settings-section="company"
+      style={colors}
+      onDragOver={blockFileDrop}
+      onDrop={blockFileDrop}
     >
-      {loadError && (
-        <Alert
-          type="error"
-          showIcon
-          style={{ marginBottom: token.margin }}
-          message="Company profile could not be loaded"
-          description={loadError}
-          action={<Button size="small" onClick={() => void loadData()}>Retry</Button>}
-        />
-      )}
-      {!loadError && !canEdit && (
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: token.margin }}
-          message="Read-only"
-          description="Only an Administrator can change the company name, logo, NTN or STRN."
-        />
-      )}
-      <Spin spinning={loading} tip="Loading company profile…">
-      {/* ── 3-Column Grid Layout Matching Reference Design ── */}
-      <div className="company-settings-grid-layout">
-        {/* ── Column 1: Business Identity ── */}
-        <div className="company-settings-column-card">
-          <div className="company-settings-card-header">
-            <h3 className="company-settings-section-title">Business identity</h3>
-          </div>
+      <ConfigProvider theme={sheetTheme}>
+        {loadError && (
+          <Alert
+            type="error"
+            showIcon
+            message="Company profile could not be loaded"
+            description={loadError}
+            action={<Button size="small" onClick={() => void loadData()}>Retry</Button>}
+          />
+        )}
+        {!loadError && !canEdit && (
+          <Alert
+            type="info"
+            showIcon
+            message="Read-only"
+            description="Only an Administrator can change the company profile and the Welcome page."
+          />
+        )}
 
-          <div className="company-settings-form-body">
-            <div className="company-settings-input-group">
-              <label className="company-settings-field-label">Company Name</label>
-              <Input
-                value={settings.companyName}
-                onChange={(e) => handleChange('companyName', e.target.value)}
-                placeholder="Company Name"
-                disabled={!canEdit}
-                className="company-settings-glowing-input"
-              />
-            </div>
+        <Spin spinning={loading} tip="Loading company profile…">
+          <div className="company-settings-grid-layout">
+            {/* ── Business identity ── */}
+            <section className="company-settings-column">
+              <h3 className="company-settings-section-title">Business identity</h3>
+              <SettingsField label="Company name">
+                {(id) => (
+                  <Input
+                    id={id}
+                    value={settings.companyName}
+                    onChange={(e) => handleChange('companyName', e.target.value)}
+                    maxLength={255}
+                    disabled={!editable}
+                  />
+                )}
+              </SettingsField>
+              <SettingsField label="NTN (National Tax Number)">
+                {(id) => (
+                  <Input
+                    id={id}
+                    value={settings.ntn}
+                    onChange={(e) => handleChange('ntn', e.target.value)}
+                    placeholder="e.g. 1234567-8"
+                    maxLength={30}
+                    disabled={!editable}
+                    data-testid="company-ntn"
+                  />
+                )}
+              </SettingsField>
+              <SettingsField label="STRN (Sales Tax Registration Number)">
+                {(id) => (
+                  <Input
+                    id={id}
+                    value={settings.strn}
+                    onChange={(e) => handleChange('strn', e.target.value)}
+                    placeholder="e.g. 32-77-8761-234-56"
+                    maxLength={30}
+                    disabled={!editable}
+                    data-testid="company-strn"
+                  />
+                )}
+              </SettingsField>
+              <SettingsField label="Address">
+                {(id) => (
+                  <Input
+                    id={id}
+                    value={settings.address}
+                    onChange={(e) => handleChange('address', e.target.value)}
+                    placeholder="Registered address"
+                    maxLength={255}
+                    disabled={!editable}
+                  />
+                )}
+              </SettingsField>
+              <SettingsField label="Email">
+                {(id) => (
+                  <Input
+                    id={id}
+                    type="email"
+                    value={settings.billingEmail}
+                    onChange={(e) => handleChange('billingEmail', e.target.value)}
+                    maxLength={100}
+                    disabled={!editable}
+                  />
+                )}
+              </SettingsField>
+              <SettingsField label="Phone">
+                {(id) => (
+                  <Input
+                    id={id}
+                    value={settings.phone}
+                    onChange={(e) => handleChange('phone', e.target.value)}
+                    maxLength={20}
+                    disabled={!editable}
+                  />
+                )}
+              </SettingsField>
+            </section>
 
-            <div className="company-settings-input-group">
-              <label className="company-settings-field-label">NTN (National Tax Number)</label>
-              <Input
-                value={settings.ntn}
-                onChange={(e) => handleChange('ntn', e.target.value)}
-                placeholder="e.g. 1234567-8"
-                maxLength={30}
-                disabled={!canEdit}
-                className="company-settings-glowing-input"
-                data-testid="company-ntn"
-              />
-            </div>
+            {/* ── Currency, time zone and logo ── */}
+            <section className="company-settings-column">
+              <h3 className="company-settings-section-title">Currency & time zone</h3>
+              <SettingsField label="Currency">
+                {(id) => (
+                  <Select
+                    id={id}
+                    value={settings.currency}
+                    onChange={(val) => handleChange('currency', val)}
+                    options={CURRENCY_OPTIONS}
+                    disabled={!editable}
+                  />
+                )}
+              </SettingsField>
+              <SettingsField label="Time zone">
+                {(id) => (
+                  <Select
+                    id={id}
+                    value={settings.timezone}
+                    onChange={(val) => handleChange('timezone', val)}
+                    options={TIMEZONE_OPTIONS}
+                    disabled={!editable}
+                  />
+                )}
+              </SettingsField>
 
-            <div className="company-settings-input-group">
-              <label className="company-settings-field-label">STRN (Sales Tax Registration Number)</label>
-              <Input
-                value={settings.strn}
-                onChange={(e) => handleChange('strn', e.target.value)}
-                placeholder="e.g. 32-77-8761-234-56"
-                maxLength={30}
-                disabled={!canEdit}
-                className="company-settings-glowing-input"
-                data-testid="company-strn"
-              />
-            </div>
-
-            <div className="company-settings-input-group">
-              <label className="company-settings-field-label">Address</label>
-              <Input
-                value={settings.address}
-                onChange={(e) => handleChange('address', e.target.value)}
-                placeholder="Registered address"
-                disabled={!canEdit}
-                className="company-settings-glowing-input"
-              />
-            </div>
-
-            <div className="company-settings-input-group">
-              <label className="company-settings-field-label">Email</label>
-              <Input
-                type="email"
-                value={settings.billingEmail}
-                onChange={(e) => handleChange('billingEmail', e.target.value)}
-                placeholder="Email"
-                disabled={!canEdit}
-                className="company-settings-glowing-input"
-              />
-            </div>
-
-            <div className="company-settings-input-group">
-              <label className="company-settings-field-label">Phone</label>
-              <Input
-                value={settings.phone}
-                onChange={(e) => handleChange('phone', e.target.value)}
-                placeholder="Phone"
-                disabled={!canEdit}
-                className="company-settings-glowing-input"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* ── Column 2: Currency & Localization + Logo ── */}
-        <div className="company-settings-column-card">
-          <div className="company-settings-card-header">
-            <h3 className="company-settings-section-title">Currency & Localization</h3>
-          </div>
-
-          <div className="company-settings-form-body">
-            <div className="company-settings-input-group">
-              <label className="company-settings-field-label">Currency</label>
-              <Select
-                value={settings.currency}
-                onChange={(val) => handleChange('currency', val)}
-                options={CURRENCY_OPTIONS}
-                disabled={!canEdit}
-                className="company-settings-dark-select"
-                style={{ width: '100%' }}
-              />
-            </div>
-
-            <div className="company-settings-input-group">
-              <label className="company-settings-field-label">Time Zone</label>
-              <Select
-                value={settings.timezone}
-                onChange={(val) => handleChange('timezone', val)}
-                options={TIMEZONE_OPTIONS}
-                disabled={!canEdit}
-                className="company-settings-dark-select"
-                style={{ width: '100%' }}
-              />
-            </div>
-
-            <div className="company-settings-card-header" style={{ marginTop: 12 }}>
-              <h3 className="company-settings-section-title">Logo & preview</h3>
-              <label className="company-settings-field-label" style={{ marginTop: 4 }}>Logo Upload</label>
-            </div>
-
-            <div className="company-settings-logo-dropzone">
-              <input
-                type="file"
-                ref={fileInputRef}
-                onChange={handleLogoUpload}
-                accept={COMPANY_LOGO_ACCEPT}
-                style={{ display: 'none' }}
-              />
-
-              <div className="company-settings-dropzone-left">
-                <div className="company-settings-dropzone-label">
-                  <span className="company-settings-plus-icon">+</span> Drag & drop zone
-                </div>
-                <Button
-                  type="primary"
-                  className="company-settings-upload-btn"
-                  disabled={!canEdit}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  Upload New Logo
-                </Button>
-              </div>
-
-              <div className="company-settings-preview-card">
-                <div className="company-settings-preview-thumb">
-                  <img src={settings.logoUrl || getDefaultLogoUrl()} alt="Logo preview" />
-                </div>
-                <span className="company-settings-thumb-caption">
-                  {settings.logoUrl ? 'Custom logo' : 'Default logo'}
-                </span>
-              </div>
-            </div>
-
-            {settings.logoUrl && canEdit && (
-              <Button
-                danger
-                icon={<DeleteOutlined />}
-                size="small"
-                onClick={handleRemoveLogo}
-                style={{ alignSelf: 'flex-start', marginTop: 8 }}
+              <h3 className="company-settings-section-title company-settings-section-title--next">Logo & preview</h3>
+              <div
+                className={`company-settings-logo-dropzone${dragOver ? ' is-over' : ''}`}
+                onDragOver={(e) => {
+                  if (isFileDrag(e) && editable) setDragOver(true);
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+                }}
+                onDrop={handleLogoDrop}
               >
-                Remove Logo
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {/* ── Column 3: Live Invoice Header Preview ── */}
-        <div className="company-settings-column-card company-settings-preview-column">
-          <div className="company-settings-card-header">
-            <h3 className="company-settings-section-title">Live Invoice Header Preview</h3>
-            <p className="company-settings-section-desc">
-              Live preview of your invoice header.
-            </p>
-          </div>
-
-          <div className="company-settings-invoice-card-modern">
-            <div className="company-settings-inv-head-row">
-              <div>
-                <div className="company-settings-inv-title">INVOICE</div>
-                <div className="company-settings-inv-subtitle">Header</div>
-              </div>
-              <div className="company-settings-inv-logo-box">
-                <img src={settings.logoUrl || getDefaultLogoUrl()} alt="Company logo" />
-              </div>
-            </div>
-
-            <div className="company-settings-inv-divider" />
-
-            <div className="company-settings-inv-body">
-              <div className="company-settings-inv-company">
-                {settings.companyName || 'Company name'}
-              </div>
-              <div className="company-settings-inv-meta-label">Company Name</div>
-              <div className="company-settings-inv-address">
-                {settings.address || 'Address not set'}
-              </div>
-              {settings.billingEmail && (
-                <div className="company-settings-inv-contact">{settings.billingEmail}</div>
-              )}
-              {settings.phone && <div className="company-settings-inv-contact">Phone: {settings.phone}</div>}
-              {(settings.ntn || settings.strn) && (
-                <div className="company-settings-inv-contact" data-testid="company-tax-preview">
-                  {[settings.ntn && `NTN: ${settings.ntn}`, settings.strn && `STRN: ${settings.strn}`].filter(Boolean).join('  |  ')}
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  onChange={handleLogoUpload}
+                  accept={COMPANY_LOGO_ACCEPT}
+                  hidden
+                />
+                <div className="company-settings-preview-thumb">
+                  <img src={logoSrc} alt={settings.logoUrl ? 'Custom logo' : 'Default logo'} />
                 </div>
-              )}
-
-              <div className="company-settings-inv-footer-row">
-                <span>Invoice Date</span>
-                <span>Invoice Number</span>
+                <div className="company-settings-dropzone-text">
+                  <strong>{settings.logoUrl ? 'Custom logo' : 'Default logo'}</strong>
+                  <span>Drop an image here. PNG, JPEG, WebP or SVG, up to 500 KB.</span>
+                  <div className="company-settings-dropzone-actions">
+                    <Button
+                      size="small"
+                      icon={<UploadOutlined />}
+                      disabled={!editable}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      Upload logo
+                    </Button>
+                    {settings.logoUrl && editable && (
+                      <Button size="small" type="text" icon={<DeleteOutlined />} onClick={handleRemoveLogo}>
+                        Remove
+                      </Button>
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
+            </section>
+
+            {/* ── Same lines, in the same order, as the printed sales tax invoice (SalesInvoiceManagement) ── */}
+            <section className="company-settings-column company-settings-preview-column">
+              <div>
+                <h3 className="company-settings-section-title">Invoice header</h3>
+                <p className="company-settings-section-desc">Live preview of your invoice header.</p>
+              </div>
+              <div className="company-settings-letterhead">
+                <div className="company-settings-letterhead-row">
+                  <img src={logoSrc} alt="Company logo" />
+                  <div className="company-settings-letterhead-text">
+                    <div className="company-settings-letterhead-name">{settings.companyName || 'Company name'}</div>
+                    <div>Manufacturer of High Tensile Steel Wires, Galvanized Wires & Engineering Fasteners</div>
+                    <div>{contactLine || 'Address not set'}</div>
+                    {taxLine && (
+                      <div className="company-settings-letterhead-tax" data-testid="company-tax-preview">{taxLine}</div>
+                    )}
+                  </div>
+                </div>
+                <div className="company-settings-letterhead-badge">
+                  <strong>Sales tax invoice</strong>
+                  <span>Original for buyer</span>
+                </div>
+              </div>
+            </section>
           </div>
+        </Spin>
+
+        <WelcomeDivisionSettings
+          value={settings.welcomePortal}
+          onChange={(nextPortal) => handleChange('welcomePortal', nextPortal)}
+          disabled={!editable}
+        />
+
+        <div className="company-settings-action-bar">
+          <Button icon={<UndoOutlined />} disabled={!hasChanges || saving} onClick={handleReset}>
+            Discard changes
+          </Button>
+          <Button
+            type="primary"
+            icon={<SaveOutlined />}
+            loading={saving}
+            onClick={handleSave}
+            disabled={!editable || !hasChanges}
+          >
+            Save changes
+          </Button>
         </div>
-      </div>
-
-      </Spin>
-
-      {/* ── Centralized Welcome Screen & Division Lifecycles Configuration ── */}
-      <WelcomeDivisionSettings
-        value={settings.welcomePortal}
-        onChange={(nextPortal) => handleChange('welcomePortal', nextPortal)}
-      />
-
-      {/* ── Footer Action Bar ── */}
-      <div className="company-settings-action-bar">
-        <Button
-          icon={<UndoOutlined />}
-          size="large"
-          disabled={!hasChanges || saving}
-          onClick={handleReset}
-          className="company-settings-discard-btn"
-        >
-          Discard Changes
-        </Button>
-        <Button
-          type="primary"
-          icon={<SaveOutlined />}
-          size="large"
-          loading={saving}
-          onClick={handleSave}
-          disabled={!canEdit || loading || !!loadError || !hasChanges}
-          className="company-settings-save-btn"
-        >
-          Save Changes
-        </Button>
-      </div>
+      </ConfigProvider>
 
       <BrandedSaveModal
         phase={savePhase}
