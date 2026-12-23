@@ -15,6 +15,7 @@ import { MachineProfilePanel } from './MachineProfilePanel';
 import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { SparePartsPanel } from './SparePartsPanel';
 import { WaitingForPartsModal } from './WaitingForPartsModal';
+import { AwaitedPartsPanel } from './awaitedParts';
 import { confirmJobCardCost, formatPkr, isRequestedPart, partsCostOf } from './jobCardCost';
 import { closeTimeError, defaultCloseTime, downtimeEndMs, JobCardCloseTimeFields, jobCardDowntimeMinutes } from './jobCardDowntime';
 import dayjs, { type Dayjs } from 'dayjs';
@@ -409,6 +410,7 @@ export const JobCardDetail: React.FC = () => {
             <Descriptions.Item label="Total Downtime"><strong style={{ fontVariantNumeric: 'tabular-nums' }}>{downtimeText(jobCardDowntimeMinutes(card))}</strong></Descriptions.Item>
           </Descriptions>
         </Card>
+        <AwaitedPartsPanel parts={related.parts} status={card.currentStatus} />
         <Card title="Workflow" style={{ marginBottom: 16 }}>
           <Steps
             size="small"
@@ -640,6 +642,7 @@ export const JobCardDetail: React.FC = () => {
       okButtonProps={{ disabled: Boolean(closeError) }}
     >
       <JobCardSheetBody>
+        <AwaitedPartsPanel parts={related.parts} status={card.currentStatus} />
         <Form className="jc-form-grid" form={completeForm} layout="vertical" onFinish={submitComplete}>
           <JobCardCloseTimeFields card={card} value={closeTime} onChange={setCloseTime} />
           <Card size="small" title="Time Summary" extra={<ShiftPlanHint machineId={card.machineId} />} style={{ marginBottom: 16 }}>
@@ -672,6 +675,7 @@ export const JobCardDetail: React.FC = () => {
       okButtonProps={{ danger: reviewAction?.endpoint === 'reject', disabled: reviewAction?.endpoint !== 'reject' && Boolean(closeError) }}
     >
       <JobCardSheetBody><Form form={reviewForm} layout="vertical" onFinish={submitReview}>
+        <AwaitedPartsPanel parts={related.parts} status={card.currentStatus} />
         <Radio.Group
           buttonStyle="solid"
           value={reviewAction?.endpoint === 'reject' ? 'return' : 'approve'}

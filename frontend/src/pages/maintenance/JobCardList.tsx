@@ -22,6 +22,7 @@ import { usePermission } from '../../hooks/usePermission';
 import { askReason } from '../../utils/askReason';
 import { confirmJobCardCost, formatPkr, partsCostOf } from './jobCardCost';
 import { exportSheets, type Mode } from '../../components/maintenanceDashboard/report';
+import { AwaitedPartsBadge } from './awaitedParts';
 import { TimeMetricsInline } from './JobCardTimeBreakdown';
 import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { downtimeEndMs, jobCardDowntimeMinutes } from './jobCardDowntime';
@@ -1335,7 +1336,12 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
         </span>
       ),
     },
-    { title: 'Status', dataIndex: 'currentStatus', key: 'status', width: 130, render: (v: string) => <StatusBadge status={v} colorMap={JOB_CARD_STATUS_TAG} /> },
+    { title: 'Status', dataIndex: 'currentStatus', key: 'status', width: 180, render: (v: string, r: JobCard) => (
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: token.marginXXS }}>
+        <StatusBadge status={v} colorMap={JOB_CARD_STATUS_TAG} />
+        <AwaitedPartsBadge parts={r.parts} status={v} />
+      </div>
+    ) },
     {
       title: 'Next Action', key: 'next', width: 135,
       render: (_: any, r: JobCard) => {
@@ -1941,6 +1947,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
                 <div className="jc-card-footer" onClick={e => e.stopPropagation()}>
                   <div className="jc-card-footer-left">
                     <StatusBadge status={r.currentStatus} colorMap={JOB_CARD_STATUS_TAG} />
+                    <AwaitedPartsBadge parts={r.parts} status={r.currentStatus} />
                     <span style={{ fontSize: 11, color: token.colorTextSecondary }}>
                       By <strong>{creatorDisplayName(r)}</strong>
                     </span>
@@ -2393,7 +2400,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
               columns={visibleColumns}
               dataSource={displayRows}
               pagination={false}
-              scroll={{ x: isMobile ? 1190 : 1440 }}
+              scroll={{ x: isMobile ? 1240 : 1490 }}
               loading={false}
               onRow={(record: JobCard) => ({
                 onClick: (e: React.MouseEvent) => {

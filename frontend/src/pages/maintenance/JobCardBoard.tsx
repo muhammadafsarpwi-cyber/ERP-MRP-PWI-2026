@@ -9,6 +9,7 @@ import { label } from './jobCards.types';
 import { isExternalTechnicianRow, jobCardTechnicianName } from './jobCardFrame';
 import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { downtimeEndMs } from './jobCardDowntime';
+import { AwaitedPartsBadge } from './awaitedParts';
 
 export type JobCardViewMode = 'table' | 'cards' | 'board';
 
@@ -192,6 +193,7 @@ export function JobCardBoard({ rows, counts, actionFor, onView, machineOf }: {
                         ) : <span className="jcb-muted">Date unavailable</span>}
                       </span>
                       <span className="jcb-pill"><i aria-hidden />{label(card.currentStatus)}</span>
+                      <AwaitedPartsBadge parts={card.parts} status={card.currentStatus} />
                     </div>
                     <div className="jcb-machine">
                       <strong>{machine}</strong>

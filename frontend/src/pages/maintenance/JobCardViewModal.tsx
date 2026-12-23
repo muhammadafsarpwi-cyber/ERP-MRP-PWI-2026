@@ -12,6 +12,7 @@ import apiService from '../../services/api';
 import { StatusBadge } from '../../components/shared';
 import { JobCard, JOB_CARD_BASE, label, errorText, rowsOf } from './jobCards.types';
 import { jobCardTechnicianName, partUnitText } from './jobCardFrame';
+import { AwaitedPartsPanel } from './awaitedParts';
 import './maintTheme.css';
 import { ShiftPlanHint } from './machineShiftPlan';
 import { downtimeEndMs, formatDowntimeWords, jobCardDowntimeMinutes } from './jobCardDowntime';
@@ -249,6 +250,8 @@ export const JobCardViewModal: React.FC<JobCardViewModalProps> = ({
               </Col>
             </Row>
           </div>
+
+          <AwaitedPartsPanel parts={card.parts} status={currentStatus} />
 
           {/* Time Breakdown */}
           <div style={{ marginBottom: 14 }}>

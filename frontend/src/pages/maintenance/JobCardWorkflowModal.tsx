@@ -90,6 +90,7 @@ import {
   storeUnitCost,
   TotalPartsCostBar,
 } from './jobCardCost';
+import { AwaitedPartsPanel } from './awaitedParts';
 import { closeTimeError, defaultCloseTime, downtimeEndMs, JobCardCloseTimeFields } from './jobCardDowntime';
 import { isMaintenanceMaterialItem } from '../../utils/storeItemScope';
 import './jobCardCreate.css';
@@ -2966,6 +2967,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                       </div>
                     </div>
 
+                    {!loadingCardDetails && <AwaitedPartsPanel parts={cardParts} status={currentStatus} style={{ marginBottom: 0 }} />}
+
                     {/* ── 2. Linear Workflow Stepper (Streamlined in Glass Card) ── */}
                     <div className="erp-jc-view-card">
                       <div className="erp-jc-view-card-header">
@@ -3707,6 +3710,8 @@ export const JobCardWorkflowModal: React.FC<JobCardWorkflowModalProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {!loadingCardDetails && <AwaitedPartsPanel parts={cardParts} status={currentStatus} />}
 
                   {/* ── MODE: START ── */}
                   {currentMode === 'start' && (
