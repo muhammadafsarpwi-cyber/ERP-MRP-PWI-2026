@@ -136,6 +136,15 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   --pl-shade-ink: color-mix(in srgb, var(--pl-accent) 18%, var(--pl-black));
   --pl-shade: color-mix(in srgb, var(--pl-shade-ink) 60%, transparent);
   --pl-glint: color-mix(in srgb, var(--pl-white) 8%, transparent);
+  --pl-amber: color-mix(in srgb, var(--pl-warning) 72%, var(--pl-error));
+  --pl-amber-high: color-mix(in srgb, var(--pl-amber) 45%, var(--pl-white));
+  --pl-amber-low: color-mix(in srgb, var(--pl-amber) 50%, var(--pl-black));
+  --pl-steel-high: color-mix(in srgb, var(--pl-accent) 28%, var(--pl-white));
+  --pl-steel-mid: color-mix(in srgb, var(--pl-accent) 88%, var(--pl-black));
+  --pl-steel-shade: color-mix(in srgb, var(--pl-accent) 60%, var(--pl-black));
+  --pl-steel-low: color-mix(in srgb, var(--pl-accent) 26%, var(--pl-black));
+  --pl-pvc-high: color-mix(in srgb, var(--pl-accent) 62%, var(--pl-black));
+  --pl-pvc-low: color-mix(in srgb, var(--pl-accent) 28%, var(--pl-black));
   --pl-raised: 4px 4px 10px var(--pl-shade), -4px -4px 10px var(--pl-glint);
   --pl-recessed: inset 3px 3px 6px var(--pl-shade), inset -3px -3px 6px var(--pl-glint);
   position: relative;
@@ -157,6 +166,12 @@ html[data-theme='light'] .pwi-login {
   --pl-canvas: color-mix(in srgb, var(--pl-ink) 4%, var(--pl-layout));
   --pl-shade: color-mix(in srgb, var(--pl-shade-ink) 16%, transparent);
   --pl-glint: var(--pl-white);
+  --pl-steel-high: color-mix(in srgb, var(--pl-accent) 10%, var(--pl-white));
+  --pl-steel-mid: color-mix(in srgb, var(--pl-accent) 55%, var(--pl-white));
+  --pl-steel-shade: color-mix(in srgb, var(--pl-accent) 85%, var(--pl-white));
+  --pl-steel-low: color-mix(in srgb, var(--pl-accent) 68%, var(--pl-black));
+  --pl-pvc-high: color-mix(in srgb, var(--pl-accent) 45%, color-mix(in srgb, var(--pl-black) 62%, var(--pl-white)));
+  --pl-pvc-low: color-mix(in srgb, var(--pl-accent) 25%, color-mix(in srgb, var(--pl-black) 88%, var(--pl-white)));
 }
 
 /* Precision wires behind the whole page */
@@ -179,6 +194,7 @@ html[data-theme='light'] .pwi-login {
 }
 
 .pwi-login-wires .is-light:nth-last-child(2) {
+  stroke: color-mix(in srgb, var(--pl-amber) 70%, transparent);
   animation-delay: -5s;
 }
 
@@ -223,21 +239,32 @@ html[data-theme='light'] .pwi-login {
   border: 0;
 }
 
-/* The logo is black line art, so it always sits on a white plate. */
+/* The logo is black line art, so its badge stays light in both modes. The badge
+   is a raised disc in a recessed channel, closed by one steel ring. */
 .pwi-login-plate {
   flex: none;
   display: grid;
   place-items: center;
-  width: 64px;
-  height: 64px;
+  width: 48px;
+  height: 48px;
+  margin: 5px;
   border-radius: 50%;
-  background: var(--pl-white);
-  box-shadow: var(--pl-raised);
+  background: radial-gradient(
+    circle at 32% 26%,
+    var(--pl-white) 45%,
+    color-mix(in srgb, var(--pl-accent) 20%, var(--pl-white))
+  );
+  box-shadow:
+    inset -1px -1px 3px color-mix(in srgb, var(--pl-black) 22%, transparent),
+    0 0 0 4px var(--pl-soft),
+    0 0 0 5px color-mix(in srgb, var(--pl-accent) 45%, var(--pl-line)),
+    5px 5px 12px 3px var(--pl-shade),
+    -4px -4px 10px 3px var(--pl-glint);
 }
 
 .pwi-login-plate .erp-brand-mark {
-  width: 58px;
-  height: 58px;
+  width: 46px;
+  height: 46px;
   margin: 0;
   object-fit: contain;
 }
@@ -245,12 +272,12 @@ html[data-theme='light'] .pwi-login {
 .pwi-login .pwi-login-company {
   font-size: 20px;
   font-weight: 700;
-  line-height: 28px;
+  line-height: 26px;
   color: var(--pl-ink);
 }
 
 .pwi-login .pwi-login-scope {
-  margin-top: 4px;
+  margin-top: 2px;
   font-size: 13px;
   line-height: 20px;
   color: var(--pl-ink-soft);
@@ -284,22 +311,20 @@ html[data-theme='light'] .pwi-login {
   transition: opacity 0.9s ease, visibility 0s;
 }
 
-/* The drawing fades out before it reaches the text below it. */
+/* Sized to end above the slide text; the lower edge softens on short screens. */
 .pwi-login-art {
   position: absolute;
   z-index: -1;
-  top: 104px;
-  right: 0;
-  width: min(600px, 68vh, 88%);
+  top: 112px;
+  right: 24px;
+  width: min(620px, 54vh, 84%);
   aspect-ratio: 1;
-  color: color-mix(in srgb, var(--pl-ink) 42%, transparent);
-  -webkit-mask-image: linear-gradient(to bottom, black 40%, transparent 72%);
-  mask-image: linear-gradient(to bottom, black 40%, transparent 72%);
+  -webkit-mask-image: linear-gradient(to bottom, black 82%, transparent);
+  mask-image: linear-gradient(to bottom, black 82%, transparent);
 }
 
-.pwi-login-art .is-lit {
-  stroke: var(--pl-accent);
-  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--pl-accent) 60%, transparent));
+.pwi-login-fills {
+  position: absolute;
 }
 
 .pwi-login .pwi-login-slide h2 {
@@ -337,7 +362,7 @@ html[data-theme='light'] .pwi-login {
   width: 20px;
   height: 2px;
   margin: 0 12px;
-  background: var(--pl-accent);
+  background: var(--pl-amber);
 }
 
 .pwi-login-slide-nav {
@@ -387,7 +412,7 @@ html[data-theme='light'] .pwi-login {
 .pwi-login-slide-track > span {
   display: block;
   height: 100%;
-  background: var(--pl-accent);
+  background: var(--pl-amber);
   transform-origin: left;
 }
 
@@ -673,6 +698,7 @@ html[data-theme='light'] .pwi-login {
 .pwi-login-card .pwi-login-submit.ant-btn:not(:disabled):active,
 .pwi-login-card .pwi-login-submit.ant-btn.ant-btn-loading {
   background: var(--pl-accent);
+  box-shadow: inset 0 -3px 0 var(--pl-amber), var(--pl-raised);
   color: var(--pl-on-accent);
 }
 
@@ -735,14 +761,6 @@ html[data-theme='light'] .pwi-login {
   }
   .pwi-login .pwi-login-brand {
     gap: 12px;
-  }
-  .pwi-login-plate {
-    width: 48px;
-    height: 48px;
-  }
-  .pwi-login-plate .erp-brand-mark {
-    width: 44px;
-    height: 44px;
   }
   .pwi-login .pwi-login-company {
     font-size: 16px;
