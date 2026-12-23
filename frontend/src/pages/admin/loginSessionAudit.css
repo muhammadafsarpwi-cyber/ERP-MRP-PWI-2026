@@ -68,6 +68,9 @@
 
 .lsa-num,
 .lsa-section .ant-pagination { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Outranks the Ant Design tag's own radius and margin. */
+.lsa-page .lsa-status { margin: 0; padding-inline: 10px; border-radius: 999px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lsa-hint { max-width: 75ch; margin: 0 0 16px; color: var(--lsa-text-soft); }
 .lsa-soft { color: var(--lsa-text-soft); font-size: var(--lsa-font-sm); }
 .lsa-person { display: flex; align-items: center; gap: 10px; }
 .lsa-person > div { min-width: 0; }

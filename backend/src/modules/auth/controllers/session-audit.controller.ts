@@ -16,7 +16,7 @@ export class SessionAuditController {
 
   @Get('sessions-overview')
   @Header('Cache-Control', 'no-store')
-  @ApiOperation({ summary: 'Online users, daily counts and login / logout history (administrators only)' })
+  @ApiOperation({ summary: 'Open sessions (online and idle), daily counts and login / logout history (administrators only)' })
   @ApiResponse({ status: 403, description: 'Not an Administrator or Super Administrator' })
   async overview(
     @Request() req: any,

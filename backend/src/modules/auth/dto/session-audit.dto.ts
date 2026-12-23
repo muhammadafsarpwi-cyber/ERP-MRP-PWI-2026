@@ -6,6 +6,10 @@ import { IsUUID } from '../../../common/uuid-loose.validator';
 export const AUTH_EVENT_TYPES = ['LOGIN', 'LOGOUT', 'SESSION_EXPIRED', 'FORCE_LOGOUT'] as const;
 export type AuthEventType = (typeof AUTH_EVENT_TYPES)[number];
 
+/** ONLINE: used within the last 15 minutes. IDLE: not used for longer, but still signed in. */
+export const OPEN_SESSION_STATUSES = ['ONLINE', 'IDLE'] as const;
+export type OpenSessionStatus = (typeof OPEN_SESSION_STATUSES)[number];
+
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 export class LogoutDto {
@@ -59,4 +63,30 @@ export class SessionsOverviewQueryDto {
   @Min(1)
   @Max(5000)
   limit?: number;
+
+  @ApiPropertyOptional({ description: 'Open sessions of this ERP user only' })
+  @IsOptional()
+  @IsUUID()
+  sessionUserId?: string;
+
+  @ApiPropertyOptional({ enum: OPEN_SESSION_STATUSES })
+  @IsOptional()
+  @IsIn(OPEN_SESSION_STATUSES)
+  sessionStatus?: OpenSessionStatus;
+
+  @ApiPropertyOptional({ default: 1, description: 'Page of open sessions' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1_000_000)
+  sessionPage?: number;
+
+  @ApiPropertyOptional({ default: 25, description: 'Open sessions per page; up to 1000, for exports' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  sessionLimit?: number;
 }

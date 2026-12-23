@@ -13,8 +13,12 @@ interface SessionPerson {
   divisionName: string | null;
 }
 
-export interface OnlineSession extends SessionPerson {
+/** IDLE: still signed in, but not used within the online window. */
+export type OpenSessionStatus = 'ONLINE' | 'IDLE';
+
+export interface OpenSession extends SessionPerson {
   sessionId: string;
+  status: OpenSessionStatus;
   avatarUrl: string | null;
   loginMethod: 'PASSWORD' | 'FINGERPRINT' | 'EXISTING';
   loginAt: string;
@@ -56,13 +60,14 @@ export interface SessionsOverview {
   summary: {
     onlineUsers: number;
     onlineSessions: number;
+    idleSessions: number;
     loginsToday: number;
     logoutsToday: number;
     expiredToday: number;
     forcedToday: number;
     uniqueUsersToday: number;
   };
-  online: OnlineSession[];
+  sessions: { rows: OpenSession[]; total: number; page: number; limit: number };
   daily: DailyUserCount[];
   /** The range has more user-days than were returned; the oldest are left out. */
   dailyTruncated: boolean;
@@ -76,6 +81,11 @@ export const EVENT_LABELS: Record<AuthEventType, string> = {
   SESSION_EXPIRED: 'Session expired',
   FORCE_LOGOUT: 'Forced sign-out',
 };
+
+export const STATUS_LABELS: Record<OpenSessionStatus, string> = { ONLINE: 'Online', IDLE: 'Idle' };
+
+export const plural = (count: number, noun: string): string =>
+  `${count.toLocaleString('en-US')} ${noun}${count === 1 ? '' : 's'}`;
 
 // ─── Pakistan time ──────────────────────────────────────────────────────────
 
@@ -109,7 +119,9 @@ export const dayLabel = (day: string): string =>
 export const agoLabel = (iso: string, checkedAt: string): string => {
   const minutes = Math.floor((Date.parse(checkedAt) - Date.parse(iso)) / 60_000);
   if (minutes < 1) return 'Less than a minute ago';
-  return minutes === 1 ? '1 minute ago' : `${minutes} minutes ago`;
+  if (minutes < 60) return `${plural(minutes, 'minute')} ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${plural(hours, 'hour')} ago` : `${plural(Math.floor(hours / 24), 'day')} ago`;
 };
 
 /** "Chrome on Windows". Order matters: Edge, Opera and Samsung also say Chrome, and Chrome says Safari. */
@@ -137,6 +149,11 @@ export interface AuditFilters {
   to: string;
 }
 
+export interface OpenSessionFilters {
+  userId?: string;
+  status?: OpenSessionStatus;
+}
+
 export const defaultFilters = (): AuditFilters => ({ from: shiftDay(todayPkt(), -6), to: todayPkt() });
 
 /** A range that ended "today" keeps ending today when the page stays open past midnight. */
@@ -161,21 +178,31 @@ export const sumDaily = (rows: readonly DailyUserCount[]) =>
 // ─── Export Excel / Export PDF / Print View ─────────────────────────────────
 
 export const EXPORT_LIMIT = 5000;
+export const OPEN_EXPORT_LIMIT = 1000;
 
-export function exportAudit(mode: Mode, data: SessionsOverview, filters: AuditFilters): Promise<void> {
+export function exportAudit(
+  mode: Mode, data: SessionsOverview, filters: AuditFilters, openFilters: OpenSessionFilters,
+): Promise<void> {
   const text = (value: string | null): Cell => value || '—';
   const daily = sumDaily(data.daily);
   const { rows, total } = data.history;
+  const open = data.sessions;
+  const online = open.rows.filter((s) => s.status === 'ONLINE').length;
 
   const sheets: Sheet[] = [
     {
-      name: 'Online Users Now',
-      columns: ['User', 'Username', 'Role', 'Division', 'Login Time (PKT)', 'Last Activity (PKT)', 'Logins Today', 'Logouts Today', 'IP Address', 'Device'],
-      rows: data.online.map((s) => [
-        s.displayName, text(s.username), text(s.roleName), text(s.divisionName), dateTimePkt(s.loginAt), dateTimePkt(s.lastSeenAt),
+      name: 'Open Sessions',
+      columns: ['Status', 'User', 'Username', 'Role', 'Division', 'Login Time (PKT)', 'Last Activity (PKT)', 'Logins Today', 'Logouts Today', 'IP Address', 'Device'],
+      rows: open.rows.map((s) => [
+        STATUS_LABELS[s.status], s.displayName, text(s.username), text(s.roleName), text(s.divisionName), dateTimePkt(s.loginAt), dateTimePkt(s.lastSeenAt),
         s.loginsToday, s.logoutsToday, text(s.ipAddress), deviceLabel(s.userAgent),
       ]),
-      totals: [[`Total: ${data.summary.onlineUsers} users, ${data.online.length} sessions`, '', '', '', '', '', '', '', '', '']],
+      totals: [[
+        open.rows.length < open.total
+          ? `First ${open.rows.length} of ${open.total} open sessions`
+          : `Total: ${online} online, ${open.total - online} idle`,
+        ...Array(10).fill(''),
+      ]],
     },
     {
       name: 'Login & Logout History',
@@ -195,10 +222,14 @@ export function exportAudit(mode: Mode, data: SessionsOverview, filters: AuditFi
     },
   ];
 
-  const user = data.users.find((u) => u.id === filters.userId);
+  const userLabel = (id?: string) => {
+    const user = data.users.find((u) => u.id === id);
+    return user ? `${user.displayName} (${user.email})` : 'All users';
+  };
   const caption = [
+    `Open sessions: ${userLabel(openFilters.userId)}, ${openFilters.status ? STATUS_LABELS[openFilters.status] : 'Online and Idle'}`,
     `History: ${dayLabel(filters.from)} to ${dayLabel(filters.to)}`,
-    `User: ${user ? `${user.displayName} (${user.email})` : 'All users'}`,
+    `User: ${userLabel(filters.userId)}`,
     `Event: ${filters.eventType ? EVENT_LABELS[filters.eventType] : 'All events'}`,
     `Checked at ${dateTimePkt(data.checkedAt)} PKT`,
   ].join(', ');

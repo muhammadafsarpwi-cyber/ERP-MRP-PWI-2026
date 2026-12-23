@@ -10,7 +10,7 @@ export type SessionLoginMethod = 'PASSWORD' | 'FINGERPRINT';
 export type SessionEndReason = 'LOGOUT' | 'IDLE_TIMEOUT' | 'FORCED';
 
 interface KnownSession {
-  /** Ended by a person; its tokens never work again. */
+  /** Signed out or expired; its tokens never work again. */
   ended: boolean;
   checkedAt: number;
 }
@@ -21,7 +21,10 @@ const MAX_KNOWN_SESSIONS = 5_000;
 const SCHEMA_RETRY_MS = 60_000;
 /** A slow audit write stops delaying the sign-in after this; it still completes. */
 const MAX_AUDIT_WAIT_MS = 3_000;
-/** Supabase refresh tokens have no expiry of their own; this matches JWT_REFRESH_EXPIRATION. */
+/**
+ * Supabase refresh tokens have no expiry of their own; this matches JWT_REFRESH_EXPIRATION.
+ * lookUp() enforces it, so a session that is no longer listed as open cannot be used again.
+ */
 const SESSION_IDLE_DAYS = 7;
 
 /** Name, role and division of a user as they are now. */
@@ -143,7 +146,7 @@ export class AuthSessionService implements OnModuleInit {
     await Promise.race([write, new Promise<void>((resolve) => setTimeout(resolve, MAX_AUDIT_WAIT_MS).unref())]);
   }
 
-  /** Rejects a verified access token whose session was signed out. */
+  /** Rejects a verified access token whose session was signed out or has expired. */
   async assertActive(req: any, verifiedToken: string): Promise<void> {
     const identity = sessionIdentityOf(verifiedToken);
     if (!identity) return;
@@ -152,7 +155,7 @@ export class AuthSessionService implements OnModuleInit {
     if (isFresh ? known.ended : await this.isEnded(req, identity)) throw sessionEnded();
   }
 
-  /** Keeps the session of a refreshed token open; rejects it when it was signed out. */
+  /** Keeps the session of a refreshed token open; rejects it when it was signed out or has expired. */
   async continueSession(req: any, session: { token: string; refreshToken: string }): Promise<void> {
     const identity = sessionIdentityOf(session.token);
     if (!identity) return;
@@ -184,17 +187,18 @@ export class AuthSessionService implements OnModuleInit {
     try {
       if (!(await this.ready())) return false;
       const [row] = await this.dataSource.query(
-        `SELECT end_reason, last_seen_at < now() - interval '5 minutes' AS stale
+        `SELECT logout_at IS NOT NULL OR expires_at <= now() AS ended,
+                last_seen_at < now() - interval '5 minutes' AS stale
            FROM public.user_auth_sessions WHERE id = $1::uuid`,
         [sessionId],
       );
       if (!row) {
         // Signed in before sessions were tracked: follow it, but it is not a new login.
         await this.followExisting(req, identity);
-      } else if (row.end_reason && row.end_reason !== 'EXPIRED') {
+      } else if (row.ended) {
         this.remember(sessionId, true);
         return true;
-      } else if (row.end_reason || row.stale) {
+      } else if (row.stale) {
         void this.touch(sessionId);
       }
       this.remember(sessionId, false);
@@ -214,21 +218,13 @@ export class AuthSessionService implements OnModuleInit {
     );
   }
 
-  /**
-   * Moves "last seen" forward, at most once per 5 minutes per session even with
-   * several instances. A session closed as expired whose token still works is
-   * simply still in use, so it is opened again.
-   */
+  /** Moves "last seen" forward, at most once per 5 minutes per session even with several instances. */
   private async touch(sessionId: string): Promise<void> {
     await this.dataSource
       .query(
-        `UPDATE public.user_auth_sessions
-            SET last_seen_at = now(),
-                expires_at = CASE WHEN logout_at IS NULL THEN expires_at ELSE $2::timestamptz END,
-                logout_at = NULL, end_reason = NULL
-          WHERE id = $1::uuid
-            AND (end_reason = 'EXPIRED' OR (logout_at IS NULL AND last_seen_at < now() - interval '5 minutes'))`,
-        [sessionId, expiryOf()],
+        `UPDATE public.user_auth_sessions SET last_seen_at = now()
+          WHERE id = $1::uuid AND logout_at IS NULL AND last_seen_at < now() - interval '5 minutes'`,
+        [sessionId],
       )
       .catch((error: Error) => this.logger.warn(`Failed to update last seen: ${error.message}`));
   }
@@ -273,11 +269,7 @@ export class AuthSessionService implements OnModuleInit {
     );
   }
 
-  /**
-   * One statement, so the session and its audit row are saved together. A user
-   * may still sign out of a session already closed as expired; its token would
-   * otherwise open it again.
-   */
+  /** One statement, so the session and its audit row are saved together. */
   private async endSession(
     sessionId: string,
     reason: SessionEndReason,
@@ -288,8 +280,7 @@ export class AuthSessionService implements OnModuleInit {
          UPDATE public.user_auth_sessions
             SET logout_at = now(), end_reason = $2::varchar,
                 last_seen_at = CASE WHEN $2::varchar = 'LOGOUT' THEN now() ELSE last_seen_at END
-          WHERE id = $1::uuid
-            AND (logout_at IS NULL OR (end_reason = 'EXPIRED' AND $2::varchar = 'LOGOUT'))
+          WHERE id = $1::uuid AND logout_at IS NULL
          RETURNING *
        )
        ${auditFrom({ event: '$3::varchar', at: 's.logout_at', details: '$4::text', actorId: '$5::uuid', actorName: '$6::text' })}`,

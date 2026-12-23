@@ -14,9 +14,10 @@ import { usePermission } from '../../hooks/usePermission';
 import apiService, { describeRequestError } from '../../services/api';
 import { diagonalExpandIcon } from '../sales/salesAnalyticsUi';
 import {
-  EVENT_LABELS, EXPORT_LIMIT, agoLabel, dateTimePkt, dayLabel, defaultFilters, deviceLabel, exportAudit, rollForward,
-  shiftDay, sumDaily, timePkt, todayPkt,
-  type AuditFilters, type AuthEventType, type AuthHistoryRow, type DailyUserCount, type OnlineSession, type SessionsOverview,
+  EVENT_LABELS, EXPORT_LIMIT, OPEN_EXPORT_LIMIT, STATUS_LABELS, agoLabel, dateTimePkt, dayLabel, defaultFilters, deviceLabel,
+  exportAudit, plural, rollForward, shiftDay, sumDaily, timePkt, todayPkt,
+  type AuditFilters, type AuthEventType, type AuthHistoryRow, type DailyUserCount, type OpenSession, type OpenSessionFilters,
+  type OpenSessionStatus, type SessionsOverview,
 } from './loginSessionAudit.model';
 import './loginSessionAudit.css';
 
@@ -32,8 +33,27 @@ const EVENT_TAG: Record<AuthEventType, string> = {
 const DAILY_TRUNCATED = 'This date range is too long to total in full, so the oldest days are left out. Choose a shorter range.';
 const EVENT_OPTIONS = (Object.keys(EVENT_LABELS) as AuthEventType[]).map((value) => ({ value, label: EVENT_LABELS[value] }));
 
-const fetchOverview = async (filters: AuditFilters, page: number, limit: number): Promise<SessionsOverview> =>
-  (await apiService.get<{ data: SessionsOverview }>('/auth/admin/sessions-overview', { ...filters, page, limit })).data;
+const STATUS_OPTIONS = (Object.keys(STATUS_LABELS) as OpenSessionStatus[]).map((value) => ({ value, label: STATUS_LABELS[value] }));
+
+/** Everything that decides what the page shows; one request loads it all. */
+interface AuditQuery {
+  open: OpenSessionFilters;
+  openPage: number;
+  openLimit: number;
+  history: AuditFilters;
+  page: number;
+  limit: number;
+}
+
+const firstQuery = (): AuditQuery => ({
+  open: {}, openPage: 1, openLimit: DEFAULT_PAGE_SIZE, history: defaultFilters(), page: 1, limit: DEFAULT_PAGE_SIZE,
+});
+
+const fetchOverview = async ({ open, openPage, openLimit, history, page, limit }: AuditQuery): Promise<SessionsOverview> =>
+  (await apiService.get<{ data: SessionsOverview }>('/auth/admin/sessions-overview', {
+    ...history, page, limit,
+    sessionUserId: open.userId, sessionStatus: open.status, sessionPage: openPage, sessionLimit: openLimit,
+  })).data;
 
 const Person: React.FC<{ name: string; username: string | null; avatar?: React.ReactNode }> = ({ name, username, avatar }) => (
   <div className="lsa-person">
@@ -98,22 +118,28 @@ const AuditScreen: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState<Mode | null>(null);
-  const [draft, setDraft] = useState<AuditFilters>(defaultFilters);
-  const [applied, setApplied] = useState<AuditFilters>(draft);
-  const [paging, setPaging] = useState({ page: 1, limit: DEFAULT_PAGE_SIZE });
+  const [query, setQuery] = useState<AuditQuery>(firstQuery);
+  const [draft, setDraft] = useState<AuditFilters>(query.history);
+  const [openDraft, setOpenDraft] = useState<OpenSessionFilters>(query.open);
   const [view, setView] = useState<HistoryView>('events');
   const chosenOn = useRef(todayPkt());
   const latestRequest = useRef(0);
 
-  const load = useCallback(async (filters: AuditFilters, page: number, limit: number) => {
+  const load = useCallback(async (wanted: AuditQuery) => {
     const request = ++latestRequest.current;
     setLoading(true);
     try {
-      const overview = await fetchOverview(filters, page, limit);
+      let next = wanted;
+      let overview = await fetchOverview(next);
+      const { rows, total } = overview.sessions;
+      if (!rows.length && total > 0 && request === latestRequest.current) {
+        // Sessions ended since, so this page of open sessions no longer exists: show the last one.
+        next = { ...next, openPage: Math.ceil(total / next.openLimit) };
+        overview = await fetchOverview(next);
+      }
       if (request !== latestRequest.current) return;
       setData(overview);
-      setApplied(filters);
-      setPaging({ page, limit });
+      setQuery(next);
       setError(null);
     } catch (err) {
       if (request === latestRequest.current) setError(describeRequestError(err));
@@ -123,29 +149,42 @@ const AuditScreen: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    void load(defaultFilters(), 1, DEFAULT_PAGE_SIZE);
+    void load(firstQuery());
   }, [load]);
 
   /** The applied filters again; a range ending today still does after midnight. */
   const refresh = () => {
-    const current = rollForward(applied, chosenOn.current);
-    if (current !== applied) {
-      setDraft((previous) => rollForward(previous, chosenOn.current));
-      chosenOn.current = todayPkt();
-    }
-    return load(current, current === applied ? paging.page : 1, paging.limit);
+    const history = rollForward(query.history, chosenOn.current);
+    if (history === query.history) return load(query);
+    const previousDay = chosenOn.current;
+    setDraft((previous) => rollForward(previous, previousDay));
+    chosenOn.current = todayPkt();
+    return load({ ...query, history, page: 1 });
   };
 
   const applyFilters = (filters: AuditFilters) => {
     chosenOn.current = todayPkt();
     setDraft(filters);
-    void load(filters, 1, paging.limit);
+    void load({ ...query, history: filters, page: 1 });
   };
 
-  const confirmForceSignOut = (session: OnlineSession) => {
+  const applyOpenFilters = (open: OpenSessionFilters) => {
+    setOpenDraft(open);
+    void load({ ...query, open, openPage: 1 });
+  };
+
+  const confirmForceSignOut = (session: OpenSession) => {
     modal.confirm({
       title: `Force sign out ${session.displayName}?`,
-      content: `Their session on ${deviceLabel(session.userAgent)} ends now, and unsaved work there is lost. They can sign in again afterwards.`,
+      content: (
+        <>
+          <p>
+            Their session on {deviceLabel(session.userAgent)}, last active {dateTimePkt(session.lastSeenAt)} PKT, ends now, and
+            unsaved work there is lost.
+          </p>
+          <p>Only this session ends. They can sign in again afterwards.</p>
+        </>
+      ),
       okText: 'Force Sign Out',
       okButtonProps: { danger: true },
       onOk: async () => {
@@ -163,14 +202,19 @@ const AuditScreen: React.FC = () => {
   const runExport = async (mode: Mode) => {
     setExporting(mode);
     try {
-      const full = await fetchOverview(applied, 1, EXPORT_LIMIT);
+      const full = await fetchOverview({ ...query, page: 1, limit: EXPORT_LIMIT, openPage: 1, openLimit: OPEN_EXPORT_LIMIT });
+      if (full.sessions.total > full.sessions.rows.length) {
+        message.warning(
+          `Only the first ${OPEN_EXPORT_LIMIT.toLocaleString('en-US')} of ${full.sessions.total.toLocaleString('en-US')} open sessions are included. Filter by user for the rest.`,
+        );
+      }
       if (full.history.total > full.history.rows.length) {
         message.warning(
           `Only the latest ${EXPORT_LIMIT.toLocaleString('en-US')} of ${full.history.total.toLocaleString('en-US')} events are included. Choose a shorter date range for the rest.`,
         );
       }
       if (full.dailyTruncated) message.warning(DAILY_TRUNCATED);
-      await exportAudit(mode, full, applied);
+      await exportAudit(mode, full, query.history, query.open);
     } catch (err) {
       message.error(describeRequestError(err));
     } finally {
@@ -178,7 +222,13 @@ const AuditScreen: React.FC = () => {
     }
   };
 
-  const onlineColumns: ColumnsType<OnlineSession> = [
+  const openColumns: ColumnsType<OpenSession> = [
+    {
+      title: 'Status', dataIndex: 'status', width: 100,
+      render: (status: OpenSessionStatus) => (
+        <Tag className="lsa-status" color={status === 'ONLINE' ? 'success' : 'warning'}>{STATUS_LABELS[status]}</Tag>
+      ),
+    },
     {
       title: 'User', key: 'user', width: 240,
       render: (_, s) => (
@@ -197,10 +247,10 @@ const AuditScreen: React.FC = () => {
       ),
     },
     {
-      title: 'Last activity (PKT)', dataIndex: 'lastSeenAt', width: 180,
+      title: 'Last activity (PKT)', dataIndex: 'lastSeenAt', width: 190,
       render: (at: string) => (
         <>
-          <div className="lsa-num">{timePkt(at)}</div>
+          <div className="lsa-num">{dateTimePkt(at)}</div>
           <span className="lsa-soft">{data && agoLabel(at, data.checkedAt)}</span>
         </>
       ),
@@ -231,7 +281,10 @@ const AuditScreen: React.FC = () => {
 
   const summary = data?.summary;
   const totals = useMemo(() => sumDaily(data?.daily ?? []), [data]);
-  const draftChanged = (['userId', 'eventType', 'from', 'to'] as const).some((key) => draft[key] !== applied[key]);
+  const draftChanged = (['userId', 'eventType', 'from', 'to'] as const).some((key) => draft[key] !== query.history[key]);
+  const openDraftChanged = openDraft.userId !== query.open.userId || openDraft.status !== query.open.status;
+  // Several people share a username, so the email tells them apart.
+  const userOptions = (data?.users ?? []).map((u) => ({ value: u.id, label: `${u.displayName} (${u.email})` }));
   const today = todayPkt();
 
   const vars = {
@@ -258,7 +311,7 @@ const AuditScreen: React.FC = () => {
       <PageHeader
         icon={<HistoryOutlined />}
         title="Login & Session Audit"
-        subtitle="Who is online, and every login, logout and forced sign-out"
+        subtitle="Every open session, and every login, logout and forced sign-out"
       />
 
       <div className="lsa-toolbar">
@@ -303,7 +356,7 @@ const AuditScreen: React.FC = () => {
           value={summary?.onlineUsers}
           note={
             data
-              ? `${data.online.length} ${data.online.length === 1 ? 'session' : 'sessions'} active in the last ${data.onlineWindowMinutes} minutes`
+              ? `${plural(data.summary.onlineSessions, 'session')} active in the last ${data.onlineWindowMinutes} minutes`
               : 'Users active in the last 15 minutes'
           }
         />
@@ -316,17 +369,69 @@ const AuditScreen: React.FC = () => {
         <Kpi label="Unique Users Today" value={summary?.uniqueUsersToday} note="Used the ERP since 00:00 PKT" />
       </Row>
 
-      <section className="lsa-section" aria-label="Online Users Now">
-        <div className="lsa-section-head"><h2>Online Users Now</h2></div>
-        <Table<OnlineSession>
+      <section className="lsa-section" aria-label="Open Sessions">
+        <div className="lsa-section-head">
+          <h2>Open Sessions</h2>
+          {summary && (
+            <>
+              <Tag className="lsa-status" color="success">{summary.onlineSessions.toLocaleString('en-US')} online</Tag>
+              <Tag className="lsa-status" color="warning">{summary.idleSessions.toLocaleString('en-US')} idle</Tag>
+            </>
+          )}
+        </div>
+        <p className="lsa-hint">
+          Idle sessions have not used the ERP for more than {data?.onlineWindowMinutes ?? 15} minutes but are still signed in. For
+          a lost phone, find its session here and force it to sign out.
+        </p>
+        <div className="lsa-filters">
+          <div className="lsa-field">
+            <span>User</span>
+            <Select
+              aria-label="User with open sessions"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="All users"
+              style={{ width: 300 }}
+              value={openDraft.userId}
+              onChange={(userId?: string) => setOpenDraft({ ...openDraft, userId })}
+              options={userOptions}
+            />
+          </div>
+          <div className="lsa-field">
+            <span>Status</span>
+            <Select
+              aria-label="Session status"
+              allowClear
+              placeholder="Online and Idle"
+              style={{ width: 180 }}
+              value={openDraft.status}
+              onChange={(status?: OpenSessionStatus) => setOpenDraft({ ...openDraft, status })}
+              options={STATUS_OPTIONS}
+            />
+          </div>
+          <Button type="primary" ghost={!openDraftChanged} loading={loading} onClick={() => applyOpenFilters(openDraft)}>
+            Apply Filters
+          </Button>
+          <Button onClick={() => applyOpenFilters({})}>Reset</Button>
+        </div>
+        <Table<OpenSession>
           rowKey="sessionId"
           size="middle"
-          columns={onlineColumns}
-          dataSource={data?.online ?? []}
+          columns={openColumns}
+          dataSource={data?.sessions.rows ?? []}
           loading={loading}
-          scroll={{ x: 1540 }}
-          pagination={{ defaultPageSize: 10, hideOnSinglePage: true }}
-          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No one is online right now." /> }}
+          scroll={{ x: 1650 }}
+          pagination={{
+            current: query.openPage,
+            pageSize: query.openLimit,
+            total: data?.sessions.total ?? 0,
+            showSizeChanger: true,
+            pageSizeOptions: [25, 50, 100],
+            showTotal: (total) => plural(total, 'open session'),
+            onChange: (page, limit) => void load({ ...query, openPage: limit === query.openLimit ? page : 1, openLimit: limit }),
+          }}
+          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No open sessions match these filters." /> }}
         />
       </section>
 
@@ -354,8 +459,7 @@ const AuditScreen: React.FC = () => {
               style={{ width: 300 }}
               value={draft.userId}
               onChange={(userId?: string) => setDraft({ ...draft, userId })}
-              // Several people share a username, so the email tells them apart.
-              options={(data?.users ?? []).map((u) => ({ value: u.id, label: `${u.displayName} (${u.email})` }))}
+              options={userOptions}
             />
           </div>
           <div className="lsa-field">
@@ -409,19 +513,19 @@ const AuditScreen: React.FC = () => {
               expandedRowRender: (row) => <EventDetails row={row} />,
             }}
             pagination={{
-              current: paging.page,
-              pageSize: paging.limit,
+              current: query.page,
+              pageSize: query.limit,
               total: data?.history.total ?? 0,
               showSizeChanger: true,
               pageSizeOptions: [25, 50, 100],
-              showTotal: (total) => `${total.toLocaleString('en-US')} ${total === 1 ? 'event' : 'events'}`,
-              onChange: (page, limit) => void load(applied, limit === paging.limit ? page : 1, limit),
+              showTotal: (total) => plural(total, 'event'),
+              onChange: (page, limit) => void load({ ...query, page: limit === query.limit ? page : 1, limit }),
             }}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No logins or logouts match these filters." /> }}
           />
         ) : (
           <>
-            {applied.eventType && (
+            {query.history.eventType && (
               <Alert type="info" showIcon style={{ marginBottom: token.margin }} message="Daily totals count every event type; the event type filter does not apply here." />
             )}
             {data?.dailyTruncated && (
