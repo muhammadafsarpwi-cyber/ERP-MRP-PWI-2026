@@ -1,0 +1,72 @@
+import React from 'react';
+import { InputNumber, Select, type InputNumberProps } from 'antd';
+import { LoadingOutlined } from '@ant-design/icons';
+import { nameCode } from '../../../components/sales/SheetGuide';
+import { formatDecimalInput } from '../../../utils/numberFormat';
+import type { SheetItem } from './fastSheet.util';
+
+type FxButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  tone?: 'primary' | 'slate' | 'success' | 'warning' | 'error';
+  size?: 'small';
+  icon?: React.ReactNode;
+  busy?: boolean;
+  /** The step's main action: it fills the dock on a phone. */
+  main?: boolean;
+};
+
+/** Outlined at rest, solid on hover and press. Forwards its ref so a Popover can anchor to it. */
+export const FxButton = React.forwardRef<HTMLButtonElement, FxButtonProps>(
+  ({ tone = 'primary', size, icon, busy, main, disabled, children, className, ...rest }, ref) => (
+    <button
+      {...rest} ref={ref} type="button" className={['fx-btn', className].filter(Boolean).join(' ')}
+      data-tone={tone} data-size={size} data-main={main || undefined} disabled={disabled || busy} aria-busy={busy || undefined}
+    >
+      {(busy || icon) && <span className="fx-btn-icon" aria-hidden="true">{busy ? <LoadingOutlined /> : icon}</span>}
+      {children}
+    </button>
+  ),
+);
+FxButton.displayName = 'FxButton';
+
+interface PillsProps<T extends string> {
+  label: string;
+  options: Array<{ value: T; label: string }>;
+  value?: T;
+  size?: 'small';
+  disabled?: boolean;
+  onChange: (value: T) => void;
+}
+
+export function Pills<T extends string>({ label, options, value, size, disabled, onChange }: PillsProps<T>) {
+  return (
+    <div role="group" aria-label={label} className="fx-pills" data-size={size}>
+      {options.map((o) => (
+        <button key={o.value} type="button" aria-pressed={o.value === value} disabled={disabled}
+          onClick={() => { if (o.value !== value) onChange(o.value); }}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Item picker: name first, then the code. */
+export const ItemSelect: React.FC<{
+  label: string; items: SheetItem[]; value?: string; disabled?: boolean; onChange: (itemId: string) => void;
+}> = ({ label, items, value, disabled, onChange }) => (
+  <Select
+    aria-label={label} placeholder="Select item" showSearch optionFilterProp="label" popupMatchSelectWidth={false}
+    value={value} disabled={disabled} onChange={onChange}
+    options={items.map((i) => ({ value: i.id, label: nameCode(i.name, i.itemCode) }))}
+  />
+);
+
+/** Quantity field without spinner arrows. Pieces are whole numbers. */
+export const QuantityInput: React.FC<InputNumberProps<number> & { unit?: string }> = ({ unit, precision, ...props }) => (
+  <InputNumber<number>
+    min={0} controls={false} keyboard={false} inputMode="decimal" changeOnWheel={false}
+    precision={precision ?? (/^(PCS|PC|NOS|EA)$/i.test(unit ?? '') ? 0 : 2)}
+    formatter={(value, info) => formatDecimalInput(value, info)}
+    {...props}
+  />
+);

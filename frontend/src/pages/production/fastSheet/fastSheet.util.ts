@@ -1,0 +1,280 @@
+import { formatNumber } from '../../../utils/numberFormat';
+import { checkProductionScrap, productionQtyToKg } from '../entries/ScrapEntryWarnings';
+
+// ─── API shapes (GET/POST /production/batch-entries) ─────────────────────────
+
+export interface SheetStore { id: string; code: string; name: string }
+export interface MaterialInput {
+  itemId: string; itemCode: string; name: string; uom: string; store: SheetStore | null; available: number; perUnit: number;
+}
+export interface ItemMaterials { itemId: string; inputs: MaterialInput[]; blockReason: string | null }
+export interface SheetItem {
+  id: string; itemCode: string; name: string; uom: string; weightPerPiece: number; weightPerMeter: number; piecesPerKg: number;
+}
+export interface MachineTarget { targetQuantity: number; standardHours: number; uom: string }
+export interface SheetMachine {
+  id: string;
+  machineCode: string;
+  name: string;
+  underMaintenance: boolean;
+  entries: Array<{ id: string; entryNumber: string | null; itemName: string; actualQuantity: number; uom: string }>;
+  lastItemId: string | null;
+  lastOperator: string | null;
+  targets: Record<string, MachineTarget>;
+}
+export interface SheetContext {
+  department: { id: string; name: string; divisionId: string; sectionId: string };
+  shift: { id: string; code: string; name: string; plannedHours: number };
+  entryDate: string;
+  outputStore: SheetStore | null;
+  items: SheetItem[];
+  machines: SheetMachine[];
+}
+
+// ─── Sheet state ─────────────────────────────────────────────────────────────
+
+export interface DowntimeLine { reason?: string; minutes: number | null }
+export interface RejectionLine { category: string; quantity: number | null }
+export interface OutputLine { itemId?: string; quantity: number | null }
+export interface MachineRow {
+  active: boolean;
+  /** The first line is the machine's main item: rejection is recorded against it. */
+  lines: OutputLine[];
+  operator: string;
+  rejections: RejectionLine[];
+  /** The operator said there was none, as opposed to not having answered yet. */
+  noRejection: boolean;
+  processScrapKg: number | null;
+  downtimes: DowntimeLine[];
+  remarks: string;
+}
+export type Rows = Record<string, MachineRow>;
+/** Materials by item id. An item without an entry has not been asked for yet. */
+export type Materials = Record<string, ItemMaterials | 'loading' | 'failed'>;
+
+export const MAX_ITEMS = 4;
+export const MAX_REJECTIONS = 4;
+export const MAX_DOWNTIMES = 10;
+/** Below this share of the prorated target a machine needs its own downtime or reason. The server applies the same limit. */
+export const REASON_BELOW_PCT = 70;
+const LONG_SHIFT_HOURS = 12;
+const LONG_SHIFT_DUTY_HOURS = 8;
+
+// ─── Shift hours ─────────────────────────────────────────────────────────────
+
+export const isLongShift = (plannedHours: number) => plannedHours >= LONG_SHIFT_HOURS;
+/** A 12-hour shift is 8 duty hours plus 4 of overtime unless the supervisor changes it. */
+export const defaultOvertime = (plannedHours: number) => (isLongShift(plannedHours) ? 4 : 0);
+export const shiftMinutes = (plannedHours: number, overtimeHours: number) =>
+  Math.round(((isLongShift(plannedHours) ? LONG_SHIFT_DUTY_HOURS : plannedHours) + overtimeHours) * 60);
+/** Downtime cannot be longer than the shift worked, nor than the shift's planned hours. */
+export const downtimeLimit = (plannedHours: number, overtimeHours: number) =>
+  Math.min(shiftMinutes(plannedHours, overtimeHours), Math.round(plannedHours * 60));
+
+// ─── One machine ─────────────────────────────────────────────────────────────
+
+export const newRow = (machine: SheetMachine, items: SheetItem[]): MachineRow => {
+  const itemId = machine.lastItemId ?? items.find((i) => machine.targets[i.id])?.id;
+  return {
+    active: !machine.entries.length && !machine.underMaintenance && Boolean(itemId),
+    lines: [{ itemId, quantity: null }],
+    operator: '', rejections: [], noRejection: false, processScrapKg: null, downtimes: [], remarks: '',
+  };
+};
+
+/** Something was typed that a reload would lose. */
+export const isTouched = (row: MachineRow) =>
+  row.lines.some((l) => l.quantity !== null) || Boolean(row.operator) || row.rejections.length > 0 || row.downtimes.length > 0
+  || row.noRejection || Boolean(row.remarks);
+
+const sum = <T,>(rows: T[], value: (row: T) => number | null | undefined) => rows.reduce((total, row) => total + (value(row) || 0), 0);
+
+export const ownDowntime = (row: MachineRow) => sum(row.downtimes, (d) => d.minutes);
+export const rejectedQuantity = (row: MachineRow) => sum(row.rejections, (r) => r.quantity);
+export const outputQuantity = (row: MachineRow) => sum(row.lines, (l) => l.quantity);
+
+export interface Hours { shift: number; limit: number; common: number }
+
+/** Target for the hours the machine really ran, the way the posting engine prorates it. */
+export function proratedTarget(machine: SheetMachine, row: MachineRow, hours: Hours): { quantity: number; uom: string } | null {
+  const target = machine.targets[row.lines[0]?.itemId ?? ''];
+  if (!target || !(target.standardHours > 0)) return null;
+  const running = Math.max(0, hours.shift - hours.common - ownDowntime(row)) / 60;
+  return { quantity: (target.targetQuantity * running) / target.standardHours, uom: target.uom };
+}
+
+export const achievement = (output: number, target: number) => (target > 0 ? (output / target) * 100 : null);
+
+export type StockState = 'loading' | 'failed' | 'blocked' | 'none' | 'ok';
+
+/** Can this item be produced from what is in the stores right now? */
+export function stockState(itemId: string | undefined, materials: Materials): StockState {
+  const found = itemId ? materials[itemId] : undefined;
+  if (!found || found === 'loading') return 'loading';
+  if (found === 'failed') return 'failed';
+  if (found.blockReason || !found.inputs.length) return 'blocked';
+  return found.inputs.some((i) => i.available <= 0) ? 'none' : 'ok';
+}
+
+/** Why a machine cannot be entered at all. Empty when it can. */
+export function machineBlock(machine: SheetMachine, row: MachineRow, items: SheetItem[], materials: Materials): string | null {
+  const itemId = row.lines[0]?.itemId;
+  if (!itemId) return 'Select the item this machine ran.';
+  if (!machine.targets[itemId]) return 'No machine target covers this item. Add one in Machine Targets or pick another item.';
+  const unit = items.find((i) => i.id === itemId)?.uom;
+  const targetUnit = machine.targets[itemId].uom;
+  if (unit && targetUnit && unit !== targetUnit) {
+    return `The machine target is in ${targetUnit} but this item is counted in ${unit}. Correct it in Machine Targets or pick another item.`;
+  }
+  switch (stockState(itemId, materials)) {
+    case 'loading': return 'Input stock is still being checked.';
+    case 'failed': return 'Input stock could not be checked. Retry the stock check.';
+    case 'blocked': return (materials[itemId] as ItemMaterials).blockReason ?? 'No input material is mapped to this item.';
+    case 'none': return 'No input stock. Receive material, pick another item or set the machine to Idle.';
+    default: return null;
+  }
+}
+
+// ─── The whole sheet ─────────────────────────────────────────────────────────
+
+interface Need { input: MaterialInput; quantity: number; machineIds: string[] }
+
+/** Material the active machines need together, per material and store. */
+export function materialNeeds(machineIds: string[], rows: Rows, materials: Materials): Need[] {
+  const needs = new Map<string, Need>();
+  for (const id of machineIds) {
+    const row = rows[id];
+    row.lines.forEach((line, index) => {
+      const found = line.itemId ? materials[line.itemId] : undefined;
+      const quantity = (line.quantity ?? 0) + (index === 0 ? rejectedQuantity(row) : 0);
+      if (!found || typeof found === 'string' || quantity <= 0) return;
+      for (const input of found.inputs) {
+        const key = `${input.itemId}|${input.store?.id ?? ''}`;
+        const need = needs.get(key) ?? { input, quantity: 0, machineIds: [] };
+        need.quantity += input.perUnit * quantity;
+        if (!need.machineIds.includes(id)) need.machineIds.push(id);
+        needs.set(key, need);
+      }
+    });
+  }
+  return [...needs.values()];
+}
+
+/** What still stops one machine from being saved, in the order the row is filled in. */
+export function rowIssues(machine: SheetMachine, row: MachineRow, items: SheetItem[], materials: Materials, hours: Hours): string[] {
+  const issues: string[] = [];
+  const block = machineBlock(machine, row, items, materials);
+  if (block) return [block];
+  const used = row.lines.map((l) => l.itemId);
+  if (used.some((id) => !id)) issues.push('Select the second item or remove its line.');
+  if (new Set(used).size !== used.length) issues.push('The same item is entered twice.');
+  if (new Set(used.filter(Boolean).map((id) => items.find((i) => i.id === id)?.uom)).size > 1) {
+    issues.push('Items with different units cannot share one entry.');
+  }
+  for (const line of row.lines.slice(1)) {
+    const state = line.itemId ? stockState(line.itemId, materials) : 'ok';
+    if (state !== 'ok') {
+      const name = items.find((i) => i.id === line.itemId)?.name ?? 'The added item';
+      issues.push(state === 'loading' ? `Input stock of ${name} is still being checked.`
+        : state === 'failed' ? `Input stock of ${name} could not be checked. Retry the stock check.`
+          : state === 'none' ? `${name} has no input stock.` : `${name} has no input material mapped.`);
+    }
+  }
+  if (!row.operator.trim()) issues.push('Enter the operator.');
+  const down = ownDowntime(row) + hours.common;
+  const idleAllShift = down >= hours.shift;
+  if (!idleAllShift && row.lines.some((l) => l.quantity === null)) issues.push('Enter the output quantity. Use 0 if nothing was produced.');
+
+  const incomplete = row.rejections.some((r) => !r.category.trim() || !(Number(r.quantity) > 0));
+  if (incomplete) issues.push('Complete each rejection line with a category and quantity, or remove it.');
+  else if (!idleAllShift && !row.rejections.length && !row.noRejection) issues.push('Record the rejection or confirm there was none.');
+  const categories = row.rejections.map((r) => r.category.trim().toLowerCase()).filter(Boolean);
+  if (new Set(categories).size !== categories.length) issues.push('A rejection category is entered twice.');
+  if (row.lines[0].quantity !== null && rejectedQuantity(row) > row.lines[0].quantity) {
+    issues.push('Rejection cannot be more than the output of the first item.');
+  }
+
+  if (row.processScrapKg) {
+    const outputs = row.lines.map((l) => {
+      const item = items.find((i) => i.id === l.itemId);
+      return { produced: l.quantity ?? 0, rejected: 0, producedKg: productionQtyToKg(l.quantity ?? 0, item?.uom ?? '', item) };
+    });
+    const { error } = checkProductionScrap(outputs, row.processScrapKg, true);
+    if (error) issues.push(error);
+  }
+
+  if (row.downtimes.some((d) => !d.reason || !(Number(d.minutes) > 0))) {
+    issues.push('Complete each downtime line with a reason and minutes, or remove it.');
+  }
+  if (down > hours.limit) issues.push(`Downtime is ${formatNumber(down)} min, longer than the ${formatNumber(hours.limit)} min shift.`);
+  else if (idleAllShift && outputQuantity(row) + rejectedQuantity(row) > 0) {
+    issues.push('The machine is down for the whole shift but has output. Correct one of them.');
+  }
+
+  const target = proratedTarget(machine, row, hours);
+  if (target && target.quantity > 0 && row.lines.every((l) => l.quantity !== null)) {
+    const reached = achievement(outputQuantity(row), target.quantity)!;
+    if (reached < REASON_BELOW_PCT && !row.remarks.trim() && !row.downtimes.length) {
+      issues.push(`Output is ${formatNumber(reached, 1)}% of target. Record this machine's downtime or a reason.`);
+    }
+  }
+  return issues;
+}
+
+/** Issues by machine id for every active machine, shared material included. Machines without issues are left out. */
+export function sheetIssues(machines: SheetMachine[], rows: Rows, items: SheetItem[], materials: Materials, hours: Hours): Record<string, string[]> {
+  const issues: Record<string, string[]> = {};
+  for (const machine of machines) {
+    const found = rowIssues(machine, rows[machine.id], items, materials, hours);
+    if (found.length) issues[machine.id] = found;
+  }
+  for (const { input, quantity, machineIds } of materialNeeds(machines.map((m) => m.id), rows, materials)) {
+    if (quantity <= input.available + 0.0001) continue;
+    const text = `${input.name || input.itemCode}: ${machineIds.length > 1 ? 'these machines together need' : 'needs'} `
+      + `${formatNumber(quantity)} ${input.uom}, ${input.store?.name ?? 'the store'} has ${formatNumber(input.available)} ${input.uom}.`;
+    for (const id of machineIds) issues[id] = [...(issues[id] ?? []), text];
+  }
+  return issues;
+}
+
+export interface UnitTotal { uom: string; target: number; output: number; rejection: number }
+
+/** Department totals, one per unit. Different units are never added together. */
+export function unitTotals(machines: SheetMachine[], rows: Rows, items: SheetItem[], hours: Hours): UnitTotal[] {
+  const totals = new Map<string, UnitTotal>();
+  for (const machine of machines) {
+    const row = rows[machine.id];
+    const target = proratedTarget(machine, row, hours);
+    const uom = items.find((i) => i.id === row.lines[0].itemId)?.uom || target?.uom || '';
+    const total = totals.get(uom) ?? { uom, target: 0, output: 0, rejection: 0 };
+    total.target += target?.quantity ?? 0;
+    total.output += outputQuantity(row);
+    total.rejection += rejectedQuantity(row);
+    totals.set(uom, total);
+  }
+  return [...totals.values()];
+}
+
+/** "31,700 PCS · 881.5 KG": one figure per unit, side by side. */
+export const byUnit = (totals: UnitTotal[], pick: (total: UnitTotal) => number) =>
+  totals.map((t) => `${formatNumber(pick(t))} ${t.uom}`).join(' · ') || '0';
+
+/** Categories the rejection reports already use, the operator's own saved ones first. */
+export function rejectionCategories(): string[] {
+  const standard = [
+    'Head Crack', 'Bent Wire', 'Overheated Wire', 'Dimensional Out', 'Surface Scratch / Mark', 'Gauge Variation',
+    'Tensile / Brittleness Failure', 'Burr / Rough Edge', 'Plating Defect', 'Setup Scrap',
+  ];
+  try {
+    // Written by the Daily Production Entry form.
+    const saved = JSON.parse(localStorage.getItem('erp_rejection_reasons') ?? '[]');
+    if (Array.isArray(saved)) return [...new Set([...saved.filter((s): s is string => typeof s === 'string'), ...standard])];
+  } catch { /* fall back to the standard list */ }
+  return standard;
+}
+
+export const minutesText = (minutes: number) => {
+  const h = Math.floor(minutes / 60);
+  const m = Math.round(minutes % 60);
+  return h ? `${h} h${m ? ` ${m} min` : ''}` : `${m} min`;
+};

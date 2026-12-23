@@ -8,6 +8,7 @@ import BomManagement from './BOMManagement';
 import FinishedGoodBomSetup from './bom/FinishedGoodBomSetup';
 import RoutingManagement from './RoutingManagement';
 import ProductionEntries from './ProductionEntries';
+import FastBatchProductionEntry from './FastBatchProductionEntry';
 import TargetManagement from './TargetManagement';
 import Traceability from './Traceability';
 import ItemWiseProductionLedger from './ItemWiseProductionLedger';
@@ -41,6 +42,7 @@ const Production: React.FC = () => (
     <Route path="packing-dept" element={<PackingDepartmentHub />} />
     <Route path="cutting-packing" element={<CuttingPacking />} />
     <Route path="entries/*" element={<ProductionEntries />} />
+    <Route path="fast-entry" element={<FastBatchProductionEntry />} />
     <Route path="rework-returns/*" element={<ProductionReworkReturn />} />
     <Route path="rework-returns" element={<ProductionReworkReturn />} />
     <Route path="production-returns" element={<Navigate to="/production/rework-returns" replace />} />

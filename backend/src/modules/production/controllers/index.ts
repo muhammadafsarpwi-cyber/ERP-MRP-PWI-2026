@@ -7,3 +7,4 @@ export { ShopfloorTouchscreenController } from './shopfloor-touchscreen.controll
 export { BatchCostingController } from './batch-costing.controller';
 export { ProductionReworkReturnController } from './production-rework-return.controller';
 export { CuttingPackingController } from './cutting-packing.controller';
+export { ProductionBatchEntryController } from './production-batch-entry.controller';

@@ -350,6 +350,27 @@ export interface ProductionEntryActor {
   actor?: AdminAuditActor;
 }
 
+/** Who is posting, shared by the single-entry and the batch path. */
+export interface ProductionEntryCaller {
+  companyId: string;
+  userId?: string;
+  allowedDivisionIds?: string[];
+  actor?: ProductionEntryActor;
+}
+
+/** A validated entry that has not been written yet, see `prepareEntry`. */
+export interface PreparedProductionEntry {
+  dto: CreateProductionEntryDto;
+  entry: ProductionEntry;
+  outputs: NonNullable<CreateProductionEntryDto['items']>;
+  shouldPostInventory: boolean;
+  warehouseId: string | null;
+  sourceStoreId: string | null;
+  breakdownOverride: { state: MachineBreakdownState; reason: string } | null;
+  packingSocNo: ReturnType<typeof packingSoc>;
+  hasPackingAssignment: boolean;
+}
+
 
 @Injectable()
 export class ProductionEntryService {
@@ -2740,6 +2761,36 @@ addToDept(org, {
     allowedDivisionIds?: string[],
     actor?: ProductionEntryActor,
   ): Promise<ProductionEntry> {
+    const caller: ProductionEntryCaller = { companyId, userId, allowedDivisionIds, actor };
+    const prepared = await this.prepareEntry(dto, caller);
+    const { entry, hasPackingAssignment } = prepared;
+    // Atomic: entry creation + inventory posting in one transaction. If the
+    // posting fails (insufficient stock, unknown source store, etc.) the entry
+    // row is rolled back too — no orphaned/unposted production records.
+    const saved = prepared.shouldPostInventory || hasPackingAssignment || prepared.breakdownOverride
+      ? await this.entryRepo.manager.transaction((manager) =>
+          this.postPreparedEntry(manager, prepared, caller, hasPackingAssignment))
+      : await this.entryRepo.save(entry);
+
+    if (!hasPackingAssignment) {
+      await this.persistChildren(saved.id, companyId, prepared.outputs, dto.downtimes ?? [], userId, false);
+    }
+    await this.finishSavedEntry(saved, companyId, userId);
+    return saved;
+  }
+
+  /**
+   * Every check and lookup of a new entry, without writing anything: division
+   * scope, scrap rules, machine target, organisation, duplicates and stores.
+   * `withoutNumber` leaves `entryNumber` empty for a caller that numbers its
+   * entries itself (see `assignEntryNumbers`).
+   */
+  async prepareEntry(
+    dto: CreateProductionEntryDto,
+    caller: ProductionEntryCaller,
+    options: { withoutNumber?: boolean } = {},
+  ): Promise<PreparedProductionEntry> {
+    const { companyId, userId, allowedDivisionIds, actor } = caller;
     // §19 — never trust a client-supplied division id.
     this.assertDivisionAccess(allowedDivisionIds, dto.divisionId, 'production entry');
     // Production Entry Date: `productionDate` is the operator-facing alias for
@@ -2882,7 +2933,7 @@ addToDept(org, {
 
     const entry = this.entryRepo.create({
       companyId,
-      entryNumber: await this.generateEntryNumber(companyId),
+      entryNumber: options.withoutNumber ? null : await this.generateEntryNumber(companyId),
       productionOrderId: dto.productionOrderId ?? null,
       productionOrderOperationId: dto.productionOrderOperationId ?? null,
       divisionId: dto.divisionId,
@@ -2922,43 +2973,53 @@ addToDept(org, {
       updatedBy: userId ?? null,
     });
 
-    const newSoc = packingSoc(entry.remarks);
-    const hasPackingAssignment = this.isHandPackingRef(entry) && isCustomerPackingSoc(newSoc);
-    const createOutputs = onlyOutputLines(dto.items) ?? [];
-    let saved: ProductionEntry;
-    if (resolved.shouldPostInventory || hasPackingAssignment) {
-      // Atomic: entry creation + inventory posting in one transaction. If the
-      // posting fails (insufficient stock, unknown source store, etc.) the entry
-      // row is rolled back too — no orphaned/unposted production records. Every
-      // production item (max 2, independent) posts its own OUT/IN pair.
-      saved = await this.entryRepo.manager.transaction(async (manager) => {
-        if (hasPackingAssignment) await this.validatePackingAssignment(manager, entry, newSoc, createOutputs, allowedDivisionIds);
-        const saved = await manager.getRepository(ProductionEntry).save(entry);
-        if (resolved.shouldPostInventory) {
-          await this.postInventoryAndConsume(
-            manager, companyId, saved, resolved.warehouseId!, sourceStoreId,
-            onlyOutputLines(dto.items) ?? [], userId, dto.componentWarehouses,
-            dto.componentRejections, dto.componentConsumptions,
-          );
-        }
-        if (hasPackingAssignment) {
-          await this.persistChildren(saved.id, companyId, createOutputs, dto.downtimes ?? [], userId, false, manager);
-        }
-        await this.auditBreakdownOverride(manager, saved, breakdownOverride, actor, userId, 'created');
-        return saved;
-      });
-    } else if (breakdownOverride) {
-      saved = await this.entryRepo.manager.transaction(async (manager) => {
-        const row = await manager.getRepository(ProductionEntry).save(entry);
-        await this.auditBreakdownOverride(manager, row, breakdownOverride, actor, userId, 'created');
-        return row;
-      });
-    } else {
-      saved = await this.entryRepo.save(entry);
+    const packingSocNo = packingSoc(entry.remarks);
+    return {
+      dto,
+      entry,
+      outputs: onlyOutputLines(dto.items) ?? [],
+      shouldPostInventory: resolved.shouldPostInventory,
+      warehouseId: resolved.warehouseId,
+      sourceStoreId,
+      breakdownOverride,
+      packingSocNo,
+      hasPackingAssignment: this.isHandPackingRef(entry) && isCustomerPackingSoc(packingSocNo),
+    };
+  }
+
+  /**
+   * Writes one prepared entry inside the caller's transaction: the entry row,
+   * its stock movements (every production item posts its own OUT/IN pair), its
+   * item and downtime lines when `withChildren`, and the breakdown note.
+   */
+  async postPreparedEntry(
+    manager: EntityManager,
+    prepared: PreparedProductionEntry,
+    caller: ProductionEntryCaller,
+    withChildren: boolean,
+  ): Promise<ProductionEntry> {
+    const { dto, entry, outputs } = prepared;
+    const { companyId, userId, allowedDivisionIds, actor } = caller;
+    if (prepared.hasPackingAssignment) {
+      await this.validatePackingAssignment(manager, entry, prepared.packingSocNo, outputs, allowedDivisionIds);
     }
+    const saved = await manager.getRepository(ProductionEntry).save(entry);
+    if (prepared.shouldPostInventory) {
+      await this.postInventoryAndConsume(
+        manager, companyId, saved, prepared.warehouseId!, prepared.sourceStoreId,
+        outputs, userId, dto.componentWarehouses,
+        dto.componentRejections, dto.componentConsumptions,
+      );
+    }
+    if (withChildren) {
+      await this.persistChildren(saved.id, companyId, outputs, dto.downtimes ?? [], userId, false, manager);
+    }
+    await this.auditBreakdownOverride(manager, saved, prepared.breakdownOverride, actor, userId, 'created');
+    return saved;
+  }
 
-    if (!hasPackingAssignment) await this.persistChildren(saved.id, companyId, createOutputs, dto.downtimes ?? [], userId, false);
-
+  /** Best-effort follow-ups of a committed entry; a failure here never undoes the entry. */
+  async finishSavedEntry(saved: ProductionEntry, companyId: string, userId?: string): Promise<void> {
     // Auto-create centralized barcode registry entry
     try {
       await this.barcodeService.ensureBarcodeForEntity(
@@ -2981,8 +3042,67 @@ addToDept(org, {
         this.logger.warn(`Active tool life sync skipped for machine ${saved.machineId}: ${err}`);
       }
     }
+  }
 
-    return saved;
+  /**
+   * Numbers entries that were saved without one, in order, as the last step of
+   * their transaction. A number taken by another user in the meantime only
+   * undoes this step, which then retries further along the sequence.
+   */
+  async assignEntryNumbers(manager: EntityManager, companyId: string, entries: ProductionEntry[]): Promise<void> {
+    if (!entries.length) return;
+    const ids = entries.map((e) => e.id);
+    const attempts = 5;
+    for (let attempt = 1; ; attempt += 1) {
+      const next = await this.generateEntryNumber(companyId);
+      const cut = next.lastIndexOf('-') + 1;
+      const first = Number(next.slice(cut)) + (attempt - 1) * entries.length;
+      const numbers = entries.map((_, i) => next.slice(0, cut) + String(first + i).padStart(5, '0'));
+      try {
+        await manager.transaction(async (savepoint) => {
+          await savepoint.query(
+            `UPDATE production_entries pe SET entry_number = v.entry_number
+               FROM unnest($1::uuid[], $2::text[]) AS v(id, entry_number)
+              WHERE pe.id = v.id AND pe.company_id = $3`,
+            [ids, numbers, companyId],
+          );
+          await savepoint.query(
+            `UPDATE stock_ledger sl SET reference_number = v.entry_number
+               FROM unnest($1::uuid[], $2::text[]) AS v(id, entry_number)
+              WHERE sl.reference_id = v.id AND sl.reference_type = $3 AND sl.company_id = $4`,
+            [ids, numbers, ENTRY_REFERENCE_TYPE, companyId],
+          );
+        });
+        entries.forEach((e, i) => { e.entryNumber = numbers[i]; });
+        return;
+      } catch (err) {
+        const code = err instanceof QueryFailedError ? String((err as any).code ?? (err as any).driverError?.code ?? '') : '';
+        if (attempt >= attempts || !['23505', '40P01'].includes(code)) throw err;
+      }
+    }
+  }
+
+  /**
+   * The materials and stores the posting engine would draw on for one output
+   * item, without touching stock. `perUnit` is the material used per output unit.
+   */
+  async planEntryInputs(
+    companyId: string,
+    output: { itemId: string; uomId: string },
+    stores: { sourceStoreId: string | null; componentWarehouses?: Array<{ itemId: string; warehouseId: string }> },
+  ): Promise<Array<{ itemId: string; warehouseId: string; perUnit: number }>> {
+    const routing = await this.safeGetEffectiveRouting(companyId, output.itemId);
+    // Planned for 1,000 units: the engine rounds each requirement to 4 decimals.
+    const basis = 1000;
+    const plan = await this.consumeForProductionItem(
+      this.entryRepo.manager, companyId,
+      { ...output, actualQuantity: basis, scrapQuantity: 0 },
+      { id: '', machineNo: '', entryDate: '' },
+      stores.sourceStoreId,
+      this.resolveRoutingInputsForOutput(routing, output.itemId),
+      undefined, stores.componentWarehouses, true,
+    );
+    return plan.map((p) => ({ itemId: p.itemId, warehouseId: p.warehouseId, perUnit: p.required / basis }));
   }
 
   async update(
@@ -3001,16 +3121,16 @@ addToDept(org, {
   }
 
   /**
-   * Database failures during an edit become a descriptive 400 instead of a
-   * bare "500 Internal server error". HTTP exceptions pass through untouched;
-   * anything unrecognised is logged and re-thrown as-is.
+   * Database failures while writing an entry become a descriptive 400 instead
+   * of a bare "500 Internal server error". HTTP exceptions pass through
+   * untouched; anything unrecognised is logged and re-thrown as-is.
    */
-  private toUpdateHttpError(err: unknown, id: string): unknown {
+  toUpdateHttpError(err: unknown, id: string): unknown {
     if (!(err instanceof QueryFailedError)) return err;
     const pgErr = err as QueryFailedError & { code?: string; detail?: string; constraint?: string; column?: string };
     const code = String(pgErr.code ?? (pgErr as any).driverError?.code ?? '');
     const detail = String(pgErr.detail ?? (pgErr as any).driverError?.detail ?? '').trim();
-    this.logger.error(`Production entry ${id} update failed [${code}]: ${pgErr.message}${detail ? ` | ${detail}` : ''}`);
+    this.logger.error(`Production entry ${id} write failed [${code}]: ${pgErr.message}${detail ? ` | ${detail}` : ''}`);
     switch (code) {
       case '23505':
         return new ConflictException(`This change duplicates an existing record${detail ? `: ${detail}` : '.'}`);

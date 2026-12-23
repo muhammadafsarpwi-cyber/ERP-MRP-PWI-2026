@@ -1,0 +1,150 @@
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsDateString,
+  IsInt,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsPositive,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { IsUUID } from '../../../common/uuid-loose.validator';
+
+/** The department, date and shift one Fast Sheet covers. */
+export class ProductionBatchContextQueryDto {
+  @IsUUID('loose')
+  departmentId!: string;
+
+  @IsUUID('loose')
+  shiftId!: string;
+
+  @IsDateString({}, { message: 'entryDate must be a valid date (YYYY-MM-DD)' })
+  entryDate!: string;
+}
+
+/** Items of one department to load material stock for, as a comma-separated list. */
+export class ProductionBatchMaterialsQueryDto {
+  @IsUUID('loose')
+  departmentId!: string;
+
+  @Transform(({ value }) => (Array.isArray(value) ? value : String(value ?? '').split(',')).map((v: unknown) => String(v).trim()).filter(Boolean))
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @IsUUID('loose', { each: true })
+  itemIds!: string[];
+}
+
+export class ProductionBatchDowntimeDto {
+  @IsOptional()
+  @IsUUID('loose')
+  downtimeReasonId?: string | null;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  downtimeReason!: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(1440)
+  minutes!: number;
+}
+
+export class ProductionBatchRejectionDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  category!: string;
+
+  /** In the entry's own unit. */
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @IsPositive()
+  quantity!: number;
+}
+
+export class ProductionBatchItemDto {
+  @IsUUID('loose')
+  itemId!: string;
+
+  /** In the machine target's unit. */
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  actualQuantity!: number;
+}
+
+export class ProductionBatchMachineDto {
+  @IsUUID('loose')
+  machineId!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  operatorName!: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(4, { message: 'A maximum of 4 production items per machine is allowed' })
+  @ValidateNested({ each: true })
+  @Type(() => ProductionBatchItemDto)
+  items!: ProductionBatchItemDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(4, { message: 'A maximum of 4 rejection categories per machine is allowed' })
+  @ValidateNested({ each: true })
+  @Type(() => ProductionBatchRejectionDto)
+  rejections?: ProductionBatchRejectionDto[];
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  processScrapKg?: number;
+
+  /** This machine's own downtime, on top of the department's common downtime. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => ProductionBatchDowntimeDto)
+  downtimes?: ProductionBatchDowntimeDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  remarks?: string | null;
+}
+
+/** One department's shift: a shared header and one entry per running machine. */
+export class CreateProductionBatchDto extends ProductionBatchContextQueryDto {
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(12)
+  overtimeHours?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  supervisorName?: string | null;
+
+  /** Load shedding or another stop that hit every machine of the department. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ProductionBatchDowntimeDto)
+  commonDowntime?: ProductionBatchDowntimeDto | null;
+
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Add at least one machine' })
+  @ArrayMaxSize(40)
+  @ValidateNested({ each: true })
+  @Type(() => ProductionBatchMachineDto)
+  machines!: ProductionBatchMachineDto[];
+}

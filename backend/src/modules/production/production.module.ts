@@ -36,6 +36,7 @@ import {
   BatchCostingService,
   ProductionReworkReturnService,
   CuttingPackingService,
+  ProductionBatchEntryService,
 } from './services';
 import {
   ProductionOrderController,
@@ -47,6 +48,7 @@ import {
   BatchCostingController,
   ProductionReworkReturnController,
   CuttingPackingController,
+  ProductionBatchEntryController,
 } from './controllers';
 import { InventoryModule } from '../inventory/inventory.module';
 import { MachineTargetModule } from '../machine-target/machine-target.module';
@@ -115,6 +117,7 @@ import { MachineToolingModule } from '../machine-tooling/machine-tooling.module'
     BatchCostingController,
     ProductionReworkReturnController,
     CuttingPackingController,
+    ProductionBatchEntryController,
   ],
   providers: [
     ProductionOrderService,
@@ -127,6 +130,7 @@ import { MachineToolingModule } from '../machine-tooling/machine-tooling.module'
     BatchCostingService,
     ProductionReworkReturnService,
     CuttingPackingService,
+    ProductionBatchEntryService,
   ],
   exports: [
     ProductionOrderService,

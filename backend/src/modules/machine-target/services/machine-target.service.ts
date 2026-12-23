@@ -605,6 +605,35 @@ export class MachineTargetService {
   }
 
   /**
+   * Every target in force per machine on a shift, for `pickTarget` to choose
+   * from by item. Same rows and GENERAL-shift fallback as
+   * `resolveEffectiveEntity`, in one query for the whole department.
+   */
+  async findTargetsInForce(
+    companyId: string,
+    shiftId: string,
+    date: string,
+    machineIds: string[],
+  ): Promise<Map<string, MachineTarget[]>> {
+    const byMachine = new Map<string, MachineTarget[]>();
+    const load = async (onShiftId: string, ids: string[]) => {
+      if (!ids.length) return;
+      const rows = await this.loadActiveTargets(companyId, onShiftId, date, { machineIds: ids });
+      for (const id of ids) {
+        const inForce = targetsInForce(rows.filter((r) => r.machineId === id), date);
+        if (inForce.length) byMachine.set(id, inForce);
+      }
+    };
+    await load(shiftId, machineIds);
+    const missing = machineIds.filter((id) => !byMachine.has(id));
+    if (missing.length) {
+      const generalShift = await this.shiftRepo.findOne({ where: { companyId, shiftCode: GENERAL_SHIFT_CODE } });
+      if (generalShift && generalShift.id !== shiftId) await load(generalShift.id, missing);
+    }
+    return byMachine;
+  }
+
+  /**
    * Core resolution used by Production Entry integration. Machine Targets is
    * the only source: machine + shift (+ item) on the production date, see
    * `targetsInForce` for end dates and `pickTarget` for the item order. With no

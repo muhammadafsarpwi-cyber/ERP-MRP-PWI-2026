@@ -1,0 +1,746 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Alert, AutoComplete, ConfigProvider, DatePicker, Input, Modal, theme } from 'antd';
+import {
+  ArrowLeftOutlined, ArrowRightOutlined, CheckOutlined, DeleteOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined,
+  SaveOutlined, StopOutlined, ThunderboltOutlined, UnorderedListOutlined, UserOutlined, WarningOutlined,
+} from '@ant-design/icons';
+import dayjs, { type Dayjs } from 'dayjs';
+import apiService from '../../services/api';
+import { triggerTabRefresh } from '../../services/tabSessionCache';
+import PageHeader from '../../components/shared/PageHeader';
+import { isSpokeScope } from '../../components/dashboard/productionUnits';
+import { stageRank } from '../../components/maintenanceChecklist/departments';
+import { nameCode, useSheetDivisions } from '../../components/sales/SheetGuide';
+import { useUserStore } from '../../store/userStore';
+import { formatApiError } from '../../utils/apiError';
+import { formatNumber } from '../../utils/numberFormat';
+import { DowntimeReasonSelect } from './entries/DowntimeReasonSelect';
+import { reasonFields } from './entries/downtimeReasons';
+import { entrySheetTheme } from './entries/entrySheet';
+import { useLookups, type ShiftLk } from './entries/lookups';
+import { expectsProcessScrap } from './entries/ScrapEntryWarnings';
+import { StockBadge } from '../store/components/StoreEntrySheet';
+import {
+  MAX_ITEMS, REASON_BELOW_PCT, achievement, byUnit, defaultOvertime, downtimeLimit, isLongShift, isTouched, machineBlock,
+  minutesText, newRow, outputQuantity, ownDowntime, proratedTarget, rejectedQuantity, sheetIssues, shiftMinutes, stockState, unitTotals,
+  type DowntimeLine, type Hours, type ItemMaterials, type MachineRow, type Materials, type OutputLine, type Rows,
+  type SheetContext, type SheetMachine,
+} from './fastSheet/fastSheet.util';
+import { fastSheetVars } from './fastSheet/fastSheetTheme';
+import { DowntimePopover, RejectionPopover } from './fastSheet/MachinePopovers';
+import { FxButton, ItemSelect, Pills, QuantityInput } from './fastSheet/SheetControls';
+import './fastSheet/fastSheet.css';
+
+const API = '/production/batch-entries';
+const STEPS = ['Shift', 'Machines', 'Output', 'Summary'];
+const LOAD_SHEDDING = 'Power Outage / Load Shedding';
+/** These departments are entered against cartons and customer orders on their own screen. */
+const HAS_OWN_SCREEN = /spoke\s*packing|cutting/i;
+
+const tidy = (name: string) => name.replace(/\s+/g, ' ').trim();
+const todayInPakistan = () => dayjs(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' }));
+
+interface Header {
+  divisionId?: string;
+  departmentId?: string;
+  shiftId?: string;
+  date: Dayjs;
+  overtimeHours: number;
+  /** Undefined until edited: the signed-in user is the supervisor by default. */
+  supervisor?: string;
+  common: DowntimeLine;
+}
+
+interface PostedEntry { id: string; entryNumber: string | null; machineId: string; machineNo: string }
+
+const Field: React.FC<{ label: string; wide?: boolean; note?: string; children: React.ReactNode }> = ({ label, wide, note, children }) => (
+  <div className="fx-field" data-wide={wide || undefined}>
+    <span className="fx-label">{label}</span>
+    {children}
+    {note && <p className="fx-note">{note}</p>}
+  </div>
+);
+
+/**
+ * Production Entry 2028 (Crystal Fast Sheet): one department's shift on one
+ * sheet, saved in one go. It runs beside Daily Production Entry; the server
+ * posts every machine through the same code as a single entry.
+ */
+const FastBatchProductionEntry: React.FC = () => {
+  const { token } = theme.useToken();
+  const navigate = useNavigate();
+  const [modal, modalHolder] = Modal.useModal();
+  const lookups = useLookups();
+  const { loadEmployeesForDepartment } = lookups;
+  const user = useUserStore((s) => s.user);
+  const userName = user
+    ? user.displayName || `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.username || user.email || ''
+    : '';
+
+  const [step, setStep] = useState(0);
+  const [header, setHeader] = useState<Header>(() => ({ date: todayInPakistan(), overtimeHours: 0, common: { minutes: null } }));
+  const [shifts, setShifts] = useState<{ departmentId: string; rows: ShiftLk[] } | null>(null);
+  const [context, setContext] = useState<SheetContext | null>(null);
+  const [rows, setRows] = useState<Rows>({});
+  const [materials, setMaterials] = useState<Materials>({});
+  const [attempted, setAttempted] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [posted, setPosted] = useState<PostedEntry[] | null>(null);
+  /** Answers to requests of an earlier sheet are dropped. */
+  const sheetRef = useRef(0);
+  /** What the loaded sheet was opened with, to return to it. */
+  const openedRef = useRef<Pick<Header, 'divisionId' | 'departmentId' | 'shiftId' | 'date' | 'overtimeHours'> | null>(null);
+  const savingRef = useRef(false);
+  const topRef = useRef<HTMLDivElement>(null);
+  const outputsRef = useRef<HTMLDivElement>(null);
+
+  /** Only while this workspace tab is the visible one: all tabs share the page scroll. */
+  const toTop = useCallback(() => { if (topRef.current?.offsetParent) window.scrollTo({ top: 0 }); }, []);
+  const patchHeader = (patch: Partial<Header>) => {
+    setError(null);
+    setHeader((h) => ({ ...h, ...patch }));
+    if (loading && ('departmentId' in patch || 'shiftId' in patch || 'date' in patch)) {
+      // The machines on the way belong to the old selection: drop them.
+      sheetRef.current += 1;
+      setMaterials({});
+      setLoading(false);
+    }
+  };
+  const patchRow = useCallback((id: string, patch: Partial<MachineRow>) => {
+    setRows((all) => ({ ...all, [id]: { ...all[id], ...patch } }));
+  }, []);
+
+  // ─── Step 1: what can be picked ────────────────────────────────────────────
+
+  const divisions = useSheetDivisions(lookups.divisions);
+  const departments = useMemo(() => {
+    const withMachines = new Set(lookups.machines.map((m) => m.departmentId));
+    return lookups.departments
+      .filter((d) => withMachines.has(d.id) && !HAS_OWN_SCREEN.test(d.name))
+      .sort((a, b) => stageRank(a.name) - stageRank(b.name) || a.name.localeCompare(b.name));
+  }, [lookups.departments, lookups.machines]);
+  const divisionOptions = useMemo(() => {
+    const names = divisions.options.map((o) => ({ value: o.value, label: o.label.split(' · [')[0] }));
+    const producing = names.filter((o) => departments.some((d) => d.divisionId === o.value));
+    return producing.length ? producing : names;
+  }, [divisions.options, departments]);
+  const divisionId = header.divisionId
+    ?? divisions.only
+    ?? divisionOptions.find((o) => isSpokeScope(o.value, lookups.divisions.find((d) => d.id === o.value)?.divisionCode))?.value
+    ?? divisionOptions[0]?.value;
+  const departmentOptions = departments.filter((d) => d.divisionId === divisionId).map((d) => ({ value: d.id, label: tidy(d.name) }));
+  const department = departments.find((d) => d.id === header.departmentId && d.divisionId === divisionId);
+  const departmentShifts = shifts && shifts.departmentId === department?.id ? shifts.rows : null;
+  const shift = departmentShifts?.find((s) => s.id === header.shiftId);
+  const supervisor = header.supervisor ?? userName;
+
+  const departmentId = department?.id;
+  useEffect(() => {
+    if (!departmentId) return undefined;
+    let current = true;
+    void loadEmployeesForDepartment(departmentId);
+    apiService.get<{ data?: ShiftLk[] }>('/production/shifts', { departmentId }, { silent: true })
+      .then((res) => { if (current) setShifts({ departmentId, rows: res.data ?? [] }); })
+      .catch((err) => { if (current) setError(formatApiError(err, 'Shifts could not be loaded. Try again.')); });
+    return () => { current = false; };
+  }, [departmentId, loadEmployeesForDepartment]);
+
+  const pickShift = (id: string) =>
+    patchHeader({ shiftId: id, overtimeHours: defaultOvertime(Number(departmentShifts?.find((s) => s.id === id)?.plannedHours) || 0) });
+
+  const plannedHours = Number(shift?.plannedHours) || 0;
+  const commonMinutes = header.common.minutes ?? 0;
+  const hours: Hours = useMemo(() => ({
+    shift: shiftMinutes(plannedHours, header.overtimeHours), limit: downtimeLimit(plannedHours, header.overtimeHours), common: commonMinutes,
+  }), [plannedHours, header.overtimeHours, commonMinutes]);
+
+  const headerIssue = !department ? 'Select the department.'
+    : !shift ? 'Select the shift.'
+      : commonMinutes > 0 && !header.common.reason ? 'Select the reason for the department downtime.'
+        : commonMinutes >= hours.limit ? 'Department downtime must be shorter than the shift.'
+          : null;
+
+  // ─── Machines and live stock ───────────────────────────────────────────────
+
+  const loadContext = async (keepRows: boolean) => {
+    if (!department || !shift) return;
+    const sheet = ++sheetRef.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const { data } = await apiService.get<{ data: SheetContext }>(`${API}/context`, {
+        departmentId: department.id, shiftId: shift.id, entryDate: header.date.format('YYYY-MM-DD'),
+      });
+      if (sheet !== sheetRef.current) return;
+      setRows((previous) => Object.fromEntries(data.machines.map((m) => [
+        m.id, keepRows && previous[m.id] && !m.entries.length ? previous[m.id] : newRow(m, data.items),
+      ])));
+      setMaterials({});
+      openedRef.current = { divisionId: data.department.divisionId, departmentId: department.id, shiftId: shift.id, date: header.date, overtimeHours: header.overtimeHours };
+      setContext(data);
+      setAttempted(false);
+      setStep(1);
+    } catch (err) {
+      if (sheet !== sheetRef.current) return;
+      setError(formatApiError(err, 'The machines could not be loaded. Try again.'));
+      // Stock answers still on the way belong to the sheet before this attempt: ask again.
+      setMaterials({});
+      toTop();
+    } finally {
+      if (sheet === sheetRef.current) setLoading(false);
+    }
+  };
+
+  const machines = useMemo(() => context?.machines ?? [], [context]);
+  const items = useMemo(() => context?.items ?? [], [context]);
+  const active = useMemo(() => machines.filter((m) => !m.entries.length && rows[m.id]?.active), [machines, rows]);
+  const contextDepartmentId = context?.department.id;
+
+  const loadMaterials = useCallback(async (itemIds: string[]) => {
+    if (!contextDepartmentId || !itemIds.length) return;
+    const sheet = sheetRef.current;
+    const mark = (state: 'loading' | 'failed') => setMaterials((all) => ({ ...all, ...Object.fromEntries(itemIds.map((id) => [id, state])) }));
+    mark('loading');
+    try {
+      const { data } = await apiService.get<{ data: ItemMaterials[] }>(
+        `${API}/materials`, { departmentId: contextDepartmentId, itemIds: itemIds.join(',') }, { silent: true },
+      );
+      if (sheet === sheetRef.current) {
+        const found = itemIds.map((id) => [id, data.find((m) => m.itemId === id) ?? 'failed'] as const);
+        setMaterials((all) => ({ ...all, ...Object.fromEntries(found) }));
+      }
+    } catch {
+      if (sheet === sheetRef.current) mark('failed');
+    }
+  }, [contextDepartmentId]);
+
+  // Stock is asked for once per item, when a machine that will be entered needs it.
+  useEffect(() => {
+    const needed = new Set(active.flatMap((m) => rows[m.id].lines.map((l) => l.itemId)).filter((id): id is string => Boolean(id)));
+    void loadMaterials([...needed].filter((id) => !materials[id]));
+  }, [active, rows, materials, loadMaterials]);
+
+  const failedItems = Object.keys(materials).filter((id) => materials[id] === 'failed');
+  const blocks = useMemo(() => Object.fromEntries(
+    active.map((m) => [m.id, machineBlock(m, rows[m.id], items, materials)] as const).filter(([, reason]) => reason),
+  ) as Record<string, string>, [active, rows, items, materials]);
+  const checkingStock = active.some((m) => rows[m.id].lines[0].itemId && stockState(rows[m.id].lines[0].itemId, materials) === 'loading');
+  const blockedIds = checkingStock ? [] : Object.keys(blocks);
+
+  // ─── Output ────────────────────────────────────────────────────────────────
+
+  const issues = useMemo(() => sheetIssues(active, rows, items, materials, hours), [active, rows, items, materials, hours]);
+  const ready = active.filter((m) => !issues[m.id]).length;
+  const totals = useMemo(() => unitTotals(active, rows, items, hours), [active, rows, items, hours]);
+  const downtimeTotal = active.reduce((sum, m) => sum + ownDowntime(rows[m.id]) + hours.common, 0);
+  const processScrap = expectsProcessScrap(context?.department.name);
+  const operators = useMemo(() => {
+    const names = [
+      ...machines.map((m) => m.lastOperator?.trim() ?? ''),
+      ...lookups.employeesForDepartment(contextDepartmentId).map((e) => lookups.employeeFullName(e)),
+    ];
+    return [...new Set(names.filter((n) => n.length > 2))].map((value) => ({ value }));
+  }, [machines, lookups, contextDepartmentId]);
+
+  const setLine = (id: string, index: number, patch: Partial<OutputLine>) =>
+    patchRow(id, { lines: rows[id].lines.map((l, i) => (i === index ? { ...l, ...patch } : l)) });
+
+  /** Enter and the arrow keys walk down the output column, as in a spreadsheet. */
+  const moveInColumn = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    const direction = event.key === 'Enter' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+    if (!direction) return;
+    event.preventDefault();
+    const inputs = Array.from(outputsRef.current?.querySelectorAll<HTMLInputElement>('.fx-output input') ?? []);
+    const next = inputs[inputs.indexOf(event.target as HTMLInputElement) + direction];
+    next?.focus();
+    next?.select();
+  };
+
+  // ─── Moving between steps ──────────────────────────────────────────────────
+
+  useEffect(toTop, [step, posted, toTop]);
+
+  const goNext = async () => {
+    if (step === 0) {
+      setAttempted(true);
+      if (headerIssue) return;
+      const same = context && context.department.id === department?.id && context.shift.id === shift?.id
+        && context.entryDate === header.date.format('YYYY-MM-DD');
+      if (!same && Object.values(rows).some(isTouched)) {
+        const confirmed = await modal.confirm({
+          title: 'Start a new sheet?',
+          content: 'The department, date or shift changed. The quantities already typed will be cleared.',
+          okText: 'Start new sheet', cancelText: 'Keep the old sheet',
+        });
+        if (!confirmed) {
+          if (openedRef.current) patchHeader(openedRef.current);
+          setAttempted(false);
+          return;
+        }
+      }
+      await loadContext(Boolean(same));
+      return;
+    }
+    setAttempted(true);
+    if (step === 1) {
+      if (!active.length || Object.keys(blocks).length) return;
+      setAttempted(false);
+      setStep(2);
+      return;
+    }
+    const firstOpen = active.find((m) => issues[m.id]);
+    if (!active.length) { setStep(1); return; }
+    if (firstOpen) {
+      document.getElementById(`fx-row-${firstOpen.id}`)?.scrollIntoView({ block: 'center' });
+      return;
+    }
+    setStep(3);
+  };
+
+  const save = async () => {
+    if (!context || savingRef.current) return;
+    if (!active.length || Object.keys(issues).length) { setAttempted(true); setStep(2); return; }
+    savingRef.current = true;
+    setSaving(true);
+    setError(null);
+    const reasons = lookups.downtimeReasons;
+    try {
+      const { data } = await apiService.post<{ data: PostedEntry[] }>(API, {
+        departmentId: context.department.id,
+        shiftId: context.shift.id,
+        entryDate: context.entryDate,
+        overtimeHours: header.overtimeHours,
+        supervisorName: supervisor.trim() || null,
+        commonDowntime: commonMinutes > 0 ? { ...reasonFields(header.common.reason!, reasons), minutes: commonMinutes } : undefined,
+        machines: active.map((m) => {
+          const row = rows[m.id];
+          return {
+            machineId: m.id,
+            operatorName: row.operator.trim(),
+            items: row.lines.map((l) => ({ itemId: l.itemId, actualQuantity: l.quantity ?? 0 })),
+            rejections: row.rejections.map((r) => ({ category: r.category.trim(), quantity: r.quantity })),
+            processScrapKg: row.processScrapKg ?? undefined,
+            downtimes: row.downtimes.map((d) => ({ ...reasonFields(d.reason!, reasons), minutes: d.minutes })),
+            remarks: row.remarks.trim() || undefined,
+          };
+        }),
+      });
+      setPosted(data);
+      // An open Daily Production Entry tab shows the new entries at once.
+      triggerTabRefresh('/production/entries');
+      setContext(null);
+      setRows({});
+    } catch (err) {
+      // No answer, or a gateway that gave up waiting: the server may still finish the save.
+      const answer = (err as { response?: { status?: number } })?.response?.status;
+      setError(answer && answer < 502
+        ? formatApiError(err, 'The machines could not be saved. Nothing was posted.')
+        : 'The server did not answer in time, so the machines may already be posted. '
+          + 'Wait a minute, then go back to Shift and press Next: machines that were saved will show as entered.');
+      toTop();
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const startAnother = () => {
+    setPosted(null);
+    setError(null);
+    setAttempted(false);
+    setMaterials({});
+    setHeader((h) => ({ ...h, shiftId: undefined, overtimeHours: 0, common: { minutes: null } }));
+    setStep(0);
+  };
+
+  // ─── Views ─────────────────────────────────────────────────────────────────
+
+  const headerExtra = useMemo(() => (
+    <span style={{ display: 'inline-flex', ...fastSheetVars(token) }}>
+      <FxButton size="small" tone="slate" icon={<UnorderedListOutlined />} onClick={() => navigate('/production/entries')}>
+        Daily Production Entry
+      </FxButton>
+    </span>
+  ), [navigate, token]);
+
+  const unitOf = (itemId?: string) => items.find((i) => i.id === itemId)?.uom ?? '';
+
+  const shiftStep = (
+    <section className="fx-glass fx-panel" aria-label="Shift">
+      <div className="fx-form">
+        <Field label="Division" wide>
+          <Pills label="Division" options={divisionOptions} value={divisionId} disabled={Boolean(divisions.only)}
+            onChange={(id) => patchHeader({ divisionId: id, departmentId: undefined, shiftId: undefined })} />
+        </Field>
+        <Field label="Department" wide note={isSpokeScope(divisionId) ? 'Spoke Packing is entered on the Daily Packing Entry screen.' : undefined}>
+          {departmentOptions.length
+            ? <Pills label="Department" options={departmentOptions} value={department?.id}
+                onChange={(id) => patchHeader({ divisionId, departmentId: id, shiftId: undefined })} />
+            : <p className="fx-note">{lookups.machines.length ? 'This division has no department with active machines.' : 'Loading departments…'}</p>}
+        </Field>
+        <Field label="Shift" wide>
+          {!department ? <p className="fx-note">Select the department first.</p>
+            : !departmentShifts ? <p className="fx-note"><LoadingOutlined /> Loading shifts…</p>
+              : <Pills label="Shift" options={departmentShifts.map((s) => ({ value: s.id, label: tidy(s.name) }))} value={shift?.id} onChange={pickShift} />}
+        </Field>
+        <Field label="Date">
+          <DatePicker aria-label="Date" format="DD/MM/YYYY" allowClear={false} inputReadOnly value={header.date}
+            disabledDate={(d) => d.isAfter(todayInPakistan(), 'day')} onChange={(date) => { if (date) patchHeader({ date }); }} />
+        </Field>
+        <Field label="Overtime hours"
+          note={shift ? `Machines can run ${minutesText(hours.shift)}${isLongShift(plannedHours) ? ': 8 duty hours plus overtime' : ''}.` : undefined}>
+          <QuantityInput aria-label="Overtime hours" min={isLongShift(plannedHours) ? 1 : 0} max={12} precision={2} disabled={!shift}
+            value={header.overtimeHours} onChange={(value) => patchHeader({ overtimeHours: value ?? defaultOvertime(plannedHours) })} />
+        </Field>
+        <Field label="Supervisor">
+          <Input aria-label="Supervisor" maxLength={255} value={supervisor} onChange={(e) => patchHeader({ supervisor: e.target.value })} />
+        </Field>
+        <hr className="fx-rule" />
+        <Field label="Department downtime (minutes)" note="Optional. Load shedding or a power break is added to every active machine.">
+          <QuantityInput aria-label="Department downtime in minutes" placeholder="For example 30" precision={0} value={header.common.minutes}
+            onChange={(minutes) => patchHeader({ common: { minutes, reason: header.common.reason ?? (minutes ? LOAD_SHEDDING : undefined) } })} />
+        </Field>
+        <Field label="Downtime reason">
+          <DowntimeReasonSelect lookups={lookups.downtimeReasons} placeholder="Reason" value={header.common.reason}
+            onChange={(reason) => patchHeader({ common: { ...header.common, reason } })} />
+        </Field>
+      </div>
+    </section>
+  );
+
+  const machineCard = (machine: SheetMachine) => {
+    const row = rows[machine.id];
+    const line = row.lines[0];
+    const found = line.itemId ? materials[line.itemId] : undefined;
+    const target = proratedTarget(machine, row, hours);
+    const block = blocks[machine.id];
+    const stock = stockState(line.itemId, materials);
+    const state = machine.entries.length ? 'locked' : !row.active ? 'idle' : block && stock !== 'loading' ? 'blocked' : 'active';
+    return (
+      <article key={machine.id} className="fx-machine" data-state={state} aria-label={machine.machineCode}>
+        <div className="fx-machine-head">
+          <div>
+            <div className="fx-code">{machine.machineCode}</div>
+            {tidy(machine.name) !== machine.machineCode && <div className="fx-note">{tidy(machine.name)}</div>}
+          </div>
+          {machine.entries.length
+            ? <span className="fx-badge" data-tone="success"><CheckOutlined /> Entered</span>
+            : <Pills size="small" label={`${machine.machineCode} status`} value={row.active ? 'on' : 'off'}
+                options={[{ value: 'on', label: 'Active' }, { value: 'off', label: 'Idle (OFF)' }]}
+                onChange={(value) => patchRow(machine.id, { active: value === 'on' })} />}
+        </div>
+        {machine.underMaintenance && (
+          <div><span className="fx-badge" data-tone="warning"><WarningOutlined /> Under maintenance</span></div>
+        )}
+        {machine.entries.length ? (
+          <dl>
+            {machine.entries.map((e) => (
+              <React.Fragment key={e.id}>
+                <dt>{e.entryNumber ?? 'Saved entry'}</dt>
+                <dd>{formatNumber(e.actualQuantity)} {e.uom}</dd>
+              </React.Fragment>
+            ))}
+          </dl>
+        ) : (
+          <>
+            <ItemSelect label={`${machine.machineCode} item`} items={items} value={line.itemId} disabled={!row.active}
+              onChange={(itemId) => setLine(machine.id, 0, { itemId })} />
+            {row.active && (
+              <dl>
+                <dt>Target</dt>
+                <dd>{target ? `${formatNumber(target.quantity)} ${target.uom}` : 'Not set'}</dd>
+                {found && typeof found !== 'string' && found.inputs.map((input) => (
+                  <React.Fragment key={`${input.itemId}-${input.store?.id}`}>
+                    <dt>Input</dt>
+                    <dd>{nameCode(input.name, input.itemCode)}</dd>
+                    <dt>{input.store?.name ?? 'No store linked'}</dt>
+                    <dd>
+                      {input.available > 0
+                        ? <StockBadge quantity={input.available} unit={input.uom} />
+                        : <span className="fx-badge" data-tone="error"><StopOutlined /> No Input Stock</span>}
+                    </dd>
+                  </React.Fragment>
+                ))}
+              </dl>
+            )}
+            {row.active && stock === 'loading' && line.itemId && <p className="fx-note"><LoadingOutlined /> Checking input stock…</p>}
+            {state === 'blocked' && <p className="fx-note fx-bad" role="status">{block}</p>}
+          </>
+        )}
+      </article>
+    );
+  };
+
+  const machinesStep = (
+    <section aria-label="Machines" style={{ display: 'grid', gap: token.margin }}>
+      <div className="fx-bar">
+        <p className="fx-note">Check the item on each machine and turn off the ones that did not run.</p>
+        {failedItems.length > 0 && (
+          <FxButton size="small" tone="error" icon={<ReloadOutlined />} onClick={() => void loadMaterials(failedItems)}>Retry stock check</FxButton>
+        )}
+        {blockedIds.length > 0 && (
+          <FxButton size="small" tone="warning" icon={<StopOutlined />}
+            onClick={() => setRows((all) => ({ ...all, ...Object.fromEntries(blockedIds.map((id) => [id, { ...all[id], active: false }])) }))}>
+            Set {blockedIds.length} blocked to Idle
+          </FxButton>
+        )}
+        <FxButton size="small" tone="slate" icon={<ReloadOutlined />} busy={loading} onClick={() => void loadContext(true)}>Refresh stock</FxButton>
+      </div>
+      {machines.length
+        ? <div className="fx-fleet">{machines.map(machineCard)}</div>
+        : <p className="fx-note">No active machines are registered in {context?.department.name}. Add them in Machine Management.</p>}
+    </section>
+  );
+
+  const outputRow = (machine: SheetMachine) => {
+    const row = rows[machine.id];
+    const found = issues[machine.id];
+    const unit = unitOf(row.lines[0].itemId);
+    const target = proratedTarget(machine, row, hours);
+    const filled = row.lines.every((l) => l.quantity !== null);
+    const reached = filled && target ? achievement(outputQuantity(row), target.quantity) : null;
+    // Problems show once the row looks finished, or after Next was pressed.
+    const showIssues = found && (attempted || (filled && Boolean(row.operator.trim())));
+    return (
+      <article key={machine.id} id={`fx-row-${machine.id}`} className="fx-row" aria-label={machine.machineCode}
+        data-ready={!found || undefined} data-issues={showIssues || undefined}>
+        <div className="fx-cell">
+          <div>
+            <div className="fx-code">{machine.machineCode}</div>
+            <div className="fx-note">{target ? `Target ${formatNumber(target.quantity)} ${target.uom}` : 'No target'}</div>
+          </div>
+        </div>
+        <div className="fx-cell" data-cell="items">
+          <span className="fx-label">Item and output</span>
+          {row.lines.map((line, i) => (
+            // eslint-disable-next-line react/no-array-index-key
+            <div className="fx-line" key={i}>
+              <ItemSelect label={`${machine.machineCode} item ${i + 1}`} value={line.itemId}
+                items={i === 0 ? items : items.filter((item) => item.uom === unit)}
+                onChange={(itemId) => setLine(machine.id, i, { itemId })} />
+              <span className="fx-output">
+                <QuantityInput aria-label={`${machine.machineCode} output ${i + 1}`} placeholder="Output" unit={unit} value={line.quantity}
+                  onChange={(quantity) => setLine(machine.id, i, { quantity })} onKeyDown={moveInColumn} />
+              </span>
+              <span className="fx-note">{unit}</span>
+              {i === 0
+                ? row.lines.length < MAX_ITEMS && (
+                    <button type="button" className="fx-icon-btn" title="Add another item" aria-label={`Add another item on ${machine.machineCode}`}
+                      onClick={() => patchRow(machine.id, { lines: [...row.lines, { quantity: null }] })}>
+                      <PlusOutlined />
+                    </button>
+                  )
+                : (
+                  <button type="button" className="fx-icon-btn" title="Remove item" aria-label={`Remove item ${i + 1} on ${machine.machineCode}`}
+                    onClick={() => patchRow(machine.id, { lines: row.lines.filter((_, n) => n !== i) })}>
+                    <DeleteOutlined />
+                  </button>
+                )}
+            </div>
+          ))}
+        </div>
+        <div className="fx-cell" data-cell="operator">
+          <span className="fx-label">Operator</span>
+          <AutoComplete aria-label={`${machine.machineCode} operator`} placeholder="Operator" value={row.operator} options={operators} maxLength={255}
+            filterOption={(text, option) => String(option?.value).toLowerCase().includes(text.trim().toLowerCase())}
+            onChange={(operator) => patchRow(machine.id, { operator: operator ?? '' })} />
+        </div>
+        <div className="fx-cell">
+          <span className="fx-label">Rejection</span>
+          <RejectionPopover code={machine.machineCode} row={row} unit={unit} processScrap={processScrap}
+            mainItem={items.find((i) => i.id === row.lines[0].itemId)?.name ?? 'the first item'}
+            onChange={(patch) => patchRow(machine.id, patch)} />
+        </div>
+        <div className="fx-cell">
+          <span className="fx-label">Downtime</span>
+          <DowntimePopover code={machine.machineCode} row={row} hours={hours} commonReason={header.common.reason}
+            reasons={lookups.downtimeReasons} onChange={(patch) => patchRow(machine.id, patch)} />
+        </div>
+        <div className="fx-cell" data-cell="reached">
+          <span className="fx-reached">{reached === null ? '–' : `${formatNumber(reached, 1)}%`}</span>
+          <div className="fx-meter" data-low={(reached !== null && reached < REASON_BELOW_PCT) || undefined}>
+            <span style={{ width: `${Math.min(100, reached ?? 0)}%` }} />
+          </div>
+        </div>
+        {showIssues && <ul className="fx-issues">{found.map((text) => <li key={text}>{text}</li>)}</ul>}
+      </article>
+    );
+  };
+
+  const withoutRejection = active.filter((m) => !rows[m.id].noRejection && !rows[m.id].rejections.length);
+  const withoutOperator = active.filter((m) => !rows[m.id].operator.trim() && (m.lastOperator?.trim().length ?? 0) > 2);
+  const patchMany = (list: SheetMachine[], patch: (m: SheetMachine) => Partial<MachineRow>) =>
+    setRows((all) => ({ ...all, ...Object.fromEntries(list.map((m) => [m.id, { ...all[m.id], ...patch(m) }])) }));
+
+  const outputStep = (
+    <section aria-label="Output" style={{ display: 'grid', gap: token.margin }}>
+      <div className="fx-bar">
+        <p className="fx-note">Type the output and press Enter to move to the next machine.</p>
+        {failedItems.length > 0 && (
+          <FxButton size="small" tone="error" icon={<ReloadOutlined />} onClick={() => void loadMaterials(failedItems)}>Retry stock check</FxButton>
+        )}
+        <FxButton size="small" tone="slate" icon={<UserOutlined />} disabled={!withoutOperator.length}
+          title="Fills empty operators with the last operator of this shift on each machine"
+          onClick={() => patchMany(withoutOperator, (m) => ({ operator: m.lastOperator!.trim() }))}>
+          Use last operators
+        </FxButton>
+        <FxButton size="small" tone="success" icon={<CheckOutlined />} disabled={!withoutRejection.length}
+          onClick={() => patchMany(withoutRejection, () => ({ noRejection: true }))}>
+          No rejection on the rest
+        </FxButton>
+      </div>
+      <div className="fx-glass fx-panel fx-grid" ref={outputsRef}>
+        <div className="fx-row-head" aria-hidden="true">
+          {['Machine', 'Item and output', 'Operator', 'Rejection', 'Downtime', 'Achieved'].map((t) => <span key={t} className="fx-label">{t}</span>)}
+        </div>
+        <div className="fx-rows">{active.map(outputRow)}</div>
+      </div>
+    </section>
+  );
+
+  const reachedAll = totals.map((t) => achievement(t.output, t.target));
+  const summaryStep = (
+    <>
+      <section className="fx-glass fx-panel fx-totals" aria-label="Department totals">
+        <div><span className="fx-label">Total target</span><span className="fx-figure">{byUnit(totals, (t) => t.target)}</span></div>
+        <div><span className="fx-label">Total output</span><span className="fx-figure">{byUnit(totals, (t) => t.output)}</span></div>
+        <div>
+          <span className="fx-label">Achievement</span>
+          <span className="fx-figure" data-tone={reachedAll.some((r) => r !== null && r < REASON_BELOW_PCT) ? 'low' : 'good'}>
+            {reachedAll.map((r, i) => (r === null ? '–' : `${formatNumber(r, 1)}%${totals.length > 1 ? ` ${totals[i].uom}` : ''}`)).join(' · ')}
+          </span>
+        </div>
+        <div><span className="fx-label">Total rejection</span><span className="fx-figure">{byUnit(totals, (t) => t.rejection)}</span></div>
+        <div><span className="fx-label">Total downtime</span><span className="fx-figure">{minutesText(downtimeTotal)}</span></div>
+      </section>
+      <section className="fx-glass fx-panel fx-review-panel" aria-label="Entries to post">
+        <table className="fx-review">
+          <thead>
+            <tr>
+              {['Machine', 'Item', 'Operator'].map((t) => <th key={t} className="fx-label" style={{ display: 'table-cell' }}>{t}</th>)}
+              {['Output', 'Target', 'Achieved', 'Rejection', 'Downtime'].map((t) => (
+                <th key={t} data-num className="fx-label" style={{ display: 'table-cell' }}>{t}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {active.map((m) => {
+              const row = rows[m.id];
+              const unit = unitOf(row.lines[0].itemId);
+              const target = proratedTarget(m, row, hours);
+              const reached = target ? achievement(outputQuantity(row), target.quantity) : null;
+              return (
+                <tr key={m.id}>
+                  <td data-label="Machine"><strong>{m.machineCode}</strong></td>
+                  <td data-label="Item">
+                    {row.lines.map((l) => {
+                      const item = items.find((i) => i.id === l.itemId);
+                      return (
+                        <div key={l.itemId}>
+                          {nameCode(item?.name, item?.itemCode)}{row.lines.length > 1 && `: ${formatNumber(l.quantity)} ${unit}`}
+                        </div>
+                      );
+                    })}
+                  </td>
+                  <td data-label="Operator">{row.operator}</td>
+                  <td data-label="Output" data-num><strong>{formatNumber(outputQuantity(row))} {unit}</strong></td>
+                  <td data-label="Target" data-num>{target ? `${formatNumber(target.quantity)} ${target.uom}` : '–'}</td>
+                  <td data-label="Achieved" data-num>{reached === null ? '–' : `${formatNumber(reached, 1)}%`}</td>
+                  <td data-label="Rejection" data-num>{formatNumber(rejectedQuantity(row))} {unit}</td>
+                  <td data-label="Downtime" data-num>{minutesText(ownDowntime(row) + hours.common)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </section>
+    </>
+  );
+
+  const postedView = posted && (
+    <section className="fx-glass fx-panel" aria-label="Posted" style={{ display: 'grid', gap: token.marginLG }}>
+      <h2 className="fx-heading" role="status">
+        <CheckOutlined className="fx-good" /> {posted.length} {posted.length === 1 ? 'machine' : 'machines'} posted
+      </h2>
+      <ul className="fx-posted">
+        {posted.map((e) => <li key={e.id}><strong>{e.machineNo}</strong><span>{e.entryNumber}</span></li>)}
+      </ul>
+    </section>
+  );
+
+  const status = saving ? `Posting ${active.length} machines. Keep this page open, it can take a few minutes.`
+    : step === 0 ? (attempted ? headerIssue : null)
+      : step === 1 ? (checkingStock ? 'Checking input stock…'
+        : !active.length ? 'Turn on at least one machine.'
+          : blockedIds.length ? `${blockedIds.length} of ${active.length} active machines cannot be entered yet.`
+            : `${active.length} of ${machines.length} machines active.`)
+        : step === 2 ? `${ready} of ${active.length} machines complete.`
+          : `${active.length} machines will be posted together, or none of them.`;
+  const statusBad = !saving && attempted && (step === 0 ? Boolean(headerIssue) : step === 1 ? !active.length || blockedIds.length > 0 : ready < active.length);
+
+  return (
+    <ConfigProvider theme={entrySheetTheme(token)}>
+      <PageHeader icon={<ThunderboltOutlined />} title="Production Entry 2028" subtitle="Crystal Fast Sheet: one department and shift, every machine in one save" extra={headerExtra} />
+      {modalHolder}
+      <div className="fx-sheet" style={fastSheetVars(token)} ref={topRef}>
+        <ol className="fx-wire" aria-label="Steps">
+          {STEPS.map((label, i) => {
+            const state = posted || i < step ? 'done' : i === step ? 'now' : 'next';
+            return (
+              <li key={label} data-state={state} aria-current={state === 'now' ? 'step' : undefined}>
+                <button type="button" disabled={Boolean(posted) || i >= step || saving || loading} onClick={() => { setAttempted(false); setStep(i); }}>
+                  <span className="fx-die">{state === 'done' ? <CheckOutlined /> : i + 1}</span>
+                  {label}
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+
+        {error && (
+          <Alert type="error" showIcon closable onClose={() => setError(null)}
+            message={<span style={{ whiteSpace: 'pre-line' }}>{error}</span>} />
+        )}
+
+        {step > 0 && context && (
+          <div className="fx-glass fx-strip">
+            <strong>{tidy(context.department.name)}</strong>
+            <span>{dayjs(context.entryDate).format('DD/MM/YYYY')}</span>
+            <span>{tidy(context.shift.name)}</span>
+            {hours.common > 0 && <span>{header.common.reason}: {formatNumber(hours.common)} min on every machine</span>}
+            <span className="fx-note">Output goes to {context.outputStore?.name ?? 'no store: link one to this department'}</span>
+          </div>
+        )}
+
+        {posted ? postedView : step === 0 ? shiftStep : !context ? null : step === 1 ? machinesStep : step === 2 ? outputStep : summaryStep}
+
+        <div className="fx-glass fx-dock" role="toolbar" aria-label="Sheet actions">
+          {posted ? (
+            <>
+              <p className="fx-dock-status">Stock and reports are updated.</p>
+              <FxButton tone="slate" icon={<UnorderedListOutlined />} onClick={() => navigate('/production/entries')}>Daily Production Entry</FxButton>
+              <FxButton main icon={<PlusOutlined />} onClick={startAnother}>Enter another shift</FxButton>
+            </>
+          ) : (
+            <>
+              <p className={`fx-dock-status${statusBad ? ' fx-bad' : ''}`} role="status">{status}</p>
+              {step > 0 && (
+                <FxButton tone="slate" icon={<ArrowLeftOutlined />} disabled={saving || loading} onClick={() => { setAttempted(false); setStep(step - 1); }}>
+                  Back
+                </FxButton>
+              )}
+              {step < 3
+                ? <FxButton main icon={<ArrowRightOutlined />} busy={loading} disabled={step === 1 && checkingStock} onClick={() => void goNext()}>Next</FxButton>
+                : <FxButton main tone="success" icon={<SaveOutlined />} busy={saving} onClick={() => void save()}>Save &amp; Post All Machines</FxButton>}
+            </>
+          )}
+        </div>
+      </div>
+    </ConfigProvider>
+  );
+};
+
+export default FastBatchProductionEntry;

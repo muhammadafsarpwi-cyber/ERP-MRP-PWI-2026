@@ -3188,6 +3188,21 @@ const EntryList: React.FC = () => {
       </Button>
 
       <Button
+        icon={<TableOutlined />}
+        onClick={() => {
+          navigate('/production/fast-entry');
+        }}
+        title="Enter every machine of a department and shift on one sheet"
+        style={{
+          fontWeight: 600,
+          borderColor: 'var(--theme-accent)',
+          color: 'var(--theme-accent)',
+        }}
+      >
+        Production Entry 2028
+      </Button>
+
+      <Button
         icon={<InboxOutlined />}
         onClick={() => {
           navigate('/production/packing');
