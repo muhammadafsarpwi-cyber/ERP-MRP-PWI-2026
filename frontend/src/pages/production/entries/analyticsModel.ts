@@ -1055,6 +1055,12 @@ function getDominantUom(uomCounts: Map<string, number>): string {
   return best;
 }
 
+/** Packing and plating never cut. The exception is CCD Cutting & Packing, whose rows carry this tag. */
+function hasNoCuttingScrap(row: ProductionEntryRow): boolean {
+  const dept = entryDepartmentLabel(row).toLowerCase();
+  return (dept.includes('pack') || dept.includes('plat')) && !(row.remarks || '').startsWith('[CUT TO LENGTH]');
+}
+
 /**
  * Product Rejection (Part Reject) in KG.
  * Strictly converts piece/meter counts to weight via Item Master weights.
@@ -1062,8 +1068,7 @@ function getDominantUom(uomCounts: Map<string, number>): string {
  */
 export function entryPartRejectKg(row: ProductionEntryRow): number {
   const sq = toNum(row.scrapQuantity);
-  const dept = entryDepartmentLabel(row).toLowerCase();
-  const isNoCuttingScrapDept = dept.includes('pack') || dept.includes('plat');
+  const isNoCuttingScrapDept = hasNoCuttingScrap(row);
 
   let kg = 0;
   if (sq > 0) {
@@ -1115,8 +1120,7 @@ export function entryPartRejectKg(row: ProductionEntryRow): number {
  * NOTE: Packing and Plating departments never produce cutting scrap (always return 0).
  */
 export function entryProcessScrapKg(row: ProductionEntryRow): number {
-  const dept = entryDepartmentLabel(row).toLowerCase();
-  if (dept.includes('pack') || dept.includes('plat')) {
+  if (hasNoCuttingScrap(row)) {
     return 0;
   }
 

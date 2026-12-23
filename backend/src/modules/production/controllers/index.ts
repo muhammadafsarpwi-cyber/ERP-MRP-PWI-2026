@@ -6,3 +6,4 @@ export { ProductionOpenStockController } from './production-open-stock.controlle
 export { ShopfloorTouchscreenController } from './shopfloor-touchscreen.controller';
 export { BatchCostingController } from './batch-costing.controller';
 export { ProductionReworkReturnController } from './production-rework-return.controller';
+export { CuttingPackingController } from './cutting-packing.controller';

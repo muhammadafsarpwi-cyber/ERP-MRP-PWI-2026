@@ -1,0 +1,70 @@
+/* CCD Cutting & Packing. Colors come from theme tokens through inline styles and the --cut-* variables. */
+.cut-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 20px 24px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.cut-figures > div { min-width: 0; }
+.cut-figures dt { letter-spacing: .06em; text-transform: uppercase; }
+.cut-figures dd { margin: 4px 0 0; line-height: 1.25; overflow-wrap: anywhere; }
+
+/* The coil drawn to scale: what became pieces, what became scrap. */
+.cut-coil {
+  display: flex;
+  gap: 3px;
+  height: 10px;
+  margin-top: 20px;
+  border-radius: 5px;
+  background: var(--cut-empty);
+  overflow: hidden;
+}
+.cut-coil > span { min-width: 0; transition: flex-grow 220ms ease-out; }
+.cut-coil-net { background: var(--cut-net); }
+.cut-coil-scrap { background: var(--cut-scrap); }
+
+.cut-page { display: grid; gap: 24px; grid-template-columns: minmax(0, 1fr); }
+.cut-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.cut-filters > .ant-select { flex: 1 1 190px; max-width: 300px; }
+.cut-filters > .ant-input-affix-wrapper { flex: 1 1 200px; max-width: 280px; }
+
+.cut-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--cut-border);
+  border-radius: 22px;
+  background: var(--cut-track);
+}
+.cut-pills > button {
+  min-height: 34px;
+  padding: 6px 14px;
+  border: 1px solid var(--cut-border);
+  border-radius: 999px;
+  background: var(--cut-paper);
+  color: var(--cut-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms, border-color 120ms, box-shadow 120ms;
+}
+.cut-pills > button[aria-pressed="true"] {
+  border-color: var(--cut-net);
+  background: var(--cut-net);
+  color: var(--cut-solid);
+  font-weight: 700;
+  box-shadow: var(--cut-shadow);
+}
+.cut-pills > button[aria-pressed="false"]:hover {
+  border-color: var(--cut-hover-border);
+  background: var(--cut-hover-bg);
+  color: var(--cut-hover-text);
+}
+.cut-pills > button:focus-visible { outline: 2px solid var(--cut-net); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cut-coil > span, .cut-pills > button { transition: none; }
+}

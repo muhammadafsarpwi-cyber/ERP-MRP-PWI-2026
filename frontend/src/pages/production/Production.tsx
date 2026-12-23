@@ -21,6 +21,7 @@ import { ProductionUnitsPage } from './units';
 import { MachineManagement } from '../master-data';
 import HandPackingEntry from './packing/HandPackingEntry';
 import PackingDepartmentHub from './packing/PackingDepartmentHub';
+import CuttingPacking from './cutting/CuttingPacking';
 
 const MachineMasterDeepLink: React.FC = () => {
   const { machineId } = useParams();
@@ -38,6 +39,7 @@ const Production: React.FC = () => (
     <Route path="packing" element={<PackingDepartmentHub />} />
     <Route path="packing-dept/*" element={<PackingDepartmentHub />} />
     <Route path="packing-dept" element={<PackingDepartmentHub />} />
+    <Route path="cutting-packing" element={<CuttingPacking />} />
     <Route path="entries/*" element={<ProductionEntries />} />
     <Route path="rework-returns/*" element={<ProductionReworkReturn />} />
     <Route path="rework-returns" element={<ProductionReworkReturn />} />

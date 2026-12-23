@@ -16,6 +16,7 @@ import {
   MonthlyUtilityCostSheet,
   MonthlyUtilityItemAllocation,
   ProductionReworkReturn,
+  CuttingPackingEntry,
 } from './entities';
 import { ProductionRouting, RoutingOperation } from '../production-routing/entities';
 import { BillOfMaterials, BomLine } from '../bom/entities';
@@ -34,6 +35,7 @@ import {
   ShopfloorTouchscreenService,
   BatchCostingService,
   ProductionReworkReturnService,
+  CuttingPackingService,
 } from './services';
 import {
   ProductionOrderController,
@@ -44,6 +46,7 @@ import {
   ShopfloorTouchscreenController,
   BatchCostingController,
   ProductionReworkReturnController,
+  CuttingPackingController,
 } from './controllers';
 import { InventoryModule } from '../inventory/inventory.module';
 import { MachineTargetModule } from '../machine-target/machine-target.module';
@@ -91,6 +94,7 @@ import { MachineToolingModule } from '../machine-tooling/machine-tooling.module'
       MonthlyUtilityCostSheet,
       MonthlyUtilityItemAllocation,
       ProductionReworkReturn,
+      CuttingPackingEntry,
     ]),
     InventoryModule,
     MachineTargetModule,
@@ -110,6 +114,7 @@ import { MachineToolingModule } from '../machine-tooling/machine-tooling.module'
     ShopfloorTouchscreenController,
     BatchCostingController,
     ProductionReworkReturnController,
+    CuttingPackingController,
   ],
   providers: [
     ProductionOrderService,
@@ -121,6 +126,7 @@ import { MachineToolingModule } from '../machine-tooling/machine-tooling.module'
     ShopfloorTouchscreenService,
     BatchCostingService,
     ProductionReworkReturnService,
+    CuttingPackingService,
   ],
   exports: [
     ProductionOrderService,

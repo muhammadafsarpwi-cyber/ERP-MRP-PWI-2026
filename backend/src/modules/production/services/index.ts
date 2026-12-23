@@ -8,3 +8,4 @@ export { ProductionOpenStockService } from './production-open-stock.service';
 export { ShopfloorTouchscreenService } from './shopfloor-touchscreen.service';
 export { BatchCostingService } from './batch-costing.service';
 export { ProductionReworkReturnService, CreateReworkReturnDto, UpdateReworkReturnStatusDto, ReworkReturnFilterQuery } from './production-rework-return.service';
+export { CuttingPackingService } from './cutting-packing.service';

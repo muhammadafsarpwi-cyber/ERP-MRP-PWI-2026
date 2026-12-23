@@ -121,7 +121,7 @@ const DISCOVERED_ROUTES: string[] = [
   '/procurement/suppliers', '/procurement/requisitions', '/procurement/rfqs',
   '/procurement/quotations', '/procurement/orders', '/procurement/receipts',
   '/procurement/returns', '/procurement/invoices',
-  '/production/dashboard-2027', '/production/dashboard', '/production/open-stock', '/production/entries', '/production/packing', '/production/receiving',
+  '/production/dashboard-2027', '/production/dashboard', '/production/open-stock', '/production/entries', '/production/packing', '/production/cutting-packing', '/production/receiving',
   '/production/rework-returns',
   '/production/returns', '/production/receiving-report',
   '/production/bom', '/production/routings', '/production/targets',

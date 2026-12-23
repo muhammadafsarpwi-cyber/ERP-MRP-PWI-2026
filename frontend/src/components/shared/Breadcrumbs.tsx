@@ -67,6 +67,7 @@ const ROUTE_LABELS: RouteLabel[] = [
   { pattern: /^\/production\/dashboard/, label: 'Production Dashboard' },
   { pattern: /^\/production\/(entries\/)?packing(\/.*)?$/, label: 'Daily Packing Entry' },
   { pattern: /^\/production\/packing-dept(\/.*)?$/, label: 'Daily Packing Entry' },
+  { pattern: /^\/production\/cutting-packing$/, label: 'CCD Cutting & Packing' },
   { pattern: /^\/production\/entries\/new$/, label: 'New Daily Production Entry' },
   { pattern: /^\/production\/entries\/select$/, label: 'New Daily Production Entry' },
   { pattern: /^\/production\/entries\/[^/]+\/edit$/, label: 'Edit Daily Production Entry' },

@@ -1,5 +1,6 @@
 import { AreaBreakdownMachine, getMachineBreakdownState, listMachinesUnderBreakdown, MachineBreakdownState } from '../../maintenance/services/machine-breakdown.util';
 import { consolidatePackingBatches, PACKING_DOCUMENT_KEY_SQL, packingPlannedHours, SPOKE_PACKING_BATCH_SQL, withPackingShiftHours } from './packing-consolidation.util';
+import { CUT_TO_LENGTH_KG_SQL, CUT_TO_LENGTH_SQL, isCutToLengthEntry, withCutToLengthFigures } from './cut-to-length.util';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { exactPackingSocPatterns, isCustomerPackingSoc, packingSoc, packingSocOptions, requirePackingSoc } from './production-open-stock.service';
 import { normalizeSoc as normalizePackingSoc, toGrs } from '../../sales/services/sales-delivery-packing-gate';
@@ -307,6 +308,17 @@ const sqlQtyToPcs = (col: string): string =>
   `WHEN ${SQL_IS_GRS} THEN COALESCE(${col}, 0) * 144 ` +
   `WHEN ${SQL_IS_CNT} THEN COALESCE(${col}, 0) ` +
   `ELSE 0 END`;
+
+/** Good output of an entry row. Cut-to-length pieces carry their own KG, so the Item Master weight is not needed. */
+const ACTUAL_KG_SQL = `CASE WHEN ${CUT_TO_LENGTH_SQL} THEN ${CUT_TO_LENGTH_KG_SQL} ELSE (${sqlQtyToKg('pe.actual_quantity')}) END`;
+const ACTUAL_PCS_SQL = `CASE WHEN ${CUT_TO_LENGTH_SQL} THEN COALESCE(pe.actual_quantity, 0) ELSE (${sqlQtyToPcs('pe.actual_quantity')}) END`;
+
+/** Cut-to-length rows mirror their cutting entries, so changing them here would leave stock and register apart. */
+function assertNotCutToLength(entry: { remarks?: unknown }): void {
+  if (isCutToLengthEntry(entry)) {
+    throw new BadRequestException('This entry comes from CCD Cutting & Packing. Change or delete it in that register.');
+  }
+}
 
 export function calcActualKg(
   uomCode: string,
@@ -653,8 +665,8 @@ export class ProductionEntryService {
         'COALESCE(SUM(pe.scrap_quantity), 0)::float AS "totalScrap"',
         'COALESCE(SUM(pe.process_scrap_kg), 0)::float AS "totalProcessScrap"',
         // Unit-aware conversions (see sqlQtyToKg / sqlQtyToPcs above).
-        `COALESCE(SUM(${sqlQtyToKg('pe.actual_quantity')}), 0)::float AS "totalActualKg"`,
-        `COALESCE(SUM(${sqlQtyToPcs('pe.actual_quantity')}), 0)::float AS "totalActualPcs"`,
+        `COALESCE(SUM(${ACTUAL_KG_SQL}), 0)::float AS "totalActualKg"`,
+        `COALESCE(SUM(${ACTUAL_PCS_SQL}), 0)::float AS "totalActualPcs"`,
         `COALESCE(SUM(${sqlQtyToKg('pe.scrap_quantity')}), 0)::float AS "totalRejectKg"`,
         `COALESCE(SUM(${sqlQtyToPcs('pe.scrap_quantity')}), 0)::float AS "totalRejectPcs"`,
         `COALESCE(SUM(${OVERTIME_SUM_SQL}), 0)::float AS "totalOvertime"`,
@@ -896,6 +908,7 @@ export class ProductionEntryService {
       this.hydrateReceiptWarehouses(data, companyId),
       this.hydrateDowntimes(data, companyId),
     ]);
+    data.forEach(withCutToLengthFigures);
   }
 
   private async hydrateDowntimes(entries: ProductionEntry[], companyId: string) {
@@ -1249,7 +1262,7 @@ export class ProductionEntryService {
     }
     // Same locked Target Master rate the grid ships — see hydrateMasterTargetRates.
     await this.hydrateMasterTargetRates([entry]);
-    return withPackingShiftHours(entry);
+    return withCutToLengthFigures(withPackingShiftHours(entry));
   }
 
   /**
@@ -1386,6 +1399,7 @@ export class ProductionEntryService {
                 pe.downtime_hours,
                 CASE WHEN ${SPOKE_PACKING_BATCH_SQL} AND sh.planned_hours >= 12 THEN 8 + GREATEST(${OVERTIME_SUM_SQL}, 0)
                      ELSE COALESCE(NULLIF(sh.planned_hours, 0), pe.running_hours + pe.downtime_hours) END AS planned_hours,
+                CASE WHEN ${CUT_TO_LENGTH_SQL} THEN ${CUT_TO_LENGTH_KG_SQL} END AS cut_kg,
                 ${SPOKE_PACKING_BATCH_SQL} AS is_packing,
                 ${PACKING_DOCUMENT_KEY_SQL} AS document_key
            FROM production_entries pe
@@ -1408,6 +1422,7 @@ export class ProductionEntryService {
               SUM(actual_quantity) AS actual_quantity,
               SUM(scrap_quantity) AS scrap_quantity,
               SUM(process_scrap_kg) AS process_scrap_kg,
+              CASE WHEN COUNT(cut_kg) = COUNT(*) THEN SUM(cut_kg) END AS cut_kg,
               SUM(shift_running * share) AS running_hours,
               SUM(downtime_hours) AS downtime_hours,
               SUM(shift_planned * share) AS planned_hours,
@@ -1452,6 +1467,8 @@ export class ProductionEntryService {
       actualQuantity: number;
       scrapQuantity: number;
       processScrapKg: number;
+      /** KG recorded by CCD Cutting & Packing, when every entry of this row came from there. */
+      cutKg?: number | null;
       runningHours: number;
       downtimeHours: number;
       plannedHours: number;
@@ -1528,6 +1545,7 @@ addToDept(org, {
             actualQuantity: Number(r.actual_quantity),
             scrapQuantity: Number(r.scrap_quantity),
             processScrapKg: Number(r.process_scrap_kg || 0),
+            cutKg: r.cut_kg === null || r.cut_kg === undefined ? null : Number(r.cut_kg),
             runningHours: Number(r.running_hours),
             downtimeHours: Number(r.downtime_hours),
             plannedHours: Number(r.planned_hours),
@@ -1560,7 +1578,7 @@ addToDept(org, {
     const decorate = (g: ItemGroup) => {
       // Derived report values (never persisted): Actual KG derives from Item
       // Master weights; Scrap % is against Actual KG (never Actual PCS).
-      const actualKg = calcActualKg(g.uomCode, g.actualQuantity, g.weightPerPiece, g.weightPerMeter);
+      const actualKg = g.cutKg ?? calcActualKg(g.uomCode, g.actualQuantity, g.weightPerPiece, g.weightPerMeter);
       return {
         itemId: g.itemId,
         itemCode: g.itemCode,
@@ -2221,7 +2239,8 @@ addToDept(org, {
       return qb;
     };
 
-    const NO_CUTTING_SQL = "(COALESCE(department.name, '') ILIKE '%pack%' OR COALESCE(department.name, '') ILIKE '%plat%')";
+    // Cut-to-length rows sit in a packing department but do lose material to cutting.
+    const NO_CUTTING_SQL = `((COALESCE(department.name, '') ILIKE '%pack%' OR COALESCE(department.name, '') ILIKE '%plat%') AND NOT ${CUT_TO_LENGTH_SQL})`;
     const PART_REJECT_KG_SQL =
       `(${sqlQtyToKg('pe.scrap_quantity')}) + CASE WHEN ${NO_CUTTING_SQL} THEN COALESCE(pe.process_scrap_kg, 0) ELSE 0 END`;
     const PROCESS_SCRAP_KG_SQL = `CASE WHEN ${NO_CUTTING_SQL} THEN 0 ELSE COALESCE(pe.process_scrap_kg, 0) END`;
@@ -2233,7 +2252,7 @@ addToDept(org, {
       `COUNT(*) FILTER (WHERE ${HAS_SCRAP_SQL})::int AS "entries"`,
       `COALESCE(SUM(${PART_REJECT_KG_SQL}), 0)::float AS "partRejectKg"`,
       `COALESCE(SUM(${PROCESS_SCRAP_KG_SQL}), 0)::float AS "processScrapKg"`,
-      `COALESCE(SUM(${sqlQtyToKg('pe.actual_quantity')}), 0)::float AS "producedKg"`,
+      `COALESCE(SUM(${ACTUAL_KG_SQL}), 0)::float AS "producedKg"`,
     ];
 
     const [machineRows, departmentRows, otRows] = await Promise.all([
@@ -3018,6 +3037,7 @@ addToDept(org, {
       : new Date().toISOString().slice(0, 10);
     // §19 — a CCD-scoped user must not be able to edit an SPD record.
     this.assertDivisionAccess(allowedDivisionIds, entry.divisionId, 'production entry');
+    assertNotCutToLength(entry);
 
     const merged = {
       divisionId: dto.divisionId ?? entry.divisionId,
@@ -4064,6 +4084,7 @@ addToDept(org, {
     }
     // §19 — deletion must respect the caller's division scope too.
     this.assertDivisionAccess(allowedDivisionIds, entry.divisionId, 'production entry');
+    assertNotCutToLength(entry);
     await this.entryRepo.manager.transaction(async (manager) => {
       // ALWAYS run. The old gate was `if (entry.inventoryReferenceId)`, which
       // silently skipped the reversal for every document whose flag had been
