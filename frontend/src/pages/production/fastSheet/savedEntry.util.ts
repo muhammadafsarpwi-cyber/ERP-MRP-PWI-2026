@@ -12,7 +12,7 @@ import { checkProductionScrap, expectsProcessScrap, productionQtyToKg } from '..
 import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
 import { crewSum } from './shiftCrew.util';
 import {
-  downtimeLimit, minutesText, outputQuantity, ownDowntime, rejectedQuantity, shiftMinutes,
+  downtimeLimit, minutesText, outputQuantity, ownDowntime, rejectedQuantity, shiftMinutes, splitPvcRejection, withPvcRejection,
   type Hours, type MachineRow, type RejectionLine,
 } from './fastSheet.util';
 
@@ -81,6 +81,8 @@ const rejectionNote = (remarks?: string | null) => remarks?.match(REJECTION_TAG)
 /** The server adds the rejection text again on every save, so it never travels inside the remarks. */
 export const withoutRejectionNote = (remarks?: string | null) =>
   (remarks ?? '').replace(new RegExp(REJECTION_TAG, 'gi'), '').replace(/^\s*\|\s*/, '').trim();
+/** What the operator wrote, and the rejected PVC of a Spiral entry. */
+export const savedRemarks = (entry: SavedEntry) => splitPvcRejection(withoutRejectionNote(entry.remarks));
 
 /**
  * "Head Crack (12 PCS), Bent Wire (8 PCS)" as lines. A packing batch lists its rejected parts: "WIP-SPL-001=5, WIP-SPL-002=5".
@@ -224,11 +226,13 @@ export function draftOf(entry: SavedEntry): EntryDraft {
     row: {
       active: true,
       lines: outputLines(entry).map((l) => ({ itemId: l.itemId, quantity: toNum(l.actualQuantity) })),
+      // Saved in metres, so that is what the sheet opens with.
+      outputUnit: 'M', rejectionUnit: 'M',
       operator: entry.operatorName ?? '',
-      rejections, noRejection: !rejections.length,
+      rejections, noRejection: !rejections.length && !savedRemarks(entry).pvcRejectionKg,
       processScrapKg: toNum(entry.processScrapKg) || null,
       downtimes: savedDowntimes(entry),
-      remarks: withoutRejectionNote(entry.remarks),
+      ...savedRemarks(entry),
     },
     overtime: entryOvertimeHours(entry),
     cartons: kindOf(entry) === 'packing' ? packedBatch(entry).cartons : null,
@@ -249,6 +253,7 @@ export function runningOf(entry: SavedEntry, draft: EntryDraft): number | null {
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const tidyLines = (row: MachineRow) => row.lines.map((l) => [l.itemId, l.quantity]);
 const tidyRejections = (row: MachineRow) => row.rejections.map((r) => [r.category.trim(), r.quantity]);
 
 /** Which parts of the entry the draft changes. Only those are sent, so nothing else on the entry moves. */
@@ -256,10 +261,11 @@ export function changesOf(entry: SavedEntry, draft: EntryDraft) {
   const saved = draftOf(entry);
   const { row } = draft;
   const changes = {
-    quantity: !same(row.lines, saved.row.lines) || draft.cartons !== saved.cartons,
+    quantity: !same(tidyLines(row), tidyLines(saved.row)) || draft.cartons !== saved.cartons,
     rejected: Math.abs(rejectedQuantity(row) - rejectedQuantity(saved.row)) > 0.00005,
     rejection: !same(tidyRejections(row), tidyRejections(saved.row)),
     process: (row.processScrapKg ?? 0) !== (saved.row.processScrapKg ?? 0),
+    pvc: (row.pvcRejectionKg ?? 0) !== (saved.row.pvcRejectionKg ?? 0),
     downtime: !same(row.downtimes, saved.row.downtimes),
     hours: runningOf(entry, draft) !== round2(toNum(entry.runningHours)) || draft.overtime !== saved.overtime,
     operator: row.operator.trim() !== saved.row.operator.trim(),
@@ -378,8 +384,8 @@ export function updatePayload(entry: SavedEntry, draft: EntryDraft, posted: Post
     // An "OT: 2h" in the remarks counts as overtime on the server, so it may not contradict the field.
     const remarks = body.overtimeHours === undefined ? row.remarks.trim()
       : row.remarks.trim().replace(/OT:\s*\d+(?:\.\d+)?\s*h/i, `OT: ${draft.overtime}h`);
-    if (changed.rejection || remarks !== withoutRejectionNote(entry.remarks)) {
-      body.remarks = remarks;
+    if (changed.rejection || changed.pvc || remarks !== savedRemarks(entry).remarks) {
+      body.remarks = withPvcRejection(remarks, row.pvcRejectionKg);
       body.rejectionRemarks = changed.rejection ? rejectionText(row, unitOf(entry)) : rejectionNote(entry.remarks);
     }
   }
@@ -442,6 +448,7 @@ export function entryReport(entry: SavedEntry, materials: Material[], cuts: Cutt
   const lines = outputLines(entry);
   const rejections = savedRejections(entry);
   const downtimes = savedDowntimes(entry);
+  const { remarks, pvcRejectionKg } = savedRemarks(entry);
   const batch = kind === 'packing' ? packedBatch(entry) : null;
   const crew = entry.shiftCrew;
   const facts: Array<[string, string | undefined | null]> = [
@@ -455,7 +462,7 @@ export function entryReport(entry: SavedEntry, materials: Material[], cuts: Cutt
       ['Customer', batch.customer], ['SOC', batch.soc], ['Packing', `${batch.mode}, ${batch.style}`],
       ['Cartons', `${formatNumber(batch.cartons)} CTN (${formatNumber(batch.gross)} GRS)`], ['Net weight', batch.weight],
     ] as Array<[string, string | undefined]> : []),
-    ['Remarks', kind === 'machine' ? withoutRejectionNote(entry.remarks) : null],
+    ['Remarks', kind === 'machine' ? remarks : null],
   ];
   const sections: Array<ReportSection | null> = [
     { title: 'Shift', columns: [{ title: 'Detail' }, { title: 'Value' }], rows: facts.filter(([, v]) => v).map(([k, v]) => [k, v!]), noTotals: true },
@@ -484,6 +491,9 @@ export function entryReport(entry: SavedEntry, materials: Material[], cuts: Cutt
     } : null,
     toNum(entry.processScrapKg) > 0 ? {
       title: 'Process scrap', columns: [{ title: 'Type' }, { title: 'KG', format: 'qty' }], rows: [['Process scrap', toNum(entry.processScrapKg)]], noTotals: true,
+    } : null,
+    pvcRejectionKg ? {
+      title: 'PVC rejection', columns: [{ title: 'Type' }, { title: 'KG', format: 'qty' }], rows: [['PVC rejection', pvcRejectionKg]], noTotals: true,
     } : null,
     downtimes.length ? {
       title: 'Downtime', columns: [{ title: 'Reason' }, { title: 'Minutes', format: 'int', total: 'sum' }],

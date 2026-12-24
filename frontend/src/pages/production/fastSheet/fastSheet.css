@@ -377,6 +377,10 @@
 .fx-line .ant-input-number { width: 100%; }
 .fx-output .ant-input-number-input, .fx-qty .ant-input-number-input { text-align: center; font-variant-numeric: tabular-nums; }
 .fx-output .ant-input-number-input { font-size: 16px; font-weight: 700; }
+/* Under a weighed output: what it comes to in metres, and the unit it is typed in. */
+.fx-weigh { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.fx-weigh .fx-pills > button { min-width: 40px; justify-content: center; }
+.fx-converted { margin-right: 6px; color: var(--fx-primary-text); font-size: 15px; font-weight: 700; }
 .fx-from { font-size: var(--fx-small); overflow-wrap: break-word; }
 .fx-reached { font-size: 16px; font-weight: 700; }
 .fx-meter { height: 5px; overflow: hidden; border-radius: 3px; background: var(--fx-hair); }
@@ -390,6 +394,9 @@
 .fx-pop-body { display: grid; gap: 14px; }
 .fx-pop-line { display: grid; grid-template-columns: minmax(0, 1fr) 108px 32px; gap: 8px; align-items: center; }
 .fx-pop-line .ant-input-number, .fx-pop-body .ant-select { width: 100%; }
+.fx-pop-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; }
+.fx-pop-head > .fx-note { grid-column: 1 / -1; }
+.fx-pop-sum { grid-column: 1 / 3; margin-top: -4px; text-align: right; font-weight: 600; }
 .fx-pop-fixed { display: flex; justify-content: space-between; gap: 16px; padding: 10px 12px; border-radius: 10px; background: var(--fx-warning-bg); }
 .fx-pop-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; padding-top: 14px; border-top: 1px solid var(--fx-hair); }
 

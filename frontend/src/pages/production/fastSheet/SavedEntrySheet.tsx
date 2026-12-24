@@ -19,16 +19,16 @@ import { entrySheetTheme } from '../entries/entrySheet';
 import { useLookups } from '../entries/lookups';
 import { entryOvertimeHours, operatorCount } from '../entries/overtimeHours';
 import { withPackingHours } from '../entries/packingHours';
-import { minutesText, type MachineRow } from './fastSheet.util';
+import { inUnit, isSpiral, kgPerMetre, minutesText, type MachineRow } from './fastSheet.util';
 import { fastSheetVars } from './fastSheetTheme';
 import { DowntimePopover, RejectionPopover } from './MachinePopovers';
 import {
   cartonsLock, changesOf, crewChanged, crewDraftOf, cutChanged, cutDraftIssues, cutDraftOf, cutFigures, cutUpdate, draftIssues, draftOf, entryReport,
   hoursOf, isPosted, kindOf, machineOf, materialsOf, outputLines, overtimeLabel, packedBatch, piecesFor, processScrapExpected, reportLineOf, runningOf,
-  savedDowntimes, savedRejections, shiftOf, unitOf, updatePayload, withoutRejectionNote,
+  savedDowntimes, savedRejections, savedRemarks, shiftOf, unitOf, updatePayload,
   type CrewDraft, type CutDraft, type EntryDraft, type PostedConsumption, type SavedEntry,
 } from './savedEntry.util';
-import { FieldLabel, FxButton, QuantityInput, fillOf, type Fill } from './SheetControls';
+import { AmountInput, FieldLabel, FxButton, QuantityInput, UnitToggle, amountText, fillOf, type Fill } from './SheetControls';
 import { crewSum, saveCrew } from './shiftCrew.util';
 import { CrewSelect, CrewTotal } from './ShiftCrewFields';
 import { PACKING_SCREEN } from './usePackingSheet';
@@ -202,7 +202,10 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
     const scrapKg = toNum(entry.processScrapKg);
     const reached = line.achievement;
     const listed = lines.reduce((sum, l) => sum + toNum(l.actualQuantity), 0);
-    const remarks = withoutRejectionNote(entry.remarks);
+    const { remarks, pvcRejectionKg } = savedRemarks(entry);
+    const pvcKg = (correcting ? row.pvcRejectionKg : pvcRejectionKg) ?? 0;
+    const perMetre = lines.map((l) => (batch ? 0 : kgPerMetre(l.uom?.code ?? unit, l.item?.weightPerMeter)));
+    const byWeight = (i: number) => row.outputUnit === 'KG' && perMetre[i] > 0;
     const running = runningOf(entry, values);
     const crew = entry.shiftCrew;
 
@@ -283,9 +286,18 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
                   <p className="fx-note">{lock ?? `${formatNumber(piecesFor(entry, values.cartons ?? 0) / 144)} GRS, ${formatNumber(piecesFor(entry, values.cartons ?? 0))} PCS`}</p>
                 </Fact>
               ) : row.lines.map((l, i) => (
-                <Fact key={lines[i].id ?? l.itemId} label={`Output (${lines[i].uom?.code ?? unit})`} fill={fillOf(l.quantity !== null)}>
-                  <QuantityInput aria-label={`Output of ${lines[i].item?.name ?? 'item'}`} unit={lines[i].uom?.code ?? unit} value={l.quantity}
-                    onChange={(quantity) => patchRow({ lines: row.lines.map((x, n) => (n === i ? { ...x, quantity } : x)) })} />
+                <Fact key={lines[i].id ?? l.itemId} label={`Output (${byWeight(i) ? 'KG' : lines[i].uom?.code ?? unit})`} fill={fillOf(l.quantity !== null)}>
+                  <AmountInput label={`Output of ${lines[i].item?.name ?? 'item'}`} unit={lines[i].uom?.code ?? unit} perMetre={perMetre[i]} byWeight={byWeight(i)}
+                    value={l} onChange={(amount) => patchRow({ lines: row.lines.map((x, n) => (n === i ? { ...x, ...amount } : x)) })} />
+                  {perMetre[i] > 0 && (
+                    <div className="fx-weigh">
+                      <strong className="fx-converted">{amountText(l, byWeight(i), perMetre[i])}</strong>
+                      {i === 0 && (
+                        <UnitToggle label="Unit of the output" value={row.outputUnit}
+                          onChange={(outputUnit) => patchRow({ outputUnit, lines: row.lines.map((x, n) => inUnit(x, outputUnit, perMetre[n])) })} />
+                      )}
+                    </div>
+                  )}
                   {lines.length > 1 && <p className="fx-note">{nameCode(lines[i].item?.name, lines[i].item?.itemCode)}</p>}
                 </Fact>
               ))}
@@ -406,7 +418,8 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
                   <h3 className="fx-heading">Rejection</h3>
                   {correcting && !batch
                     ? <RejectionPopover code={machineOf(entry)} row={row} unit={unit} mainItem={lines[0].item?.name ?? 'the first item'}
-                        processScrap={scrapKg > 0 || processScrapExpected(entry)} onChange={patchRow} />
+                        processScrap={scrapKg > 0 || processScrapExpected(entry)}
+                        perMetre={perMetre[0]} pvc={isSpiral(entry.department?.name)} onChange={patchRow} />
                     : <strong>{formatNumber(rejected)} {unit}</strong>}
                 </div>
                 <ul className="fx-list">
@@ -417,8 +430,9 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
                   {((correcting ? row.processScrapKg : scrapKg) ?? 0) > 0 && (
                     <li><span>Process scrap</span><strong>{formatNumber(correcting ? row.processScrapKg : scrapKg)} KG</strong></li>
                   )}
+                  {pvcKg > 0 && <li><span>PVC rejection</span><strong>{formatNumber(pvcKg)} KG</strong></li>}
                 </ul>
-                {!(correcting ? row.rejections : rejections).length && <p className="fx-note">No rejection recorded.</p>}
+                {!(correcting ? row.rejections : rejections).length && !pvcKg && <p className="fx-note">No rejection recorded.</p>}
                 {batch?.faults && rejected > 0 && <p className="fx-note">Reasons: {batch.faults}</p>}
                 {batch && editing && rejected > 0 && <p className="fx-note">Rejected parts are changed in Daily Packing Entry.</p>}
               </div>

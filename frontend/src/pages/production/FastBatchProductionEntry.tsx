@@ -24,9 +24,9 @@ import { operatorCount, type ShiftCrew } from './entries/overtimeHours';
 import { expectsProcessScrap } from './entries/ScrapEntryWarnings';
 import { StockBadge } from '../store/components/StoreEntrySheet';
 import {
-  MAX_ITEMS, REASON_BELOW_PCT, achievement, byUnit, defaultOvertime, downtimeLimit, inputChoices, inputText, isLongShift, isTouched,
-  itemChoices, machineBlock, minutesText, newRow, outputQuantity, ownDowntime, pickMaterial, pickSource, pickedInputs, proratedTarget,
-  rejectedQuantity, sheetIssues, shiftMinutes, stockState, unitTotals,
+  MAX_ITEMS, REASON_BELOW_PCT, achievement, byUnit, defaultOvertime, downtimeLimit, inUnit, inputChoices, inputText, isLongShift, isSpiral, isTouched,
+  itemChoices, kgPerMetre, machineBlock, minutesText, newRow, outputQuantity, ownDowntime, pickMaterial, pickSource, pickedInputs, proratedTarget,
+  rejectedQuantity, sheetIssues, shiftMinutes, stockState, unitTotals, weighAgain, withPvcRejection,
   type Catalog, type DowntimeLine, type Hours, type ItemMaterials, type MachineRow, type Materials, type OutputLine, type Rows,
   type SheetContext, type SheetMachine,
 } from './fastSheet/fastSheet.util';
@@ -36,7 +36,9 @@ import { fastSheetVars } from './fastSheet/fastSheetTheme';
 import { DowntimePopover, RejectionPopover } from './fastSheet/MachinePopovers';
 import { PackQuantityStep, PackSetupStep, PackSummaryStep, PacksPosted } from './fastSheet/PackingSteps';
 import { findStores, isSpokePacking, packingShifts, packsText } from './fastSheet/packingSheet.util';
-import { ChoiceSelect, FieldLabel, FxButton, ItemSelect, Pills, QuantityInput, fillOf, moveInColumn, type Fill } from './fastSheet/SheetControls';
+import {
+  AmountInput, ChoiceSelect, FieldLabel, FxButton, ItemSelect, Pills, QuantityInput, UnitToggle, amountText, fillOf, moveInColumn, type Fill,
+} from './fastSheet/SheetControls';
 import { crewOf, crewSum, fetchCrew, saveCrew } from './fastSheet/shiftCrew.util';
 import { CrewSelect, CrewTotal } from './fastSheet/ShiftCrewFields';
 import { cutDrafts, machineDrafts, packDrafts, type DraftRun } from './fastSheet/shiftSummary.util';
@@ -159,8 +161,8 @@ const FastBatchProductionEntry: React.FC = () => {
     }
   };
   const patchRow = useCallback((id: string, patch: Partial<MachineRow>) => {
-    setRows((all) => ({ ...all, [id]: { ...all[id], ...patch } }));
-  }, []);
+    setRows((all) => ({ ...all, [id]: weighAgain({ ...all[id], ...patch }, context?.items ?? []) }));
+  }, [context]);
 
   // ─── Step 1: what can be picked ────────────────────────────────────────────
 
@@ -278,7 +280,7 @@ const FastBatchProductionEntry: React.FC = () => {
       });
       if (sheet !== sheetRef.current) return;
       setRows((previous) => Object.fromEntries(data.machines.map((m) => [
-        m.id, keepRows && previous[m.id] && !m.entries.length ? previous[m.id] : newRow(m, data.items),
+        m.id, keepRows && previous[m.id] && !m.entries.length ? weighAgain(previous[m.id], data.items) : newRow(m, data.items),
       ])));
       setMaterials({});
       openedRef.current = { divisionId: data.department.divisionId, departmentId: department.id, shiftId: shift.id, date: header.date, overtimeHours: header.overtimeHours, crewIds: header.crewIds };
@@ -383,6 +385,7 @@ const FastBatchProductionEntry: React.FC = () => {
   const totals = useMemo(() => unitTotals(active, rows, items, hours), [active, rows, items, hours]);
   const downtimeTotal = active.reduce((sum, m) => sum + ownDowntime(rows[m.id]) + hours.common, 0);
   const processScrap = expectsProcessScrap(context?.department.name);
+  const pvc = isSpiral(context?.department.name);
   const operators = useMemo(() => {
     const names = [
       ...machines.map((m) => m.lastOperator?.trim() ?? ''),
@@ -486,7 +489,7 @@ const FastBatchProductionEntry: React.FC = () => {
             rejections: row.rejections.map((r) => ({ category: r.category.trim(), quantity: r.quantity })),
             processScrapKg: row.processScrapKg ?? undefined,
             downtimes: row.downtimes.map((d) => ({ ...reasonFields(d.reason!, reasons), minutes: d.minutes })),
-            remarks: row.remarks.trim() || undefined,
+            remarks: withPvcRejection(row.remarks, row.pvcRejectionKg) || undefined,
           };
         }),
       });
@@ -594,6 +597,10 @@ const FastBatchProductionEntry: React.FC = () => {
   ), [navigate, token, isCutting, isPacking, can]);
 
   const unitOf = (itemId?: string) => items.find((i) => i.id === itemId)?.uom ?? '';
+  const perMetreOf = (itemId?: string) => {
+    const item = items.find((i) => i.id === itemId);
+    return kgPerMetre(item?.uom, item?.weightPerMeter);
+  };
 
   const shiftNote = !department || !departmentShifts?.rows ? undefined
     : header.shiftId && !shift ? `${tidy(department.name)} does not run the shift you picked before. Select one of these.`
@@ -780,6 +787,7 @@ const FastBatchProductionEntry: React.FC = () => {
     const row = rows[machine.id];
     const found = issues[machine.id];
     const unit = unitOf(row.lines[0].itemId);
+    const mainPerMetre = perMetreOf(row.lines[0].itemId);
     const target = proratedTarget(machine, row, hours);
     const filled = row.lines.every((l) => l.quantity !== null);
     const reached = filled && target ? achievement(outputQuantity(row), target.quantity) : null;
@@ -796,7 +804,12 @@ const FastBatchProductionEntry: React.FC = () => {
         </div>
         <div className="fx-cell" data-cell="items">
           <span className="fx-label">Item and output</span>
-          {row.lines.map((line, i) => (
+          {row.lines.map((line, i) => {
+            const perMetre = perMetreOf(line.itemId);
+            // A line whose item is still open follows the machine's main item.
+            const byWeight = row.outputUnit === 'KG' && (line.itemId ? perMetre : mainPerMetre) > 0;
+            const converted = amountText(line, byWeight, perMetre);
+            return (
             // eslint-disable-next-line react/no-array-index-key
             <React.Fragment key={i}>
               <div className="fx-line">
@@ -806,10 +819,10 @@ const FastBatchProductionEntry: React.FC = () => {
                     onChange={(itemId) => setLine(machine.id, i, { itemId })} />
                 </div>
                 <span className="fx-output" data-fill={fillOf(line.quantity !== null)}>
-                  <QuantityInput aria-label={`${machine.machineCode} output ${i + 1}`} placeholder="Output" unit={unit} value={line.quantity}
-                    onChange={(quantity) => setLine(machine.id, i, { quantity })} onKeyDown={moveInColumn} />
+                  <AmountInput label={`${machine.machineCode} output ${i + 1}`} placeholder="Output" unit={unit} perMetre={perMetre} byWeight={byWeight}
+                    value={line} onChange={(amount) => setLine(machine.id, i, amount)} onKeyDown={moveInColumn} />
                 </span>
-                <span className="fx-note">{unit}</span>
+                <span className="fx-note">{byWeight ? 'KG' : unit}</span>
                 {i === 0
                   ? row.lines.length < MAX_ITEMS && (
                       <button type="button" className="fx-icon-btn" title="Add another item" aria-label={`Add another item on ${machine.machineCode}`}
@@ -824,9 +837,19 @@ const FastBatchProductionEntry: React.FC = () => {
                     </button>
                   )}
               </div>
+              {perMetre > 0 && (
+                <div className="fx-weigh">
+                  <span className="fx-note">{converted && <strong className="fx-converted">{converted}</strong>} 1 M = {perMetre} KG</span>
+                  {i === 0 && (
+                    <UnitToggle label={`Unit of the output on ${machine.machineCode}`} value={row.outputUnit}
+                      onChange={(outputUnit) => patchRow(machine.id, { outputUnit, lines: row.lines.map((l) => inUnit(l, outputUnit, perMetreOf(l.itemId))) })} />
+                  )}
+                </div>
+              )}
               {line.itemId && catalog[line.itemId]?.inputs.length > 0 && <p className="fx-note fx-from">Input: {inputText(catalog[line.itemId])}</p>}
             </React.Fragment>
-          ))}
+            );
+          })}
         </div>
         <div className="fx-cell" data-cell="operator">
           <span className="fx-label">Operator</span>
@@ -838,9 +861,10 @@ const FastBatchProductionEntry: React.FC = () => {
         </div>
         <div className="fx-cell">
           <span className="fx-label">Rejection</span>
-          <RejectionPopover code={machine.machineCode} row={row} unit={unit} processScrap={processScrap}
+          <RejectionPopover code={machine.machineCode} row={row} unit={unit} processScrap={processScrap} perMetre={mainPerMetre} pvc={pvc}
             mainItem={items.find((i) => i.id === row.lines[0].itemId)?.name ?? 'the first item'}
             onChange={(patch) => patchRow(machine.id, patch)} />
+          {rejectedQuantity(row) > 0 && Boolean(row.pvcRejectionKg) && <span className="fx-note">PVC {formatNumber(row.pvcRejectionKg)} KG</span>}
         </div>
         <div className="fx-cell">
           <span className="fx-label">Downtime</span>
@@ -858,7 +882,7 @@ const FastBatchProductionEntry: React.FC = () => {
     );
   };
 
-  const withoutRejection = active.filter((m) => !rows[m.id].noRejection && !rows[m.id].rejections.length);
+  const withoutRejection = active.filter((m) => !rows[m.id].noRejection && !rows[m.id].rejections.length && !rows[m.id].pvcRejectionKg);
   const withoutOperator = active.filter((m) => !rows[m.id].operator.trim() && (m.lastOperator?.trim().length ?? 0) > 2);
   const patchMany = (list: SheetMachine[], patch: (m: SheetMachine) => Partial<MachineRow>) =>
     setRows((all) => ({ ...all, ...Object.fromEntries(list.map((m) => [m.id, { ...all[m.id], ...patch(m) }])) }));
@@ -890,6 +914,7 @@ const FastBatchProductionEntry: React.FC = () => {
   );
 
   const reachedAll = totals.map((t) => achievement(t.output, t.target));
+  const pvcTotal = active.reduce((sum, m) => sum + (rows[m.id].pvcRejectionKg ?? 0), 0);
   const summaryStep = (
     <>
       <section className="fx-glass fx-panel fx-totals" aria-label="Department totals">
@@ -901,7 +926,8 @@ const FastBatchProductionEntry: React.FC = () => {
             {reachedAll.map((r, i) => (r === null ? '–' : `${formatNumber(r, 1)}%${totals.length > 1 ? ` ${totals[i].uom}` : ''}`)).join(' · ')}
           </span>
         </div>
-        <div data-tone="error"><span className="fx-label">Total rejection</span><span className="fx-figure">{byUnit(totals, (t) => t.rejection)}</span></div>
+        <div data-tone="error"><span className="fx-label">Total rejection</span><span className="fx-figure">{byUnit(totals, (t) => t.rejection)}</span>
+          {pvcTotal > 0 && <span className="fx-note">PVC rejection {formatNumber(pvcTotal)} KG</span>}</div>
         <div data-tone="warning"><span className="fx-label">Total downtime</span><span className="fx-figure">{minutesText(downtimeTotal)}</span></div>
       </section>
       <section className="fx-glass fx-panel fx-review-panel" aria-label="Entries to post">
@@ -938,7 +964,10 @@ const FastBatchProductionEntry: React.FC = () => {
                   <td data-label="Output" data-num><strong>{formatNumber(outputQuantity(row))} {unit}</strong></td>
                   <td data-label="Target" data-num>{target ? `${formatNumber(target.quantity)} ${target.uom}` : '–'}</td>
                   <td data-label="Achieved" data-num>{reached === null ? '–' : `${formatNumber(reached, 1)}%`}</td>
-                  <td data-label="Rejection" data-num>{formatNumber(rejectedQuantity(row))} {unit}</td>
+                  <td data-label="Rejection" data-num>
+                    {formatNumber(rejectedQuantity(row))} {unit}
+                    {Boolean(row.pvcRejectionKg) && <div className="fx-note">PVC {formatNumber(row.pvcRejectionKg)} KG</div>}
+                  </td>
                   <td data-label="Downtime" data-num>{minutesText(ownDowntime(row) + hours.common)}</td>
                 </tr>
               );
