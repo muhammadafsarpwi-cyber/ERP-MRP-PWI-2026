@@ -43,6 +43,7 @@ import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { matchesTabRefresh, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { usePermission } from '../../hooks/usePermission';
 import CardSelectDropdown from '../../components/dashboard/CardSelectDropdown';
+import { DispatchQueue, PipelineHeader, readyForDispatch, SocBoard, useSocPipeline } from './SocPipeline';
 import {
   buildTopCustomersForCommand,
   computeOrderCommandKpis,
@@ -435,17 +436,20 @@ const OrderCommandFulfillment: React.FC = () => {
     [overview.orders, dateRangePreset, activeDateRange.dateFrom, activeDateRange.dateTo, filterDivisionId],
   );
 
+  const [orderView, setOrderView] = useState<'List' | 'Board'>('List');
+  const inspectorRef = useRef<HTMLDivElement>(null);
+  const { columns, queue } = useSocPipeline(filteredOrders);
   const groupedOrders = useMemo(() => {
     const pendingAll = filteredOrders.filter((o) => o.category === 'PENDING');
     const readyToDispatch = pendingAll
-      .filter((o) => o.remainingToPackQty <= 0.001 && o.readyPackedQty > 0)
+      .filter(readyForDispatch)
       .sort((a, b) => {
         const ageDiff = (b.readyAgeDays ?? -1) - (a.readyAgeDays ?? -1);
         if (ageDiff !== 0) return ageDiff;
         return String(a.orderDate || '').localeCompare(String(b.orderDate || ''));
       });
     const awaitingPacking = pendingAll.filter(
-      (o) => !(o.remainingToPackQty <= 0.001 && o.readyPackedQty > 0),
+      (o) => !readyForDispatch(o),
     );
     const completed = filteredOrders.filter((o) => o.category === 'COMPLETED');
     const cancelled = filteredOrders.filter((o) => o.category === 'CANCELLED');
@@ -504,6 +508,17 @@ const OrderCommandFulfillment: React.FC = () => {
     setSelectedCustomerId(order.customerId);
     setInspectorMode('SOC');
   };
+
+  const pipelineSelection = {
+    selected: inspectorMode === 'SOC' ? selectedOrder?.id : undefined,
+    onSelect: (order: OrderCommandOrder) => {
+      handleSelectSoc(order);
+      inspectorRef.current?.focus({ preventScroll: true });
+      inspectorRef.current?.scrollIntoView({ block: 'start' });
+    },
+  };
+  const boardView = orderView === 'Board';
+  const splitWorkspace = boardView ? screens.xl : isWideSplit;
 
   const handleSelectCustomer = (customerId: string) => {
     setSelectedCustomerId(customerId);
@@ -1754,34 +1769,44 @@ const OrderCommandFulfillment: React.FC = () => {
         </div>
       </div>
 
-      {/* 3. Master-Detail Split Workspace (48% Left List + 52% Right Live Inspector) */}
+      {/* The board and queue use the same filtered snapshot as the register. */}
       <Spin spinning={loading}>
+        <PipelineHeader view={orderView} onChange={setOrderView} />
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: isWideSplit ? 'minmax(0, 48fr) minmax(0, 52fr)' : '1fr',
-            gap: 14,
-            alignItems: 'stretch',
+            gridTemplateColumns: !splitWorkspace ? 'minmax(0, 1fr)' : boardView
+              ? 'minmax(0, 1fr) 310px' : 'minmax(0, 48fr) minmax(0, 52fr)',
+            gap: token.marginLG,
+            alignItems: 'start',
             minHeight: isWideSplit ? 'calc(100vh - 280px)' : undefined,
           }}
         >
-          {/* Left Panel (48%) */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0, height: '100%' }}>
-            {renderSection('READY_DISPATCH', 'Ready to Dispatch Orders', groupedOrders.readyToDispatch, '#10b981')}
-            {renderSection('AWAITING_PACKING', 'Pending / Awaiting Packing', groupedOrders.awaitingPacking, '#d97706')}
-            {renderSection('COMPLETED', 'Completed / Closed Orders', groupedOrders.completed, '#059669')}
-            {renderSection('CANCELLED', 'Cancelled Orders', groupedOrders.cancelled, '#ef4444')}
-          </div>
+          {boardView ? <SocBoard columns={columns} {...pipelineSelection} /> : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: token.marginLG, minWidth: 0, gridRow: splitWorkspace ? 'span 2' : undefined }}>
+              {renderSection('READY_DISPATCH', 'Ready to Dispatch Orders', groupedOrders.readyToDispatch, token.colorPrimary)}
+              {renderSection('AWAITING_PACKING', 'Pending / Awaiting Packing', groupedOrders.awaitingPacking, token.colorWarning)}
+              {renderSection('COMPLETED', 'Completed / Closed Orders', groupedOrders.completed, token.colorSuccess)}
+              {renderSection('CANCELLED', 'Cancelled Orders', groupedOrders.cancelled, token.colorError)}
+            </div>
+          )}
+          <DispatchQueue queue={queue} {...pipelineSelection} />
 
-          {/* Right Panel (52%): Dual-Mode Live Inspector */}
+          {/* Live inspector */}
           <div
+            ref={inspectorRef}
+            tabIndex={-1}
+            role="region"
+            aria-label="Order details"
             style={{
+              gridColumn: boardView ? '1 / -1' : undefined,
+              scrollMarginTop: token.marginLG,
               backgroundColor: token.colorBgContainer,
               border: `1px solid ${token.colorBorderSecondary}`,
               borderRadius: 12,
               padding: 16,
               minWidth: 0,
-              ...(isWideSplit ? { position: 'sticky' as const, top: 12 } : {}),
+              ...(!boardView && isWideSplit ? { position: 'sticky' as const, top: 12 } : {}),
             }}
           >
             {/* Mode Switcher */}
