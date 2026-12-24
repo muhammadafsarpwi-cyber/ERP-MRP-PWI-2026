@@ -230,7 +230,9 @@ export class ProductionBatchEntryService {
       try {
         this.assertNotEntered(existing, m);
         const entryDto = this.toEntryDto(dto, m.line, { department, shift, entryDate, items, stores, machineCode: m.machine_code });
-        const prepared = await this.entryService.prepareEntry(entryDto, caller, { withoutNumber: true });
+        const prepared = await this.entryService.prepareEntry(entryDto, caller, {
+          withoutNumber: true, overtimeStated: m.line.overtimeHours !== undefined,
+        });
         this.completeLines(prepared, Boolean(m.line.remarks?.trim() || m.line.downtimes?.length));
         return { code: m.machine_code, prepared };
       } catch (err) {
@@ -314,8 +316,10 @@ export class ProductionBatchEntryService {
 
     const planned = Number(ctx.shift.planned_hours);
     const isLongShift = planned >= LONG_SHIFT_HOURS;
-    const overtimeHours = this.overtimeOf(dto, ctx.shift);
-    const available = (isLongShift ? LONG_SHIFT_DUTY_HOURS : planned) + overtimeHours;
+    const overtimeHours = line.overtimeHours ?? this.overtimeOf(dto, ctx.shift);
+    const worked = (isLongShift ? LONG_SHIFT_DUTY_HOURS : planned) + overtimeHours;
+    // A machine that states its own overtime runs its whole shift without any.
+    const available = line.overtimeHours === undefined ? worked : Math.max(planned, worked);
     const downtimes = this.toDowntimeLines([...(dto.commonDowntime ? [dto.commonDowntime] : []), ...(line.downtimes ?? [])]);
     const downtimeHours = round2(downtimes.reduce((sum, d) => sum + d.downtimeHours, 0));
     if (downtimeHours > available) {

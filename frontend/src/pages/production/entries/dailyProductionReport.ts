@@ -2555,7 +2555,7 @@ function outputLines(lines: ReportLine[]): string[] {
   });
 }
 
-/** `Overtime: 20 Man-Hrs · 5 Operators @ 4h`, then how long the machines ran extra when that is another figure. */
+/** `Overtime: 20 Man-Hours · 5 Operators @ 4h`, then how long the machines ran extra when that is another figure. */
 function overtimeLines(lines: ReportLine[]): string[] {
   const overtime = manpowerOvertime(lines.map((l) => l.source));
   const machineRun = machineRunText(overtime);

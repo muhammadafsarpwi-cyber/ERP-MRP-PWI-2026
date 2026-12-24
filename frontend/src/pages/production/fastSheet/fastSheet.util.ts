@@ -51,6 +51,8 @@ export interface MachineRow {
   source?: string;
   material?: string;
   operator: string;
+  /** How long this machine ran past its shift. The operator's overtime is the longest of their machines, once. */
+  overtimeHours: number;
   rejections: RejectionLine[];
   /** The operator said there was none, as opposed to not having answered yet. */
   noRejection: boolean;
@@ -81,13 +83,23 @@ const MAX_REMARKS = 500;
 // ─── Shift hours ─────────────────────────────────────────────────────────────
 
 export const isLongShift = (plannedHours: number) => plannedHours >= LONG_SHIFT_HOURS;
-/** A 12-hour shift is 8 duty hours plus 4 of overtime unless the supervisor changes it. */
-export const defaultOvertime = (plannedHours: number) => (isLongShift(plannedHours) ? 4 : 0);
+/** The most the server takes on one machine. */
+export const MAX_OVERTIME = 12;
+/** Hours before overtime starts. */
+export const dutyHours = (plannedHours: number) => (isLongShift(plannedHours) ? LONG_SHIFT_DUTY_HOURS : plannedHours);
+/** The duty hours with the overtime. A 12-hour shift holds its 12 hours also when none, or only part, of them is overtime. */
 export const shiftMinutes = (plannedHours: number, overtimeHours: number) =>
-  Math.round(((isLongShift(plannedHours) ? LONG_SHIFT_DUTY_HOURS : plannedHours) + overtimeHours) * 60);
+  Math.round(Math.max(plannedHours, dutyHours(plannedHours) + overtimeHours) * 60);
 /** Downtime cannot be longer than the shift worked, nor than the shift's planned hours. */
 export const downtimeLimit = (plannedHours: number, overtimeHours: number) =>
   Math.min(shiftMinutes(plannedHours, overtimeHours), Math.round(plannedHours * 60));
+
+export interface Hours { shift: number; limit: number; common: number }
+/** What every machine of the sheet shares: the hours of the shift and the common downtime in minutes. */
+export interface ShiftRun { planned: number; common: number }
+export const hoursWith = ({ planned, common }: ShiftRun, overtimeHours: number): Hours => ({
+  shift: shiftMinutes(planned, overtimeHours), limit: downtimeLimit(planned, overtimeHours), common,
+});
 
 // ─── One machine ─────────────────────────────────────────────────────────────
 
@@ -97,13 +109,13 @@ export const newRow = (machine: SheetMachine, items: SheetItem[]): MachineRow =>
     // Also under maintenance: a repair rarely takes the whole shift, and the rest of it has output and downtime to record.
     active: !machine.entries.length && Boolean(itemId),
     lines: [{ itemId, quantity: null }],
-    operator: '', rejections: [], noRejection: false, processScrapKg: null, pvcRejectionKg: null, rejectionReason: '', downtimes: [], remarks: '',
+    operator: '', overtimeHours: 0, rejections: [], noRejection: false, processScrapKg: null, pvcRejectionKg: null, rejectionReason: '', downtimes: [], remarks: '',
   };
 };
 
 /** Something was typed that a reload would lose. */
 export const isTouched = (row: MachineRow) =>
-  row.lines.some((l) => l.quantity !== null) || Boolean(row.operator) || row.rejections.length > 0 || row.downtimes.length > 0
+  row.lines.some((l) => l.quantity !== null) || Boolean(row.operator) || row.overtimeHours > 0 || row.rejections.length > 0 || row.downtimes.length > 0
   || row.noRejection || row.pvcRejectionKg !== null || Boolean(row.rejectionReason) || Boolean(row.remarks);
 
 const sum = <T,>(rows: T[], value: (row: T) => number | null | undefined) => rows.reduce((total, row) => total + (value(row) || 0), 0);
@@ -251,13 +263,11 @@ export const rejectionLimitIssues = (row: MachineRow, names: Array<string | unde
   row.lines.flatMap(({ quantity }, i) => (quantity !== null && rejectedOf(row, i) > quantity
     ? [`Rejection of ${names[i] ?? 'the item'} cannot be more than its output.`] : []));
 
-export interface Hours { shift: number; limit: number; common: number }
-
 /** Target for the hours the machine really ran, the way the posting engine prorates it. */
-export function proratedTarget(machine: SheetMachine, row: MachineRow, hours: Hours): { quantity: number; uom: string } | null {
+export function proratedTarget(machine: SheetMachine, row: MachineRow, run: ShiftRun): { quantity: number; uom: string } | null {
   const target = machine.targets[row.lines[0]?.itemId ?? ''];
   if (!target || !(target.standardHours > 0)) return null;
-  const running = Math.max(0, hours.shift - hours.common - ownDowntime(row)) / 60;
+  const running = Math.max(0, hoursWith(run, row.overtimeHours).shift - run.common - ownDowntime(row)) / 60;
   return { quantity: (target.targetQuantity * running) / target.standardHours, uom: target.uom };
 }
 
@@ -406,7 +416,7 @@ export function materialNeeds(machines: SheetMachine[], rows: Rows, materials: M
 }
 
 /** What still stops one machine from being saved, in the order the row is filled in. */
-export function rowIssues(machine: SheetMachine, row: MachineRow, items: SheetItem[], materials: Materials, hours: Hours): string[] {
+export function rowIssues(machine: SheetMachine, row: MachineRow, items: SheetItem[], materials: Materials, run: ShiftRun): string[] {
   const issues: string[] = [];
   const block = machineBlock(machine, row, items, materials);
   if (block) return [block];
@@ -426,6 +436,7 @@ export function rowIssues(machine: SheetMachine, row: MachineRow, items: SheetIt
     }
   }
   if (!row.operator.trim()) issues.push('Enter the operator.');
+  const hours = hoursWith(run, row.overtimeHours);
   const down = ownDowntime(row) + hours.common;
   const idleAllShift = down >= hours.shift;
   if (!idleAllShift && row.lines.some((l) => l.quantity === null)) issues.push('Enter the output quantity. Use 0 if nothing was produced.');
@@ -454,7 +465,7 @@ export function rowIssues(machine: SheetMachine, row: MachineRow, items: SheetIt
 
   if (joinRemarks(row, rejectionSplit(row, made.map((i) => i?.itemCode), made[0]?.uom ?? '')).length > MAX_REMARKS) issues.push('The remarks are too long. Shorten them a little.');
 
-  const target = proratedTarget(machine, row, hours);
+  const target = proratedTarget(machine, row, run);
   if (target && target.quantity > 0 && row.lines.every((l) => l.quantity !== null)) {
     const reached = achievement(outputQuantity(row), target.quantity)!;
     if (reached < REASON_BELOW_PCT && !row.remarks.trim() && !row.downtimes.length) {
@@ -465,10 +476,10 @@ export function rowIssues(machine: SheetMachine, row: MachineRow, items: SheetIt
 }
 
 /** Issues by machine id for every active machine, shared material included. Machines without issues are left out. */
-export function sheetIssues(machines: SheetMachine[], rows: Rows, items: SheetItem[], materials: Materials, hours: Hours): Record<string, string[]> {
+export function sheetIssues(machines: SheetMachine[], rows: Rows, items: SheetItem[], materials: Materials, run: ShiftRun): Record<string, string[]> {
   const issues: Record<string, string[]> = {};
   for (const machine of machines) {
-    const found = rowIssues(machine, rows[machine.id], items, materials, hours);
+    const found = rowIssues(machine, rows[machine.id], items, materials, run);
     if (found.length) issues[machine.id] = found;
   }
   for (const { input, quantity, machineIds } of materialNeeds(machines, rows, materials)) {
@@ -483,11 +494,11 @@ export function sheetIssues(machines: SheetMachine[], rows: Rows, items: SheetIt
 export interface UnitTotal { uom: string; target: number; output: number; rejection: number }
 
 /** Department totals, one per unit. Different units are never added together. */
-export function unitTotals(machines: SheetMachine[], rows: Rows, items: SheetItem[], hours: Hours): UnitTotal[] {
+export function unitTotals(machines: SheetMachine[], rows: Rows, items: SheetItem[], run: ShiftRun): UnitTotal[] {
   const totals = new Map<string, UnitTotal>();
   for (const machine of machines) {
     const row = rows[machine.id];
-    const target = proratedTarget(machine, row, hours);
+    const target = proratedTarget(machine, row, run);
     const uom = items.find((i) => i.id === row.lines[0].itemId)?.uom || target?.uom || '';
     const total = totals.get(uom) ?? { uom, target: 0, output: 0, rejection: 0 };
     total.target += target?.quantity ?? 0;

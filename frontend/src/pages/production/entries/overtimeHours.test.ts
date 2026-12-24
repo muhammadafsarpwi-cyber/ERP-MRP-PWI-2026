@@ -235,7 +235,7 @@ describe('Phase 3 — canonical overtime definition', () => {
     it('counts the crew of a shift once, not once per machine', () => {
       const result = manpowerOvertime(barrels({ shiftCrew: crewOf(5, 4) }));
       expect(result).toEqual({ manHours: 20, operators: 5, perPerson: 4, machineHours: 36, machines: 9 });
-      expect(manHours(result.manHours)).toBe('20 Man-Hrs');
+      expect(manHours(result.manHours)).toBe('20 Man-Hours');
       expect(crewText(result)).toBe('5 Operators @ 4h');
       expect(machineRunText(result)).toBe('36h (9 machines)');
     });

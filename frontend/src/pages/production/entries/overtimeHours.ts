@@ -235,7 +235,7 @@ export function manpowerOvertime(rows: readonly ManpowerSource[]): ManpowerOvert
   };
 }
 
-export const manHours = (hours: number) => `${formatNumber(hours, 2)} ${hours === 1 ? 'Man-Hr' : 'Man-Hrs'}`;
+export const manHours = (hours: number) => `${formatNumber(hours, 2)} ${hours === 1 ? 'Man-Hour' : 'Man-Hours'}`;
 export const operatorCount = (count: number) => `${formatNumber(count, 0)} ${count === 1 ? 'Operator' : 'Operators'}`;
 
 /** `5 Operators @ 4h`; without the hours when they differ from person to person. */

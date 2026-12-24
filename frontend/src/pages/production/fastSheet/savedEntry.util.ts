@@ -6,13 +6,12 @@ import { buildDailyProductionReport, type ReportLine, type ReportRowSource } fro
 import { round2 } from '../entries/downtimeHours';
 import { reasonFields, savedReason } from '../entries/downtimeReasons';
 import { splitEntryItemLines } from '../entries/entryLines';
-import { entryOvertimeHours } from '../entries/overtimeHours';
+import { entryOvertimeHours, manHours } from '../entries/overtimeHours';
 import { shiftPlanHours } from '../entries/packingHours';
 import { checkProductionScrap, expectsProcessScrap, productionQtyToKg } from '../entries/ScrapEntryWarnings';
 import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
-import { crewSum } from './shiftCrew.util';
 import {
-  downtimeLimit, joinRemarks, minutesText, outputQuantity, ownDowntime, readSplit, rejectedOf, rejectedQuantity, rejectionLimitIssues, rejectionLineIssues, rejectionSplit,
+  dutyHours, hoursWith, joinRemarks, minutesText, outputQuantity, ownDowntime, readSplit, rejectedOf, rejectedQuantity, rejectionLimitIssues, rejectionLineIssues, rejectionSplit,
   rejectionTotals, shiftMinutes, splitRemarks,
   type Hours, type MachineRow, type RejectionLine,
 } from './fastSheet.util';
@@ -231,7 +230,6 @@ export interface EntryDraft {
   row: MachineRow;
   /** Undefined until typed: the running hours then follow the downtime and the overtime. */
   running?: number | null;
-  overtime: number;
   cartons: number | null;
 }
 
@@ -242,28 +240,30 @@ export function draftOf(entry: SavedEntry): EntryDraft {
     row: {
       active: true,
       lines: outputLines(entry).map((l) => ({ itemId: l.itemId, quantity: toNum(l.actualQuantity) })),
-      operator: entry.operatorName ?? '',
+      operator: entry.operatorName ?? '', overtimeHours: entryOvertimeHours(entry),
       rejections, noRejection: !rejections.length && !carried.pvcRejectionKg && !carried.rejectionReason,
       processScrapKg: toNum(entry.processScrapKg) || null,
       downtimes: savedDowntimes(entry),
       ...carried,
     },
-    overtime: entryOvertimeHours(entry),
     cartons: kindOf(entry) === 'packing' ? packedBatch(entry).cartons : null,
   };
 }
 
+const plannedOf = (entry: SavedEntry) => shiftPlanHours(entry, toNum(entry.shift?.plannedHours));
+
 /** What the shift holds with the overtime on the sheet. */
-export function hoursOf(entry: SavedEntry, { overtime }: EntryDraft): Hours {
-  const planned = shiftPlanHours(entry, toNum(entry.shift?.plannedHours));
-  return { shift: shiftMinutes(planned, overtime), limit: downtimeLimit(planned, overtime) || 24 * 60, common: 0 };
+export function hoursOf(entry: SavedEntry, { row }: EntryDraft): Hours {
+  const hours = hoursWith({ planned: plannedOf(entry), common: 0 }, row.overtimeHours);
+  return { ...hours, limit: hours.limit || 24 * 60 };
 }
 
 export function runningOf(entry: SavedEntry, draft: EntryDraft): number | null {
   if (draft.running !== undefined) return draft.running;
   const saved = draftOf(entry);
   const stopped = (ownDowntime(draft.row) - ownDowntime(saved.row)) / 60;
-  return round2(Math.max(0, toNum(entry.runningHours) + draft.overtime - saved.overtime - stopped));
+  const longer = (hoursOf(entry, draft).shift - hoursOf(entry, saved).shift) / 60;
+  return round2(Math.max(0, toNum(entry.runningHours) + longer - stopped));
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -282,7 +282,7 @@ export function changesOf(entry: SavedEntry, draft: EntryDraft) {
     pvc: (row.pvcRejectionKg ?? 0) !== (saved.row.pvcRejectionKg ?? 0),
     reason: row.rejectionReason.trim() !== saved.row.rejectionReason,
     downtime: !same(row.downtimes, saved.row.downtimes),
-    hours: runningOf(entry, draft) !== round2(toNum(entry.runningHours)) || draft.overtime !== saved.overtime,
+    hours: runningOf(entry, draft) !== round2(toNum(entry.runningHours)) || row.overtimeHours !== saved.row.overtimeHours,
     operator: row.operator.trim() !== saved.row.operator.trim(),
     remarks: row.remarks.trim() !== saved.row.remarks,
   };
@@ -322,11 +322,11 @@ export function draftIssues(entry: SavedEntry, draft: EntryDraft, materialRead: 
   if (running === null) issues.push('Enter the running hours.');
   else if (shift > 0) {
     const used = Math.round(running * 60) + down;
-    const base = shift - draft.overtime * 60;
+    const base = dutyHours(plannedOf(entry)) * 60;
     // The server shortens the running hours of an entry with downtime that does not fit its shift. Asking is better than changing them unseen.
     if (used > shift + 1 && (changed.hours || changed.downtime || (changed.any && down > 0))) {
       issues.push(`Running hours and downtime are ${minutesText(used)}, but the shift holds ${minutesText(shift)}. Lower one of them or enter the overtime.`);
-    } else if (changed.any && !down && draft.overtime > 0 && Math.abs(used - base) < 1) {
+    } else if (changed.any && !down && row.overtimeHours > 0 && Math.abs(used - base) < 1) {
       issues.push(`With overtime the shift is ${minutesText(shift)}. Enter ${formatNumber(shift / 60)} running hours, or record the time the machine was stopped.`);
     }
     if (changed.downtime && down >= shift && outputQuantity(row) + rejectedQuantity(row) > 0) {
@@ -345,7 +345,7 @@ export function updatePayload(entry: SavedEntry, draft: EntryDraft, posted: Post
 
   if (changed.operator) body.operatorName = row.operator.trim();
   if (changed.hours || changed.downtime) body.runningHours = runningOf(entry, draft);
-  if (draft.overtime !== entryOvertimeHours(entry)) body.overtimeHours = draft.overtime;
+  if (row.overtimeHours !== entryOvertimeHours(entry)) body.overtimeHours = row.overtimeHours;
   if (changed.process) body.processScrapKg = row.processScrapKg ?? 0;
 
   if (changed.quantity || changed.rejected) {
@@ -385,7 +385,7 @@ export function updatePayload(entry: SavedEntry, draft: EntryDraft, posted: Post
   else {
     // An "OT: 2h" in the remarks counts as overtime on the server, so it may not contradict the field.
     const remarks = body.overtimeHours === undefined ? row.remarks.trim()
-      : row.remarks.trim().replace(/OT:\s*\d+(?:\.\d+)?\s*h/i, `OT: ${draft.overtime}h`);
+      : row.remarks.trim().replace(/OT:\s*\d+(?:\.\d+)?\s*h/i, `OT: ${row.overtimeHours}h`);
     if (changed.rejection || changed.pvc || changed.reason || remarks !== savedRemarks(entry).remarks) {
       body.remarks = joinRemarks({ ...row, remarks }, rejectionSplit(row, codesOf(entry), unitOf(entry)));
       body.rejectionRemarks = changed.rejection ? rejectionText(row.rejections, unitOf(entry)) : rejectionNote(entry.remarks);
@@ -393,23 +393,6 @@ export function updatePayload(entry: SavedEntry, draft: EntryDraft, posted: Post
   }
   return body;
 }
-
-// ─── Shift crew ──────────────────────────────────────────────────────────────
-
-/** The entry's own overtime is how long the machine ran extra. The crew's overtime is counted in man-hours. */
-export const overtimeLabel = (kind: SavedKind) => (kind === 'machine' ? 'Machine overtime hours' : 'Overtime hours');
-
-export interface CrewDraft { ids: string[]; overtimeHours: number }
-export const crewDraftOf = (entry: SavedEntry): CrewDraft => ({
-  ids: entry.shiftCrew?.operators.map((m) => m.id) ?? [],
-  overtimeHours: entry.shiftCrew?.overtimeHours ?? Math.min(12, entryOvertimeHours(entry)),
-});
-/** Hours without a crew say nothing, so they are no change. */
-export const crewChanged = (entry: SavedEntry, draft: CrewDraft) => {
-  const saved = crewDraftOf(entry);
-  return entry.shiftCrew !== undefined
-    && (!same([...saved.ids].sort(), [...draft.ids].sort()) || (draft.ids.length > 0 && draft.overtimeHours !== saved.overtimeHours));
-};
 
 // ─── Control Cable cuts ──────────────────────────────────────────────────────
 
@@ -456,9 +439,9 @@ export function entryReport(entry: SavedEntry, materials: Material[], cuts: Cutt
   const facts: Array<[string, string | undefined | null]> = [
     ['Entry', entry.entryNumber], ['Department', entry.department?.name], [kind === 'machine' ? 'Machine' : 'Station', machineOf(entry)],
     ['Date', showDate(entry.entryDate)], ['Shift', shiftOf(entry)], ['Supervisor', entry.supervisorName], ['Operator', entry.operatorName],
-    ['Running hours', formatNumber(entry.runningHours)], [overtimeLabel(kind), formatNumber(entryOvertimeHours(entry))],
+    ['OT (hrs)', formatNumber(entryOvertimeHours(entry))], ['Running hours', formatNumber(entry.runningHours)],
     ['Shift crew', crew?.operators.map((m) => nameCode(m.name, m.code ?? undefined)).join(', ')],
-    ['Total manpower OT', crew && Object.values(crewSum(crew.count, crew.overtimeHours)).join(' ')],
+    ['Total manpower OT', crew && manHours(crew.count * crew.overtimeHours)],
     ['Output store', entry.warehouse?.name], ['Saved', formatPktDateTime(new Date(entry.createdAt))],
     ...(batch ? [
       ['Customer', batch.customer], ['SOC', batch.soc], ['Packing', `${batch.mode}, ${batch.style}`],

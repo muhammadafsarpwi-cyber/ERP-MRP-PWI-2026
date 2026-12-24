@@ -276,8 +276,9 @@
   color: var(--fx-muted);
 }
 .fx-readout strong { color: var(--fx-text); font-weight: 700; }
-.fx-crew-total { flex-wrap: wrap; gap: 0 8px; padding-block: 6px; font-variant-numeric: tabular-nums; }
-.fx-form .ant-select-multiple { width: 100%; }
+/* Overtime of cuts and packing batches, above their rows. */
+.fx-overtime { display: flex; align-items: center; gap: 8px; }
+.fx-overtime .ant-input-number { width: 84px; }
 
 /* ── Shift strip above steps 2 to 4 ── */
 .fx-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 12px 20px; border-radius: 14px; }
@@ -359,8 +360,8 @@
 .fx-grid { overflow: hidden; padding: 0; }
 .fx-row, .fx-row-head {
   display: grid;
-  grid-template-columns: 132px minmax(340px, 2.4fr) minmax(150px, 1fr) 158px 158px 96px;
-  gap: 8px 16px;
+  grid-template-columns: 110px minmax(300px, 2.4fr) minmax(140px, 1fr) 78px 150px 150px 84px;
+  gap: 8px 14px;
   align-items: start;
   padding: 14px 20px;
 }
@@ -393,8 +394,8 @@
   .fx-line { grid-template-columns: minmax(0, 1fr) 34px max-content; }
   .fx-line > .fx-item { grid-column: 1 / -1; }
 }
-.fx-line .ant-input-number { width: 100%; }
-.fx-output .ant-input-number-input, .fx-qty .ant-input-number-input { text-align: center; font-variant-numeric: tabular-nums; }
+.fx-line .ant-input-number, .fx-cell .fx-ot .ant-input-number { width: 100%; }
+.fx-output .ant-input-number-input, .fx-qty .ant-input-number-input, .fx-ot .ant-input-number-input { text-align: center; font-variant-numeric: tabular-nums; }
 .fx-output .ant-input-number-input { font-size: 16px; font-weight: 700; }
 /* Under an output in metres: what it weighs. */
 .fx-converted { margin-right: 6px; color: var(--fx-primary-text); font-size: 15px; font-weight: 700; }
@@ -442,6 +443,10 @@
   background: radial-gradient(130% 100% at 0 0, color-mix(in srgb, var(--tone) 18%, transparent), transparent 72%);
 }
 .fx-totals > div + div { border-left: 1px solid var(--fx-hair); }
+/* Six figures: two rows of three. */
+.fx-totals.fx-panel[data-six] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.fx-totals[data-six] > div:nth-child(n + 4) { border-top: 1px solid var(--fx-hair); }
+.fx-totals[data-six] > div:nth-child(4) { border-left: 0; }
 .fx-figure { color: var(--tone-text); font-size: 24px; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
 .fx-review-panel { padding: 0; overflow: hidden; }
 .fx-review { width: 100%; border-collapse: collapse; }
@@ -486,12 +491,13 @@
   .fx-row[data-issues] { border-color: color-mix(in srgb, var(--fx-warning) 60%, var(--fx-hair)); }
   .fx-row[data-ready] { border-color: color-mix(in srgb, var(--fx-success) 50%, var(--fx-hair)); }
   .fx-row .fx-label { display: block; }
-  .fx-cell[data-cell='items'], .fx-cell[data-cell='operator'] { grid-column: 1 / -1; }
+  .fx-cell[data-cell='items'] { grid-column: 1 / -1; }
   .fx-cell[data-cell='reached'] { grid-row: 1; grid-column: 2; }
   .fx-totals.fx-panel { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .fx-totals > div { grid-column: span 2; }
   .fx-totals > div:nth-child(n + 4) { grid-column: span 3; border-top: 1px solid var(--fx-hair); }
   .fx-totals > div:nth-child(4) { border-left: 0; }
+  .fx-totals[data-six] > div:nth-child(n) { grid-column: span 1; }
 }
 
 @container fx (max-width: 900px) {
@@ -510,9 +516,10 @@
   .fx-grid.fx-panel, .fx-review-panel.fx-panel { padding: 0; }
   .fx-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 12px; }
   .fx-field[data-span='stack'] { grid-column: 1 / -1; }
-  .fx-totals.fx-panel { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; }
+  .fx-totals.fx-panel, .fx-totals.fx-panel[data-six] { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; }
   .fx-totals > div, .fx-totals > div + div, .fx-totals > div:nth-child(n + 4) { grid-column: span 1; padding: 16px; border: 0; }
   .fx-totals > div:first-child { grid-column: 1 / -1; }
+  .fx-totals[data-six] > div:nth-child(n) { border: 0; }
   .fx-figure { font-size: 20px; }
   .fx-strip > :last-child { margin-left: 0; }
   .fx-review thead { display: none; }

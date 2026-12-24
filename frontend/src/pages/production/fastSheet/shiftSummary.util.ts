@@ -1,11 +1,13 @@
 import apiService from '../../../services/api';
 import { toNum } from '../../../utils/numberFormat';
 import { buildDailyProductionReport, type DailyProductionReport, type ReportNestedSource, type ReportRowSource } from '../entries/dailyProductionReport';
-import type { ShiftCrew } from '../entries/overtimeHours';
 import { computeLockedPackingTarget } from '../packing/packingTargetConfig';
 import { formatShiftLabel, isHandPackingRow, withShiftTimes, type ShiftLike } from '../shiftLabel';
 import type { CutView } from './cuttingSheet.util';
-import { outputQuantity, ownDowntime, proratedTarget, rejectedOf, rejectedQuantity, type Hours, type Rows, type SheetItem, type SheetMachine } from './fastSheet.util';
+import {
+  hoursWith, outputQuantity, ownDowntime, proratedTarget, rejectedOf, rejectedQuantity,
+  type Hours, type Rows, type SheetItem, type SheetMachine, type ShiftRun,
+} from './fastSheet.util';
 import type { PackView } from './packingSheet.util';
 
 /** One department's shift: what a WhatsApp Summary covers. */
@@ -42,10 +44,7 @@ function mergeBatches(rows: ReportRowSource[]): ReportRowSource {
 export async function shiftReport(
   scope: ShiftScope, shifts: ShiftLike[], operatorName: (name?: string) => string, drafts: ReportRowSource[] = [],
 ): Promise<DailyProductionReport | null> {
-  const onRecord = await fetchPosted(scope);
-  // The crew on the sheet replaces the one on record for the whole shift, posted entries included.
-  const crew = drafts[0]?.shiftCrew;
-  const posted = crew === undefined ? onRecord : onRecord.map((row) => ({ ...row, shiftCrew: crew }));
+  const posted = await fetchPosted(scope);
   // After a save without an answer the machines can be on the sheet and in the register: the register counts.
   const saved = new Set(posted.map((row) => row.machineNo));
   const rows = withShiftTimes([...posted, ...drafts.filter((row) => !row.machine || !saved.has(row.machineNo))], shifts);
@@ -65,27 +64,27 @@ export interface DraftRun {
   division?: { name: string; divisionCode: string };
   department: { id: string; name: string };
   shift: ShiftLike & { id: string; plannedHours?: number };
+  /** Of cuts and packing batches. A machine has its own. */
   overtimeHours: number;
-  /** Null: no one is picked. Undefined: the crew on record could not be read, so it stays as it is. */
-  crew?: ShiftCrew | null;
   hours: Hours;
   commonReason?: string;
 }
 
-const baseOf = ({ date, division, department, shift, overtimeHours, crew }: DraftRun): ReportRowSource => ({
-  entryDate: date, division, departmentId: department.id, department: { name: department.name }, shiftId: shift.id, shiftCrew: crew,
+const baseOf = ({ date, division, department, shift, overtimeHours }: DraftRun): ReportRowSource => ({
+  entryDate: date, division, departmentId: department.id, department: { name: department.name }, shiftId: shift.id,
   shift: { ...shift, name: shift.name ?? undefined, shiftCode: shift.shiftCode ?? undefined }, overtimeHours,
 });
 
 /** The target stays the one of the sheet, so the message and step 4 show the same figures. */
 export const machineDrafts = (run: DraftRun, machines: SheetMachine[], rows: Rows, items: SheetItem[]): ReportRowSource[] => machines.map((machine) => {
   const row = rows[machine.id];
-  const { hours } = run;
+  const shared: ShiftRun = { planned: toNum(run.shift.plannedHours), common: run.hours.common };
+  const hours = hoursWith(shared, row.overtimeHours);
   const itemOf = (id?: string) => items.find((i) => i.id === id);
   const main = itemOf(row.lines[0].itemId);
   const down = ownDowntime(row) + hours.common;
   return {
-    ...baseOf(run),
+    ...baseOf(run), overtimeHours: row.overtimeHours,
     machine: { machineCode: machine.machineCode, name: machine.name }, machineNo: machine.machineCode, operatorName: row.operator.trim(),
     item: main, uom: { code: main?.uom },
     nestedItems: row.lines.map((l, i) => {
@@ -95,7 +94,7 @@ export const machineDrafts = (run: DraftRun, machines: SheetMachine[], rows: Row
         scrapQuantity: rejectedOf(row, i), weightPerPiece: item?.weightPerPiece, weightPerMeter: item?.weightPerMeter,
       };
     }),
-    targetQuantity: proratedTarget(machine, row, hours)?.quantity ?? 0,
+    targetQuantity: proratedTarget(machine, row, shared)?.quantity ?? 0,
     actualQuantity: outputQuantity(row), scrapQuantity: rejectedQuantity(row), processScrapKg: row.processScrapKg,
     downtimeHours: down / 60, runningHours: Math.max(0, hours.shift - down) / 60,
     downtimes: [...(hours.common ? [{ reason: run.commonReason }] : []), ...row.downtimes.map((d) => ({ reason: d.reason }))],

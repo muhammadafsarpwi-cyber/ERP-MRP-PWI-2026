@@ -17,20 +17,18 @@ import { CUTTING_URL, fetchAllCuts, showDate, showRef, type CuttingEntry } from 
 import { ACHIEVEMENT_THRESHOLD } from '../entries/dailyProductionReport';
 import { entrySheetTheme } from '../entries/entrySheet';
 import { useLookups } from '../entries/lookups';
-import { entryOvertimeHours, operatorCount } from '../entries/overtimeHours';
+import { entryOvertimeHours, manHours, operatorCount } from '../entries/overtimeHours';
 import { withPackingHours } from '../entries/packingHours';
-import { isSpiral, kgPerMetre, minutesText, weightText, type MachineRow } from './fastSheet.util';
+import { MAX_OVERTIME, isSpiral, kgPerMetre, minutesText, weightText, type MachineRow } from './fastSheet.util';
 import { fastSheetVars } from './fastSheetTheme';
 import { DowntimePopover, RejectionPopover } from './MachinePopovers';
 import {
-  cartonsLock, changesOf, crewChanged, crewDraftOf, cutChanged, cutDraftIssues, cutDraftOf, cutFigures, cutUpdate, draftIssues, draftOf, entryReport,
-  hoursOf, isPosted, kindOf, machineOf, materialsOf, outputLines, overtimeLabel, packedBatch, piecesFor, processScrapExpected, rejectionName, reportLineOf, runningOf,
+  cartonsLock, changesOf, cutChanged, cutDraftIssues, cutDraftOf, cutFigures, cutUpdate, draftIssues, draftOf, entryReport,
+  hoursOf, isPosted, kindOf, machineOf, materialsOf, outputLines, packedBatch, piecesFor, processScrapExpected, rejectionName, reportLineOf, runningOf,
   savedDowntimes, savedRejections, savedRemarks, shiftOf, unitOf, updatePayload,
-  type CrewDraft, type CutDraft, type EntryDraft, type PostedConsumption, type SavedEntry,
+  type CutDraft, type EntryDraft, type PostedConsumption, type SavedEntry,
 } from './savedEntry.util';
 import { FieldLabel, FxButton, QuantityInput, fillOf, type Fill } from './SheetControls';
-import { crewSum, saveCrew } from './shiftCrew.util';
-import { CrewSelect, CrewTotal } from './ShiftCrewFields';
 import { PACKING_SCREEN } from './usePackingSheet';
 import { WhatsAppSummaryButton } from './WhatsAppSummary';
 import './fastSheet.css';
@@ -80,13 +78,12 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [draft, setDraft] = useState<EntryDraft | null>(null);
   const [cutDrafts, setCutDrafts] = useState<Record<string, CutDraft>>({});
-  const [crewDraft, setCrewDraft] = useState<CrewDraft>({ ids: [], overtimeHours: 0 });
   const [error, setError] = useState<string | null>(null);
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [asked, setAsked] = useState(0);
-  /** The crew or some cuts were saved before the rest was refused: the register has to be read again on the way out. */
+  /** Some cuts were saved before the rest was refused: the register has to be read again on the way out. */
   const partlySaved = useRef(false);
 
   useEffect(() => {
@@ -102,7 +99,6 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
       if (!current) return;
       setLoaded({ entry, posted, cuts });
       setDraft(draftOf(entry));
-      setCrewDraft(crewDraftOf(entry));
       setCutDrafts(Object.fromEntries(cuts.map((c) => [c.id, cutDraftOf(c)])));
     };
     setError(null);
@@ -118,10 +114,8 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
 
   const kind = loaded ? kindOf(loaded.entry) : 'machine';
   const changedCuts = loaded?.cuts.filter((c) => cutChanged(c, cutDrafts[c.id])) ?? [];
-  const entryChanged = Boolean(editing && loaded && draft && (kind === 'cutting' ? changedCuts.length : changesOf(loaded.entry, draft).any));
-  const otherCrew = Boolean(editing && loaded && crewChanged(loaded.entry, crewDraft));
-  const changed = entryChanged || otherCrew;
-  const issues = !entryChanged || !loaded || !draft ? []
+  const changed = Boolean(editing && loaded && draft && (kind === 'cutting' ? changedCuts.length : changesOf(loaded.entry, draft).any));
+  const issues = !changed || !loaded || !draft ? []
     : kind === 'cutting' ? changedCuts.flatMap((c) => cutDraftIssues(c, cutDrafts[c.id]).map((text) => `${c.entryNumber}: ${text}`))
       : draftIssues(loaded.entry, draft, Boolean(loaded.posted));
 
@@ -144,20 +138,13 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
     setSaving(true);
     setError(null);
     let savedCuts = 0;
-    let crewSaved = false;
     try {
-      const { departmentId: department, shiftId, entryDate } = loaded.entry;
-      if (otherCrew) {
-        const shiftCrew = await saveCrew({ departmentId: department, shiftId, entryDate }, crewDraft.ids, crewDraft.overtimeHours);
-        crewSaved = true;
-        setLoaded((now) => now && { ...now, entry: { ...now.entry, shiftCrew } });
-      }
       if (kind === 'cutting') {
         for (const cut of changedCuts) {
           await apiService.put(`${CUTTING_URL}/${cut.id}`, cutUpdate(cut, cutDrafts[cut.id]));
           savedCuts += 1;
         }
-      } else if (entryChanged) {
+      } else {
         await apiService.put(`/production/entries/${entryId}`, updatePayload(loaded.entry, draft, loaded.posted, lookups.downtimeReasons));
       }
       message.success(`Changes to ${loaded.entry.entryNumber} saved.`);
@@ -166,13 +153,12 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
       const answer = (err as { response?: { status?: number } })?.response?.status;
       const reason = answer && answer < 502 ? formatApiError(err, 'The changes could not be saved. Nothing was changed.')
         : 'The server did not answer in time, so the changes may still be saved. Close this sheet and open the entry again before you save once more.';
-      setError([
-        crewSaved && 'The shift crew is saved.',
-        savedCuts ? `${savedCuts} of ${changedCuts.length} changed cuts are saved. The next one is not: ${reason}` : crewSaved ? `The entry itself is not: ${reason}` : reason,
-      ].filter(Boolean).join(' '));
+      setError(savedCuts ? `${savedCuts} of ${changedCuts.length} changed cuts are saved. The next one is not: ${reason}` : reason);
       // What is saved is the new starting point; the rest keeps what was typed.
-      if (savedCuts || crewSaved) partlySaved.current = true;
-      if (savedCuts) await readCuts(loaded.entry).then((cuts) => setLoaded((now) => now && { ...now, cuts })).catch(() => undefined);
+      if (savedCuts) {
+        partlySaved.current = true;
+        await readCuts(loaded.entry).then((cuts) => setLoaded((now) => now && { ...now, cuts })).catch(() => undefined);
+      }
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -223,31 +209,16 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
             <Fact label="Date">{showDate(entry.entryDate)}</Fact>
             <Fact label="Supervisor">{entry.supervisorName || 'Not recorded'}</Fact>
             <Fact label="Saved">{formatPktDateTime(new Date(entry.createdAt))}</Fact>
-            {!editing && (crew ? (
+            {/* Shifts saved with a crew count its people instead of the operators on the machines. */}
+            {crew && (
               <>
-                <Fact label="OT hours / person">{hoursText(crew.overtimeHours)}</Fact>
-                <Fact label="Total manpower OT">{Object.values(crewSum(crew.count, crew.overtimeHours)).join(' ')}</Fact>
-                <Fact label="Present shift crew (operators)" span="full" badge={operatorCount(crew.count)}>
+                <Fact label="Crew overtime">{manHours(crew.count * crew.overtimeHours)}</Fact>
+                <Fact label="Shift crew" span="full" badge={operatorCount(crew.count)}>
                   {crew.operators.map((m) => nameCode(m.name, m.code ?? undefined)).join(', ')}
                 </Fact>
               </>
-            ) : <Fact label="Present shift crew (operators)">{crew === null ? 'Not recorded' : 'Could not be read'}</Fact>)}
+            )}
           </div>
-          {editing && (crew === undefined ? <p className="fx-note">The shift crew could not be read. Open the entry again to change it.</p> : (
-            <div className="fx-form">
-              <Fact label="Present shift crew (operators)" span="half" fill={crewDraft.ids.length ? 'filled' : undefined}
-                badge={crewDraft.ids.length ? operatorCount(crewDraft.ids.length) : undefined}>
-                <CrewSelect lookups={lookups} departmentId={entry.departmentId} saved={crew?.operators} value={crewDraft.ids} disabled={saving}
-                  onChange={(ids) => setCrewDraft({ ...crewDraft, ids })} />
-                <p className="fx-note">The crew belongs to the whole shift, so a change here counts for all its entries.</p>
-              </Fact>
-              <Fact label="OT hours / person">
-                <QuantityInput aria-label="Overtime hours per person" precision={2} max={12} disabled={saving || !crewDraft.ids.length}
-                  value={crewDraft.overtimeHours} onChange={(hours) => setCrewDraft({ ...crewDraft, overtimeHours: hours ?? 0 })} />
-              </Fact>
-              <Fact label="Total manpower OT"><CrewTotal count={crewDraft.ids.length} hours={crewDraft.overtimeHours} /></Fact>
-            </div>
-          ))}
         </section>
 
         <section className="fx-glass fx-panel fx-stack" aria-label="Output">
@@ -298,14 +269,15 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
                   filterOption={(text, option) => String(option?.value).toLowerCase().includes(text.trim().toLowerCase())}
                   onChange={(operator) => patchRow({ operator: operator ?? '' })} />
               </Fact>
+              <Fact label="OT (hrs)" fill={batch ? undefined : 'filled'}>
+                {batch ? <div className="fx-readout"><strong>{hoursText(row.overtimeHours)}</strong></div> : (
+                  <QuantityInput aria-label="Overtime hours" precision={2} max={Math.max(MAX_OVERTIME, row.overtimeHours)} value={row.overtimeHours}
+                    onChange={(hours) => patchRow({ overtimeHours: hours ?? 0 })} />
+                )}
+              </Fact>
               <Fact label="Running hours" fill={batch ? undefined : fillOf(running !== null)}>
                 {batch ? <div className="fx-readout"><strong>{hoursText(running)}</strong></div> : (
                   <QuantityInput aria-label="Running hours" precision={2} max={24} value={running} onChange={(hours) => setDraft({ ...values, running: hours })} />
-                )}
-              </Fact>
-              <Fact label={overtimeLabel(kind)} fill={batch ? undefined : 'filled'}>
-                {batch ? <div className="fx-readout"><strong>{hoursText(values.overtime)}</strong></div> : (
-                  <QuantityInput aria-label={overtimeLabel(kind)} precision={2} max={16} value={values.overtime} onChange={(hours) => setDraft({ ...values, overtime: hours ?? 0 })} />
                 )}
               </Fact>
             </div>
@@ -313,8 +285,8 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
           {!editing && (
             <div className="fx-facts">
               <Fact label={batch ? 'Packed by' : 'Operator'}>{entry.operatorName || 'Not recorded'}</Fact>
+              <Fact label="OT (hrs)">{hoursText(entryOvertimeHours(entry))}</Fact>
               <Fact label="Running hours">{hoursText(entry.runningHours)}</Fact>
-              <Fact label={overtimeLabel(kind)}>{hoursText(entryOvertimeHours(entry))}</Fact>
               <Fact label="Output store">{entry.warehouse?.name ?? 'Not recorded'}</Fact>
             </div>
           )}
@@ -493,7 +465,7 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
             <p className={`fx-dock-status${attempted && issues.length ? ' fx-bad' : ''}`} role="status">
               {!entry ? null
                 : !editing ? `Last changed ${formatPktDateTime(new Date(entry.updatedAt))}`
-                  : saving ? (entryChanged ? 'Saving. Stock is being adjusted.' : 'Saving the shift crew.')
+                  : saving ? 'Saving. Stock is being adjusted.'
                     : attempted && issues.length ? `${issues.length} ${issues.length === 1 ? 'point needs' : 'points need'} your attention.`
                       : changed ? 'You have unsaved changes.' : 'No changes yet.'}
             </p>

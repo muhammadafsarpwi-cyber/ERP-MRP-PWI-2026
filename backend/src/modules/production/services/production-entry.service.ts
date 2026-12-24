@@ -2812,12 +2812,13 @@ addToDept(org, {
    * Every check and lookup of a new entry, without writing anything: division
    * scope, scrap rules, machine target, organisation, duplicates and stores.
    * `withoutNumber` leaves `entryNumber` empty for a caller that numbers its
-   * entries itself (see `assignEntryNumbers`).
+   * entries itself (see `assignEntryNumbers`). `overtimeStated` keeps an
+   * overtime of 0 that was entered as such, instead of deriving it.
    */
   async prepareEntry(
     dto: CreateProductionEntryDto,
     caller: ProductionEntryCaller,
-    options: { withoutNumber?: boolean } = {},
+    options: { withoutNumber?: boolean; overtimeStated?: boolean } = {},
   ): Promise<PreparedProductionEntry> {
     const { companyId, userId, allowedDivisionIds, actor } = caller;
     // §19 — never trust a client-supplied division id.
@@ -2940,14 +2941,16 @@ addToDept(org, {
       const match = dto.remarks?.match(/OT:\s*(\d+(?:\.\d+)?)\s*h/i);
       if (match) {
         ot = Number(match[1]);
-      } else {
+      } else if (!options.overtimeStated) {
         // PHASE 4 — derived OT counts TOTAL duty hours (running + downtime),
         // so a breakdown hour never eats overtime. See deriveOvertime().
         ot = this.deriveOvertime(dto.runningHours, dto.downtimeHours, resolved.plannedHours);
       }
     }
     const is12h = Number(resolved.plannedHours || 0) >= 12;
-    const totalPlanned = is12h ? (8 + ot) : ((resolved.plannedHours > 0) ? (resolved.plannedHours + ot) : 0);
+    // A machine of a 12-hour shift that states its overtime may run all 12 hours, whatever part of them is overtime.
+    const totalPlanned = is12h ? Math.max(options.overtimeStated ? resolved.plannedHours : 0, 8 + ot)
+      : ((resolved.plannedHours > 0) ? (resolved.plannedHours + ot) : 0);
     const effectiveRunning = (totalPlanned > 0 && dto.downtimeHours > 0 && (dto.runningHours + dto.downtimeHours > totalPlanned))
       ? this.round2(Math.max(0, totalPlanned - dto.downtimeHours))
       : dto.runningHours;
@@ -3315,18 +3318,22 @@ addToDept(org, {
       );
     }
 
+    const is12h = Number(resolved.plannedHours || 0) >= 12;
+    // A 12-hour shift without overtime was entered that way on the machine: a later edit must not turn it into 4 hours.
+    const keepsNoOvertime = is12h && merged.shiftId === entry.shiftId;
     if (ot <= 0) {
       const match = (dto.remarks ?? entry.remarks)?.match(/OT:\s*(\d+(?:\.\d+)?)\s*h/i);
       if (match) {
         ot = Number(match[1]);
-      } else {
+      } else if (!keepsNoOvertime) {
         // PHASE 4 — same canonical rule as create: duty (running + downtime)
         // minus the shift's planned hours. Breakdown must not reduce OT.
         ot = this.deriveOvertime(merged.runningHours, merged.downtimeHours, resolved.plannedHours);
       }
     }
-    const is12h = Number(resolved.plannedHours || 0) >= 12;
-    const totalPlanned = is12h ? (8 + ot) : ((resolved.plannedHours > 0) ? (resolved.plannedHours + ot) : 0);
+    // Up to the 12 hours of the shift the entry holds what was recorded, whatever part of it is overtime.
+    const recordedHours = Math.min(resolved.plannedHours, this.round2(merged.runningHours + merged.downtimeHours));
+    const totalPlanned = is12h ? Math.max(8 + ot, recordedHours) : ((resolved.plannedHours > 0) ? (resolved.plannedHours + ot) : 0);
     const effectiveRunning = (totalPlanned > 0 && merged.downtimeHours > 0 && (merged.runningHours + merged.downtimeHours > totalPlanned))
       ? this.round2(Math.max(0, totalPlanned - merged.downtimeHours))
       : merged.runningHours;

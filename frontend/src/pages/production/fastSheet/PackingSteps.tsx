@@ -217,7 +217,7 @@ const StockBar: React.FC<{ part: PartUse }> = ({ part: { available, needed, othe
   );
 };
 
-export const PackQuantityStep: React.FC<StepProps & { attempted: boolean }> = ({ sheet, attempted }) => {
+export const PackQuantityStep: React.FC<StepProps & { attempted: boolean; /** The OT field of the shift. */ overtime: React.ReactNode }> = ({ sheet, attempted, overtime }) => {
   const { openViews, issues, totals, numberOf } = sheet;
 
   const row = (view: PackView) => {
@@ -277,6 +277,7 @@ export const PackQuantityStep: React.FC<StepProps & { attempted: boolean }> = ({
     <section className="fx-stack" aria-label="Cartons">
       <div className="fx-bar">
         <p className="fx-note">Type the full cartons and press Enter to move to the next batch. Gross, pieces and weight follow.</p>
+        {overtime}
         {totals.cartons > 0 && (
           <p className="fx-note" role="status">
             Sheet total: <strong className="fx-sum">{cartons(totals.cartons)}, {gross(totals.gross)}, {pieces(totals.pieces)}, {kilos(totals.weightKg)}</strong>

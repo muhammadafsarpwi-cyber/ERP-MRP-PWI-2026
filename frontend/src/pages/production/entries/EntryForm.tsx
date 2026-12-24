@@ -1203,7 +1203,10 @@ const EntryForm: React.FC<EntryFormProps> = ({
   // A 12-hour shift represents standard 8h duty + 4h built-in OT (total 12h gross, NOT 16h!).
   // Any extra overtime beyond 4h (e.g. 5h OT) increases total available (8h + 5h = 13h).
   // For an 8-hour shift, regular duty is 8h with 0 default OT (total 8h + manual OT).
-  const totalAvailableHours = is12HourShift ? (8 + overtimeHours) : (plannedHours + overtimeHours);
+  // A saved machine entry may have run all 12 hours with less overtime, or none.
+  const totalAvailableHours = is12HourShift
+    ? Math.max(mode === 'edit' && entry?.machineId ? plannedHours : 0, 8 + overtimeHours)
+    : (plannedHours + overtimeHours);
 
   // ── Downtime entry mode: AUTO (Running is input, Downtime derived) or
   //    MANUAL (Downtime entries are input, Running derived). Both keep the

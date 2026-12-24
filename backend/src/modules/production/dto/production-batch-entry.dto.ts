@@ -94,6 +94,13 @@ export class ProductionBatchMachineDto {
   @MaxLength(255)
   operatorName!: string;
 
+  /** How long this machine ran past its shift. A 0 stays 0, also on a 12-hour shift. Left out: the sheet's `overtimeHours` counts. */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(12)
+  overtimeHours?: number;
+
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(4, { message: 'A maximum of 4 production items per machine is allowed' })
@@ -143,7 +150,7 @@ export class SaveShiftCrewDto extends ProductionBatchContextQueryDto {
 
 /** One department's shift: a shared header and one entry per running machine. */
 export class CreateProductionBatchDto extends ProductionBatchContextQueryDto {
-  /** Overtime per person, which is also how long each machine ran past its duty hours. */
+  /** Overtime of every machine that states none of its own, and of each crew member. */
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

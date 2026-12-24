@@ -188,7 +188,7 @@ const CoilBar: React.FC<{ view: CutView }> = ({ view: { netMetres, scrapMetres, 
   );
 };
 
-export const CutQuantityStep: React.FC<StepProps & { attempted: boolean }> = ({ sheet, attempted }) => {
+export const CutQuantityStep: React.FC<StepProps & { attempted: boolean; /** The OT field of the shift. */ overtime: React.ReactNode }> = ({ sheet, attempted, overtime }) => {
   const { data, openViews, issues, numberOf } = sheet;
   if (!data) return null;
   const operators = [...new Set(data.operators.map((o) => o.name))].map((value) => ({ value }));
@@ -269,6 +269,7 @@ export const CutQuantityStep: React.FC<StepProps & { attempted: boolean }> = ({ 
     <section className="fx-stack" aria-label="Cut quantities and scrap">
       <div className="fx-bar">
         <p className="fx-note">Type the good pieces and press Enter to move to the next cut. Metres, weight and the coil that is left follow.</p>
+        {overtime}
         <FxButton size="small" tone="slate" icon={<UserOutlined />} disabled={!operator || !withoutOperator.length}
           title="Fills empty operators with the first one entered"
           onClick={() => withoutOperator.forEach((v) => sheet.patch(v.cut.key, { operator }))}>
