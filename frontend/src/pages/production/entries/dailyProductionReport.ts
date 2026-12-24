@@ -735,8 +735,8 @@ const round4 = (n: number): number => Math.round(n * 10000) / 10000;
  * entirely when the shift had no downtime, and the operator's logged remark
  * is appended last so the cause is auditable on paper.
  *
- * `available` is `Shift Planned + Overtime` (0 when the row carries no shift
- * plan); `running`/`downtime` are the figures already resolved against it by
+ * `available` is `Shift Planned + Overtime`, where a 12-hour shift already holds
+ * its overtime (0 when the row carries no shift plan); `running`/`downtime` are the figures already resolved against it by
  * `effectiveRunning` / `effectiveDowntime`, so the printed percentage is the
  * share of the AVAILABLE hours the machine actually ran.
  */
@@ -1176,7 +1176,8 @@ export function buildDailyProductionReport(
     // falling back to the stored column when the row carries no shift plan.
     const running = effectiveRunning(storedRunning, downtime, planned, ot);
     const downShown = effectiveDowntime(storedRunning, downtime, planned, ot);
-    const available = planned > 0 ? round2(planned + Math.max(0, ot)) : 0;
+    // What the shift holds without any stop. The 12 hours of a long shift already include its overtime.
+    const available = planned > 0 ? effectiveRunning(storedRunning, 0, planned, ot) : 0;
 
     /* --- PRO-RATA TARGET + the achievement that rides on it -----
      * `target` is the DYNAMIC operational target: the LOCKED planned hourly
