@@ -10,3 +10,4 @@ export { BatchCostingService } from './batch-costing.service';
 export { ProductionReworkReturnService, CreateReworkReturnDto, UpdateReworkReturnStatusDto, ReworkReturnFilterQuery } from './production-rework-return.service';
 export { CuttingPackingService } from './cutting-packing.service';
 export { ProductionBatchEntryService } from './production-batch-entry.service';
+export { ShiftCrewService } from './shift-crew.service';

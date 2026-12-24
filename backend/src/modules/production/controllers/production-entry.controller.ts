@@ -536,7 +536,7 @@ export class ProductionEntryController {
   @ApiOperation({ summary: 'Get a daily production entry by ID' })
   async findOne(@Param('id', ParseUUIDPipe) id: string, @Req() req: any) {
     const companyId = this.getCompanyId(req);
-    const entry = await this.entryService.findOne(id, companyId, this.divisions(req));
+    const entry = await this.entryService.findOneWithCrew(id, companyId, this.divisions(req));
     return { success: true, data: entry };
   }
 

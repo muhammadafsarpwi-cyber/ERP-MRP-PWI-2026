@@ -16,7 +16,8 @@ import apiService from '../../../services/api';
  *   row 4  legacy row whose OT exists only in remarks (`OT: 3h`)        →  3h
  *   row 5  running 11h on a 12h planned shift                           →  0h  (pre-fix display: 3h)
  *
- * Expected KPI total = expected sum of the OT column = 5h.
+ * Expected OT column = 5 machine hours. All rows are one operator on one date, who
+ * worked their longest overtime once: expected KPI total = 3 Man-Hrs.
  * The pre-fix display rule (column → remarks → runningHours - 8) totalled 12h,
  * which is exactly the reported KPI-vs-table disagreement.
  */
@@ -153,12 +154,12 @@ const otCellValue = (text: string) => (text === '—' || text === '' ? 0 : parse
 const kpiOvertime = () => {
   const card = document.querySelector('[data-testid="kpi-total-overtime"]');
   expect(card).toBeTruthy();
-  const match = ((card as HTMLElement).textContent || '').match(/(-?\d+(?:\.\d+)?)\s*h/);
+  const match = ((card as HTMLElement).textContent || '').match(/(-?\d+(?:\.\d+)?)\s*Man-Hrs/);
   expect(match).toBeTruthy();
   return parseFloat((match as RegExpMatchArray)[1]);
 };
 
-describe('Phase 3 — Production Entries overtime: KPI and table use one definition', () => {
+describe('Phase 3 — Production Entries overtime: the table shows machines, the KPI people', () => {
   it('renders the canonical OT for every row (no runningHours - 8 derivation)', async () => {
     mockApi();
     renderList();
@@ -166,14 +167,14 @@ describe('Phase 3 — Production Entries overtime: KPI and table use one definit
     expect(otCells()).toEqual(['2h', '—', '—', '3h', '—']);
   });
 
-  it('totals match: KPI overtime === sum of the OT column', async () => {
+  it('counts an operator once a day in the KPI, however many machines the OT column lists', async () => {
     mockApi();
     renderList();
     await waitForRows();
 
     const columnTotal = otCells().map(otCellValue).reduce((s, v) => s + v, 0);
     expect(columnTotal).toBe(5);
-    expect(kpiOvertime()).toBe(columnTotal);
+    expect(kpiOvertime()).toBe(3);
 
     // A >8h running entry contributes 0h to BOTH the column and the KPI, so the
     // total can no longer reach the pre-fix 12h.

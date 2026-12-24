@@ -50,6 +50,13 @@ export function Pills<T extends string>({ label, options, value, size, disabled,
   );
 }
 
+/** Name of a field, with a small count at its end when there is something to count. */
+export const FieldLabel: React.FC<{ badge?: string; children: React.ReactNode }> = ({ badge, children }) => (
+  <span className="fx-label" data-counted={badge ? true : undefined}>
+    {children}{badge && <span className="fx-badge" data-tone="success">{badge}</span>}
+  </span>
+);
+
 /** Marks a required field: soft red while empty, soft green once filled. Undefined leaves an optional field plain. */
 export type Fill = 'empty' | 'filled' | undefined;
 export const fillOf = (filled: unknown): Fill => (filled ? 'filled' : 'empty');

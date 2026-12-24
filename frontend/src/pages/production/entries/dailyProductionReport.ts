@@ -12,7 +12,7 @@ import {
  * are EXACTLY the figures the on-screen grid and its KPIs render. */
 import { effectiveDowntime, effectiveRunning } from './downtimeHours';
 import { shiftPlanHours } from './packingHours';
-import { entryOvertimeHours } from './overtimeHours';
+import { crewText, entryOvertimeHours, machineRunText, manHours, manpowerOvertime, type ShiftCrew } from './overtimeHours';
 import { isHandPackingRow, shiftLabelParts } from '../shiftLabel';
 import {
   DEFAULT_DAILY_PRODUCTION_REPORT_TEMPLATE,
@@ -281,6 +281,10 @@ export function isMultiItemLine(line: NestedLineHost | null | undefined): boolea
 
 export interface ReportRowSource {
   entryDate?: string;
+  departmentId?: string | null;
+  shiftId?: string | null;
+  /** Who worked the entry's shift. Overtime totals count these people, not the machines. */
+  shiftCrew?: ShiftCrew | null;
   division?: { name?: string; divisionCode?: string } | null;
   department?: { name?: string; departmentCode?: string } | null;
   shift?: {
@@ -295,7 +299,7 @@ export interface ReportRowSource {
   machine?: { machineCode?: string; name?: string } | null;
   machineNo?: string;
   /** Set on a consolidated Spoke Packing entry. */
-  packingBatches?: unknown[];
+  packingBatches?: ReportRowSource[];
   operatorName?: string;
   item?: {
     name?: string;
@@ -530,8 +534,10 @@ export interface ReportLine {
   shiftKind: ShiftKind;
   /** Cartons packed. Spoke Packing only; Control Cable packs in coils. */
   cartons?: number | null;
-  /** Overtime hours (canonical `overtime_hours` → legacy remarks fallback). */
+  /** Overtime hours (canonical `overtime_hours` → legacy remarks fallback): how long this machine ran extra. */
   ot: number;
+  /** The entry behind the line. Man-hours of several lines are worked out from it. */
+  source: ReportRowSource;
   rejection: number;
   rejectionKg: number | null;
   /** `Rejection KG / (Actual KG + Rejection KG) × 100`, 2 decimals — the same
@@ -561,7 +567,7 @@ export interface ReportTotals {
   target: number;
   actual: number;
   actualKg: number;
-  /** Σ overtime hours. */
+  /** Man-hours of overtime (`manpowerOvertime`), never the sum of the lines' machine hours. */
   ot: number;
   rejection: number;
   rejectionKg: number;
@@ -1016,7 +1022,6 @@ function addLine(acc: { totals: ReportTotals; machines: Set<string> }, line: Rep
   acc.totals.target += line.target;
   acc.totals.actual += line.actual;
   acc.totals.actualKg += line.actualKg ?? 0;
-  acc.totals.ot += line.ot;
   acc.totals.rejection += line.rejection;
   acc.totals.rejectionKg += line.rejectionKg ?? 0;
   acc.totals.processScrapKg += line.processScrapKg ?? 0;
@@ -1024,9 +1029,9 @@ function addLine(acc: { totals: ReportTotals; machines: Set<string> }, line: Rep
   acc.totals.machines = acc.machines.size;
 }
 
-function finishTotals(totals: ReportTotals): ReportTotals {
+function finishTotals(totals: ReportTotals, lines: ReportLine[]): ReportTotals {
   totals.actualKg = round4(totals.actualKg);
-  totals.ot = round2(totals.ot);
+  totals.ot = manpowerOvertime(lines.map((l) => l.source)).manHours;
   totals.rejection = Math.round(totals.rejection);
   totals.rejectionKg = round4(totals.rejectionKg);
   totals.processScrapKg = round4(totals.processScrapKg);
@@ -1203,6 +1208,7 @@ export function buildDailyProductionReport(
       achievement,
       status: blank(statusOf(row)) || '—',
       ot,
+      source: row,
       shift: shiftParts?.name ?? '—',
       shiftTime: shiftParts?.window || '-',
       shiftKind: handPacking && shiftParts?.name === 'General Shift' ? 'DAY' : shiftKind,
@@ -1287,13 +1293,13 @@ export function buildDailyProductionReport(
         kind,
         label: kind === 'DAY' ? 'Day Shift' : 'Night Shift',
         lines: groupLines,
-        totals: finishTotals(acc.totals),
+        totals: finishTotals(acc.totals, groupLines),
       });
     }
 
     const acc = { totals: emptyTotals(1), machines: new Set<string>() };
     for (const line of lines) addLine(acc, line);
-    return { name, lines, shiftGroups, totals: finishTotals(acc.totals) };
+    return { name, lines, shiftGroups, totals: finishTotals(acc.totals, lines) };
   });
 
   /* --- grand totals ----------------------------------------------- */
@@ -1301,7 +1307,7 @@ export function buildDailyProductionReport(
   for (const section of sections) {
     for (const line of section.lines) addLine(grandAcc, line);
   }
-  const grand = finishTotals(grandAcc.totals);
+  const grand = finishTotals(grandAcc.totals, sections.flatMap((s) => s.lines));
 
   /* --- header ------------------------------------------------------ */
   const dates = [...new Set(sections.flatMap((s) => s.lines.map((l) => l.date)).filter(Boolean))].sort(compareMachineNo);
@@ -1458,7 +1464,8 @@ export function reportTotalText(
   switch (key) {
     case 'target': return formatNumber(totals.target, 2);
     case 'actual': return formatNumber(totals.actual, 2);
-    case 'ot': return totals.ot > 0 ? `${formatNumber(totals.ot, 2)}h` : '—';
+    // Shorter than `Man-Hrs`: the OT column is 4% wide, and this wraps onto two whole lines.
+    case 'ot': return totals.ot > 0 ? `${formatNumber(totals.ot, 2)} Man-h` : '—';
     case 'achievement': {
       if (totals.achievement == null) return '—';
       const base = `${totals.achievement.toFixed(1)}%`;
@@ -2436,7 +2443,8 @@ function csvTotalCell(totals: ReportTotals, key: ReportColumnKey): string {
   switch (key) {
     case 'target': return csvNum(totals.target);
     case 'actual': return csvNum(totals.actual);
-    case 'ot': return csvNum(totals.ot);
+    // The lines hold machine hours, so the total names its own unit.
+    case 'ot': return totals.ot > 0 ? csvQuote(manHours(totals.ot)) : csvNum(0);
     case 'achievement': {
       if (totals.achievement == null) return '';
       const tone = achievementTone(totals.achievement);
@@ -2543,13 +2551,25 @@ function outputLines(lines: ReportLine[]): string[] {
   });
 }
 
-/** Weight, rejection, process scrap and overtime. Empty figures are left out. */
-function detailLines(lines: ReportLine[]): string[] {
+/** `Overtime: 20 Man-Hrs · 5 Operators @ 4h`, then how long the machines ran extra when that is another figure. */
+function overtimeLines(lines: ReportLine[]): string[] {
+  const overtime = manpowerOvertime(lines.map((l) => l.source));
+  const machineRun = machineRunText(overtime);
+  return [
+    overtime.manHours > 0 ? `Overtime: ${[manHours(overtime.manHours), crewText(overtime)].filter(Boolean).join(' · ')}` : '',
+    machineRun ? `Machine extra run: ${machineRun}` : '',
+  ];
+}
+
+/**
+ * Weight, rejection, process scrap and overtime. Empty figures are left out.
+ * `machine`: one machine of a department whose man-hours stand in its summary, so only its own extra run is told.
+ */
+function detailLines(lines: ReportLine[], machine = false): string[] {
   const sum = (pick: (l: ReportLine) => number | null | undefined) => lines.reduce((total, l) => total + (pick(l) ?? 0), 0);
   const kg = sum((l) => l.actualKg);
   const rejectionKg = sum((l) => l.rejectionKg);
   const scrapKg = sum((l) => l.processScrapKg);
-  const ot = sum((l) => l.ot);
   const uoms = new Set(lines.map((l) => (l.uom || 'PCS').toUpperCase()));
   const uom = uoms.size === 1 ? [...uoms][0] : '';
   const rejection = [
@@ -2560,7 +2580,8 @@ function detailLines(lines: ReportLine[]): string[] {
     kg > 0 && uom !== 'KG' ? `Weight: ${formatNumber(kg, 2)} KG` : '',
     rejection ? `Rejection: ${rejection}` : '',
     scrapKg > 0 ? `Process scrap: ${formatNumber(scrapKg, 2)} KG` : '',
-    ot > 0 ? `Overtime: ${formatNumber(ot, 2)}h` : '',
+    ...(!machine ? overtimeLines(lines)
+      : lines[0].ot > 0 && !isHandPackingRow(lines[0].source) ? [`Machine extra run: ${formatNumber(lines[0].ot, 2)}h`] : []),
   ].filter(Boolean);
 }
 
@@ -2650,7 +2671,7 @@ export function buildDailyProductionWhatsApp(
           line.operator && line.operator !== '—' ? `Operator: ${line.operator}` : '',
           itemName ? `Item: ${itemName}${line.itemCode ? ` _${line.itemCode}_` : ''}` : '',
           ...outputLines([line]),
-          ...detailLines([line]),
+          ...detailLines([line], !single && (mode === 'full' || section.lines.length > 1)),
           includeRuntime && line.runtime && line.runtime !== '—' ? `Runtime: ${line.runtime}` : '',
         ].filter(Boolean));
 
@@ -2851,16 +2872,15 @@ function machineLines(lines: ReportLine[]): string[] {
   });
 }
 
-/** `Downtime: 1.5h (Wire jam)` and `Overtime: 2h`; hours that are zero are left out. */
+/** `Downtime: 1.5h (Wire jam)` and the overtime lines; hours that are zero are left out. */
 function hoursLines(lines: ReportLine[]): string[] {
   const downtime = lines.reduce((sum, l) => sum + (l.downtime ?? 0), 0);
-  const overtime = lines.reduce((sum, l) => sum + l.ot, 0);
   const reasons = [...new Set(lines.filter((l) => (l.downtime ?? 0) > 0)
     .flatMap((l) => l.downtimeReasons ?? []))];
   const more = reasons.length > 2 ? ` +${reasons.length - 2} more` : '';
   return [
     downtime > 0 ? `Downtime: ${formatNumber(downtime, 2)}h${reasons.length > 0 ? ` (${reasons.slice(0, 2).join(', ')}${more})` : ''}` : '',
-    overtime > 0 ? `Overtime: ${formatNumber(overtime, 2)}h` : '',
+    ...overtimeLines(lines),
   ].filter(Boolean);
 }
 

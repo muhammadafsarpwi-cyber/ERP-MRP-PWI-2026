@@ -37,6 +37,7 @@ import {
   ProductionReworkReturnService,
   CuttingPackingService,
   ProductionBatchEntryService,
+  ShiftCrewService,
 } from './services';
 import {
   ProductionOrderController,
@@ -131,6 +132,7 @@ import { MachineToolingModule } from '../machine-tooling/machine-tooling.module'
     ProductionReworkReturnService,
     CuttingPackingService,
     ProductionBatchEntryService,
+    ShiftCrewService,
   ],
   exports: [
     ProductionOrderService,

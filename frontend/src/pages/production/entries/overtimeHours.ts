@@ -1,4 +1,5 @@
-import { toNum } from '../../../utils/numberFormat';
+import { formatNumber, toNum } from '../../../utils/numberFormat';
+import { isHandPackingRow } from '../shiftLabel';
 
 /**
  * PHASE 3/4 — CANONICAL OVERTIME (OT) DEFINITION
@@ -65,6 +66,11 @@ import { toNum } from '../../../utils/numberFormat';
  * priority) so a legacy row whose OT exists only in remarks is reported in the
  * KPI *and* the table — never in one and not the other. The backend KPI
  * expression `OVERTIME_SUM_SQL` implements this identical rule in SQL.
+ *
+ * ONE ENTRY VERSUS A TOTAL
+ *   The rule above is one MACHINE's extra run. It is never summed into overtime
+ *   of people: 9 plating barrels that ran 8 h longer with 5 operators are 40
+ *   man-hours, not 72. Every total goes through `manpowerOvertime` below.
  */
 
 /** Matches `OT: 2h` / `OT: 2.5 h` (case-insensitive) in a remarks string. */
@@ -90,15 +96,157 @@ export function entryOvertimeHours(row?: OvertimeSource | null): number {
   return legacy > 0 ? legacy : 0;
 }
 
-/** Canonical overtime summed over a row set (KPI fallback + tests). */
+/** Overtime recorded on the rows, machine by machine. NOT a figure of people: see `manpowerOvertime`. */
 export function sumOvertime(rows?: readonly OvertimeSource[] | null): number {
   return (rows ?? []).reduce((total, row) => total + entryOvertimeHours(row), 0);
 }
 
+// ─── Overtime of people ──────────────────────────────────────────────────────
+
+/** The people who worked one department's shift. `overtimeHours` is what each of them worked. */
+export interface ShiftCrew {
+  operators: Array<{ id: string; name: string; code?: string | null }>;
+  count: number;
+  overtimeHours: number;
+}
+
+/** What an entry says about who worked overtime. */
+export interface ManpowerSource extends OvertimeSource {
+  entryDate?: string;
+  departmentId?: string | null;
+  shiftId?: string | null;
+  department?: { name?: string } | null;
+  shift?: { name?: string | null } | null;
+  machineNo?: string;
+  machine?: { name?: string; machineCode?: string } | null;
+  operatorName?: string;
+  /** Crew of the entry's shift, the same on every entry of it. */
+  shiftCrew?: ShiftCrew | null;
+  /** The batches behind a consolidated packing entry. */
+  packingBatches?: ManpowerSource[];
+}
+
+/** One person on one date. */
+interface PersonDay {
+  person: string;
+  operatorName: string;
+  entryDate: string;
+  departmentName: string;
+  /** Hours by shift. */
+  crewHours: Map<string, number>;
+  entryHours: number;
+  entriesCount: number;
+  machines: Set<string>;
+}
+
+const UNKNOWN_OPERATOR = 'Unknown Operator';
+const round2 = (value: number) => Math.round(value * 100) / 100;
+const cleanName = (name?: string | null) => (name ?? '').trim().replace(/\s+/g, ' ');
+
 /**
- * Daily operator rollup representation after collapsing multi-machine entries
- * for a single operator on the same date.
+ * THE overtime rule. A shift with a crew counts crew x hours per person, once.
+ * In any other shift an operator counts once per date at their highest figure,
+ * whatever number of machines they ran; an entry without an operator counts by itself.
+ * Someone in the crews of two departments on one shift worked that shift once.
+ *
+ * MUST stay equivalent to manpowerOvertime() in
+ * backend/src/modules/production/services/shift-crew.util.ts.
  */
+function personDays(rows: readonly ManpowerSource[]): PersonDay[] {
+  const entries = rows.flatMap((row) => (row.packingBatches?.length ? row.packingBatches : [row]));
+  // A crew member who also has entries elsewhere that day is one person.
+  const idByName = new Map<string, string>();
+  for (const { shiftCrew } of entries) {
+    for (const { id, name } of shiftCrew?.operators ?? []) {
+      const key = cleanName(name).toLowerCase();
+      if (!idByName.has(key)) idByName.set(key, id);
+    }
+  }
+
+  const days = new Map<string, PersonDay>();
+  entries.forEach((entry, index) => {
+    const entryDate = entry.entryDate || 'Unknown';
+    const machine = (entry.machine?.name || entry.machineNo || '').trim();
+    const dayOf = (person: string, operatorName: string) => {
+      const key = `${person}|${entryDate}`;
+      const day = days.get(key) ?? {
+        person, operatorName, entryDate, departmentName: entry.department?.name || '—', crewHours: new Map(), entryHours: 0, entriesCount: 0, machines: new Set<string>(),
+      };
+      days.set(key, day);
+      day.entriesCount += 1;
+      if (machine) day.machines.add(machine);
+      return day;
+    };
+
+    const crew = entry.shiftCrew;
+    if (crew?.operators.length) {
+      if (!(crew.overtimeHours > 0)) return;
+      const shift = String(entry.shiftId ?? entry.shift?.name);
+      for (const member of crew.operators) {
+        const day = dayOf(member.id, cleanName(member.name));
+        day.crewHours.set(shift, Math.max(day.crewHours.get(shift) ?? 0, crew.overtimeHours));
+      }
+      return;
+    }
+    const hours = entryOvertimeHours(entry);
+    if (!(hours > 0)) return;
+    const name = cleanName(entry.operatorName);
+    const day = dayOf(name ? idByName.get(name.toLowerCase()) ?? name.toLowerCase() : `entry:${index}`, name || UNKNOWN_OPERATOR);
+    day.entryHours = Math.max(day.entryHours, hours);
+  });
+  return [...days.values()];
+}
+
+const hoursOf = (day: PersonDay) => Math.max([...day.crewHours.values()].reduce((sum, h) => sum + h, 0), day.entryHours);
+const isNamed = (day: PersonDay) => !day.person.startsWith('entry:');
+
+export interface ManpowerOvertime {
+  manHours: number;
+  /** People who worked overtime. */
+  operators: number;
+  /** Hours per person when everyone worked the same, so `operators x perPerson = manHours`; else null. */
+  perPerson: number | null;
+  /** Extra run of the machines, each once per date and shift. A packing batch is not a machine. */
+  machineHours: number;
+  machines: number;
+}
+
+export function manpowerOvertime(rows: readonly ManpowerSource[]): ManpowerOvertime {
+  const days = personDays(rows);
+  const people = new Map<string, number>();
+  for (const day of days.filter(isNamed)) people.set(day.person, (people.get(day.person) ?? 0) + hoursOf(day));
+
+  const machineSlots = new Map<string, { machine: string; hours: number }>();
+  for (const row of rows) {
+    const machine = row.machine?.machineCode || row.machineNo?.trim();
+    const hours = entryOvertimeHours(row);
+    if (!machine || !(hours > 0) || isHandPackingRow(row)) continue;
+    const key = `${machine}|${row.entryDate}|${row.shiftId ?? row.shift?.name}`;
+    machineSlots.set(key, { machine, hours: Math.max(machineSlots.get(key)?.hours ?? 0, hours) });
+  }
+
+  const each = [...people.values()].map(round2);
+  return {
+    manHours: round2(days.reduce((sum, day) => sum + hoursOf(day), 0)),
+    operators: people.size,
+    perPerson: each.length && days.every(isNamed) && each.every((hours) => hours === each[0]) ? each[0] : null,
+    machineHours: round2([...machineSlots.values()].reduce((sum, m) => sum + m.hours, 0)),
+    machines: new Set([...machineSlots.values()].map((m) => m.machine)).size,
+  };
+}
+
+export const manHours = (hours: number) => `${formatNumber(hours, 2)} ${hours === 1 ? 'Man-Hr' : 'Man-Hrs'}`;
+export const operatorCount = (count: number) => `${formatNumber(count, 0)} ${count === 1 ? 'Operator' : 'Operators'}`;
+
+/** `5 Operators @ 4h`; without the hours when they differ from person to person. */
+export const crewText = ({ operators, perPerson }: Pick<ManpowerOvertime, 'operators' | 'perPerson'>) => (operators
+  ? `${operatorCount(operators)}${perPerson === null ? '' : ` @ ${formatNumber(perPerson, 2)}h`}` : '');
+
+/** `36h (9 machines)`; empty when the machines ran no longer than the people worked. */
+export const machineRunText = ({ manHours: people, machineHours, machines }: ManpowerOvertime) => (
+  machineHours > 0 && machineHours !== people ? `${formatNumber(machineHours, 2)}h (${machines} ${machines === 1 ? 'machine' : 'machines'})` : '');
+
+/** One person's overtime on one date. */
 export interface OperatorDailyRollup {
   operatorName: string;
   entryDate: string;
@@ -109,98 +257,30 @@ export interface OperatorDailyRollup {
 }
 
 export interface AggregatedOvertimeResult {
-  /** True de-duplicated overtime hours across all unique operators and dates */
+  /** Man-hours of overtime in the period */
   trueTotalOvertime: number;
-  /** Number of unique operators active in the period */
+  /** Number of people who worked overtime in the period */
   uniqueOperatorsCount: number;
-  /** Average overtime hours per unique active operator */
+  /** Average overtime hours per person */
   avgOtPerOperator: number;
-  /** Grouped entries per operator and date with MAX overtime */
-  operatorDayMap: Map<string, OperatorDailyRollup>;
   /** Array of operator rollups for charting and reporting */
   detailedBreakdown: OperatorDailyRollup[];
 }
 
-/**
- * Aggregates production entries by Operator Name and Date to eliminate
- * duplicate counting when an operator works on multiple machines on the same date.
- *
- * Rule:
- *  - Groups entries by `${entryDate}___${operatorName}`.
- *  - Uses `Math.max` for overtime so an operator's daily overtime is not multiplied
- *    across multiple machine slips.
- *  - Returns unique operator count and de-duplicated overtime.
- */
-export function aggregateOperatorOvertime(
-  entries: readonly (OvertimeSource & {
-    entryDate?: string;
-    operatorName?: string;
-    machineNo?: string;
-    machine?: { name?: string; machineCode?: string };
-    department?: { name?: string };
-  })[],
-): AggregatedOvertimeResult {
-  const operatorDayMap = new Map<string, {
-    operatorName: string;
-    entryDate: string;
-    departmentName: string;
-    totalOtHours: number;
-    entriesCount: number;
-    machines: Set<string>;
-  }>();
-
-  for (const entry of entries) {
-    const ot = entryOvertimeHours(entry);
-    if (ot <= 0) continue;
-
-    const date = entry.entryDate || 'Unknown';
-    const operator = (entry.operatorName || '').trim() || 'Unknown Operator';
-    const dept = entry.department?.name || '—';
-    const machine = (entry.machine?.name || entry.machineNo || '').trim();
-    const key = `${date}___${operator}`;
-
-    if (!operatorDayMap.has(key)) {
-      operatorDayMap.set(key, {
-        operatorName: operator,
-        entryDate: date,
-        departmentName: dept,
-        totalOtHours: ot,
-        entriesCount: 1,
-        machines: new Set(machine ? [machine] : []),
-      });
-    } else {
-      const rec = operatorDayMap.get(key)!;
-      rec.entriesCount += 1;
-      if (machine) rec.machines.add(machine);
-      // Take MAX of overtime across multiple machines on the same day to prevent duplication
-      rec.totalOtHours = Math.max(rec.totalOtHours, ot);
-    }
-  }
-
-  const detailedBreakdown: OperatorDailyRollup[] = Array.from(operatorDayMap.values()).map((r) => ({
-    operatorName: r.operatorName,
-    entryDate: r.entryDate,
-    departmentName: r.departmentName,
-    totalOtHours: Math.round(r.totalOtHours * 10) / 10,
-    entriesCount: r.entriesCount,
-    machines: Array.from(r.machines),
-  }));
-
-  const trueTotalOvertime = Math.round(
-    detailedBreakdown.reduce((sum, item) => sum + item.totalOtHours, 0) * 10,
-  ) / 10;
-
-  const uniqueOperatorsCount = new Set(detailedBreakdown.map((b) => b.operatorName)).size;
-  const avgOtPerOperator = uniqueOperatorsCount > 0
-    ? Math.round((trueTotalOvertime / uniqueOperatorsCount) * 10) / 10
-    : 0;
-
+/** `manpowerOvertime` person by person, for the charts and tables of the Overtime tab. */
+export function aggregateOperatorOvertime(entries: readonly ManpowerSource[]): AggregatedOvertimeResult {
+  const { manHours: total, operators } = manpowerOvertime(entries);
   return {
-    trueTotalOvertime,
-    uniqueOperatorsCount,
-    avgOtPerOperator,
-    operatorDayMap: new Map(detailedBreakdown.map((b) => [`${b.entryDate}___${b.operatorName}`, b])),
-    detailedBreakdown,
+    trueTotalOvertime: total,
+    uniqueOperatorsCount: operators,
+    avgOtPerOperator: operators > 0 ? Math.round((total / operators) * 10) / 10 : 0,
+    detailedBreakdown: personDays(entries).map((day) => ({
+      operatorName: day.operatorName,
+      entryDate: day.entryDate,
+      departmentName: day.departmentName,
+      totalOtHours: round2(hoursOf(day)),
+      entriesCount: day.entriesCount,
+      machines: [...day.machines],
+    })),
   };
 }
-

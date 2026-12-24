@@ -1,5 +1,6 @@
 import { AreaBreakdownMachine, getMachineBreakdownState, listMachinesUnderBreakdown, MachineBreakdownState } from '../../maintenance/services/machine-breakdown.util';
 import { consolidatePackingBatches, PACKING_DOCUMENT_KEY_SQL, packingPlannedHours, SPOKE_PACKING_BATCH_SQL, withPackingShiftHours } from './packing-consolidation.util';
+import { CREW_OVERTIME_SQL, loadShiftCrews, manpowerOvertime, OvertimeLine, ShiftCrew, shiftSlotKey } from './shift-crew.util';
 import { CUT_TO_LENGTH_KG_SQL, CUT_TO_LENGTH_SQL, isCutToLengthEntry, withCutToLengthFigures } from './cut-to-length.util';
 import { recordActivityLog } from '../../../common/utils/activity-log.util';
 import { exactPackingSocPatterns, isCustomerPackingSoc, packingSoc, packingSocOptions, requirePackingSoc } from './production-open-stock.service';
@@ -190,10 +191,6 @@ const bumpBucket = (bucket: MovementBucket, key: string, delta: number): void =>
  * frontend/src/pages/production/entries/overtimeHours.ts, so the KPI total and
  * the table's OT column can never report different hours for the same rows.
  */
-/** Operator identity for overtime: lower-case, trimmed, single-spaced; entries without one stay separate. */
-const OT_OPERATOR_KEY_SQL =
-  "COALESCE(NULLIF(LOWER(REGEXP_REPLACE(TRIM(COALESCE(pe.operator_name, '')), '\\s+', ' ', 'g')), ''), 'entry:' || pe.id::text)";
-
 const OVERTIME_SUM_SQL =
   "CASE WHEN COALESCE(pe.overtime_hours, 0) > 0 THEN pe.overtime_hours " +
   "WHEN pe.remarks ~* 'OT:\\s*([0-9]+(?:\\.[0-9]+)?)\\s*h' " +
@@ -488,7 +485,9 @@ export class ProductionEntryService {
       rejectKg?: number;
       rejectPcs?: number;
       byUom?: ProductionUomBucket[];
+      /** Man-hours of people, never a sum over machines (see `manpowerOvertime`). */
       overtime: number;
+      overtimeDetail?: { operators: number; perPerson: number | null; machineHours: number; machines: number };
       downtime: number;
       efficiency: number;
       counts: {
@@ -776,21 +775,30 @@ export class ProductionEntryService {
       }
     }
 
-    // Overtime is a per-person, per-day figure: an operator running 11 machines
-    // with 4 h overtime on one date worked 4 h overtime, not 44 h. MAX per
-    // normalised operator per date; entries without an operator count once.
+    // Overtime is a figure of people, not of machines: 5 operators who stayed 4 h
+    // worked 20 man-hours, whether they ran one machine or eleven.
     let totalOvertime = Number(summaryRow?.totalOvertime || 0);
+    let overtimeDetail: { operators: number; perPerson: number | null; machineHours: number; machines: number } | undefined;
     if (overtimeQb) {
       try {
-        const otRows = await overtimeQb
-          .select([`${OT_OPERATOR_KEY_SQL} AS "k"`, 'pe.entry_date AS "d"', `MAX(${OVERTIME_SUM_SQL})::float AS "h"`])
-          .andWhere(`(${OVERTIME_SUM_SQL}) > 0`)
-          .groupBy(OT_OPERATOR_KEY_SQL)
-          .addGroupBy('pe.entry_date')
-          .getRawMany();
-        totalOvertime = Math.round(otRows.reduce((sum: number, r: any) => sum + Number(r.h || 0), 0) * 100) / 100;
+        const { lines, crews } = await this.readOvertime(companyId, (where) => overtimeQb.clone()
+          .select([
+            'pe.id AS "id"',
+            `TO_CHAR(pe.entry_date, 'YYYY-MM-DD') AS "date"`,
+            'pe.shift_id AS "shiftId"',
+            'pe.department_id AS "departmentId"',
+            'pe.operator_name AS "operatorName"',
+            `CASE WHEN pe.machine_no ILIKE 'HAND-PACK%' THEN NULL
+                  ELSE COALESCE(pe.machine_id::text, NULLIF(LOWER(TRIM(pe.machine_no)), '')) END AS "machine"`,
+            `(${OVERTIME_SUM_SQL})::float AS "hours"`,
+          ])
+          .andWhere(where)
+          .getRawMany());
+        const { manHours, operators, perPerson, machineHours, machines } = manpowerOvertime(lines, crews);
+        totalOvertime = manHours;
+        overtimeDetail = { operators, perPerson, machineHours, machines };
       } catch (err) {
-        this.logger.warn(`De-duplicated overtime total failed: ${(err as Error)?.message}`);
+        this.logger.warn(`Man-hour overtime total failed: ${(err as Error)?.message}`);
       }
     }
 
@@ -808,6 +816,7 @@ export class ProductionEntryService {
       rejectKg: Math.round(Number(summaryRow?.totalRejectKg || 0) * 100) / 100,
       rejectPcs: Math.round(Number(summaryRow?.totalRejectPcs || 0)),
       overtime: totalOvertime,
+      overtimeDetail,
       downtime: Number(summaryRow?.totalDowntime || 0),
       efficiency: totalTarget > 0 ? Math.round((totalActual / totalTarget) * 10000) / 100 : Number(summaryRow?.avgEfficiency || 0),
       uniqueOperators: Number(summaryRow?.uniqueOperatorsCount || 0),
@@ -839,7 +848,7 @@ export class ProductionEntryService {
     } else if (chevronKey === 'WITH_DOWNTIME') {
       qb.andWhere('pe.downtimeHours > 0');
     } else if (chevronKey === 'WITH_OVERTIME') {
-      qb.andWhere(`(${OVERTIME_SUM_SQL} > 0)`);
+      qb.andWhere((await this.hasShiftCrews()) ? `(${OVERTIME_SUM_SQL} > 0 OR ${CREW_OVERTIME_SQL})` : `(${OVERTIME_SUM_SQL} > 0)`);
     }
 
     const sortMap: Record<string, string> = {
@@ -928,8 +937,55 @@ export class ProductionEntryService {
     await Promise.all([
       this.hydrateReceiptWarehouses(data, companyId),
       this.hydrateDowntimes(data, companyId),
+      this.hydrateShiftCrews(data, companyId),
     ]);
     data.forEach(withCutToLengthFigures);
+  }
+
+  /** False while the crew table is missing, so lists keep working without it. */
+  private async hasShiftCrews(): Promise<boolean> {
+    try {
+      const [row] = await this.entryRepo.manager.query(`SELECT to_regclass('public.production_shift_crews') IS NOT NULL AS found`);
+      return Boolean(row?.found);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Attaches the crew of each entry's shift: null when none is recorded, left out when it could not be read. */
+  private async hydrateShiftCrews(entries: ProductionEntry[], companyId: string): Promise<void> {
+    const runner = this.entryRepo.manager;
+    if (!entries.length || !runner?.query) return;
+    const slotOf = (e: ProductionEntry) => ({ departmentId: e.departmentId, shiftId: e.shiftId, date: String(e.entryDate) });
+    try {
+      const crews = await loadShiftCrews(runner, companyId, entries.map(slotOf));
+      for (const entry of entries) Object.assign(entry, { shiftCrew: crews.get(shiftSlotKey(slotOf(entry))) ?? null });
+    } catch (err) {
+      this.logger.warn(`Shift crews unavailable: ${(err as Error)?.message}`);
+    }
+  }
+
+  /**
+   * Entries with overtime and the crews of their shifts. `read` runs the caller's
+   * query with one more condition; without the crew table it falls back to the
+   * overtime recorded on the entries.
+   */
+  private async readOvertime(companyId: string, read: (where: string) => Promise<any[]>): Promise<{ lines: any[]; crews: Map<string, ShiftCrew> }> {
+    const recorded = `(${OVERTIME_SUM_SQL}) > 0`;
+    try {
+      const lines = await read(`(${recorded} OR ${CREW_OVERTIME_SQL})`);
+      return { lines, crews: await loadShiftCrews(this.entryRepo.manager, companyId, lines) };
+    } catch (err) {
+      this.logger.warn(`Shift crews unavailable for overtime: ${(err as Error)?.message}`);
+      return { lines: await read(recorded), crews: new Map() };
+    }
+  }
+
+  /** `findOne` for the screens: the entry plus the crew of its shift. */
+  async findOneWithCrew(id: string, companyId: string, allowedDivisionIds?: string[]): Promise<ProductionEntry> {
+    const entry = await this.findOne(id, companyId, allowedDivisionIds);
+    await this.hydrateShiftCrews([entry], companyId);
+    return entry;
   }
 
   private async hydrateDowntimes(entries: ProductionEntry[], companyId: string) {
@@ -2242,11 +2298,10 @@ addToDept(org, {
    * already KG. Packing & plating have no cutting scrap, so their process
    * scrap is reported as part rejection (same rule as the department rows).
    *
-   * Overtime: one operator working several machines on one date has ONE
-   * overtime figure for that date — MAX per normalised operator
-   * (lower-case, trimmed, single-spaced) per date, never the sum over
-   * machines. Machine-wise overtime is MAX per (machine, date, shift).
-   * Missing overtime is never invented.
+   * Overtime: man-hours of people (see `manpowerOvertime`): crew count x hours
+   * per person for a shift with a crew, else one figure per operator and date,
+   * never the sum over machines. Machine-wise overtime is MAX per (machine,
+   * date, shift). Missing overtime is never invented.
    */
   async getDashboardAnalytics(
     companyId: string,
@@ -2293,7 +2348,7 @@ addToDept(org, {
       `COALESCE(SUM(${ACTUAL_KG_SQL}), 0)::float AS "producedKg"`,
     ];
 
-    const [machineRows, departmentRows, otRows] = await Promise.all([
+    const [machineRows, departmentRows, { lines: otRows, crews }] = await Promise.all([
       scoped()
         .select([
           'pe.machine_id AS "machineId"',
@@ -2315,7 +2370,7 @@ addToDept(org, {
         ])
         .groupBy('pe.department_id')
         .getRawMany(),
-      scoped()
+      this.readOvertime(companyId, (where) => scoped()
         .select([
           'pe.id AS "id"',
           `TO_CHAR(pe.entry_date, 'YYYY-MM-DD') AS "date"`,
@@ -2327,8 +2382,8 @@ addToDept(org, {
           'pe.operator_name AS "operatorName"',
           `(${OVERTIME_SUM_SQL})::float AS "hours"`,
         ])
-        .andWhere(`(${OVERTIME_SUM_SQL}) > 0`)
-        .getRawMany(),
+        .andWhere(where)
+        .getRawMany()),
     ]);
 
     const mapScrap = (r: any) => ({
@@ -2339,37 +2394,20 @@ addToDept(org, {
       producedKg: r2(r.producedKg),
     });
 
-    // ── Overtime de-duplication ───────────────────────────────────────────
-    const normOperator = (name: unknown) => String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-    const opDay = new Map<string, number>(); // operator|date → max h
-    const opDeptDay = new Map<string, { op: string; dept: string; hours: number }>(); // operator|dept|date
+    // ── Overtime ──────────────────────────────────────────────────────────
     const machineSlot = new Map<string, { machine: string; hours: number }>(); // machine|date|shift
-    const names = new Map<string, Map<string, number>>();
     const deptNames = new Map<string, string>();
+    const linesByDept = new Map<string, OvertimeLine[]>();
     const machineInfo = new Map<string, { machineId: string | null; machineCode: string; departmentId: string | null }>();
 
     for (const r of otRows) {
-      const hours = Number(r.hours || 0);
-      if (!(hours > 0)) continue;
-      const opNorm = normOperator(r.operatorName);
-      // Entries without an operator cannot be merged with anyone: one each.
-      const opKey = opNorm || `entry:${r.id}`;
       const dept = String(r.departmentId || 'unassigned');
       deptNames.set(dept, r.departmentName || 'Unassigned');
-      if (opNorm) {
-        const spellings = names.get(opKey) ?? new Map<string, number>();
-        const display = String(r.operatorName).trim().replace(/\s+/g, ' ');
-        spellings.set(display, (spellings.get(display) || 0) + 1);
-        names.set(opKey, spellings);
-      }
+      if (!linesByDept.has(dept)) linesByDept.set(dept, []);
+      linesByDept.get(dept)!.push(r);
 
-      const dayKey = `${opKey}|${r.date}`;
-      opDay.set(dayKey, Math.max(opDay.get(dayKey) || 0, hours));
-
-      const deptDayKey = `${opKey}|${dept}|${r.date}`;
-      const dd = opDeptDay.get(deptDayKey);
-      if (!dd || hours > dd.hours) opDeptDay.set(deptDayKey, { op: opKey, dept, hours });
-
+      const hours = Number(r.hours || 0);
+      if (!(hours > 0)) continue; // the crew's overtime only
       const machineKey = r.machineId ? String(r.machineId) : `code:${r.machineCode}`;
       machineInfo.set(machineKey, { machineId: r.machineId || null, machineCode: r.machineCode, departmentId: r.departmentId || null });
       const slotKey = `${machineKey}|${r.date}|${r.shiftId || ''}`;
@@ -2377,39 +2415,14 @@ addToDept(org, {
       if (!slot || hours > slot.hours) machineSlot.set(slotKey, { machine: machineKey, hours });
     }
 
-    const displayName = (opKey: string) => {
-      const spellings = names.get(opKey);
-      if (!spellings) return 'Unassigned operator';
-      return [...spellings.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
-    };
-
-    let totalHours = 0;
-    const perOperator = new Map<string, { hours: number; days: number }>();
-    for (const [key, hours] of opDay) {
-      totalHours += hours;
-      const opKey = key.slice(0, key.lastIndexOf('|'));
-      if (opKey.startsWith('entry:')) continue;
-      const cur = perOperator.get(opKey) ?? { hours: 0, days: 0 };
-      cur.hours += hours;
-      cur.days += 1;
-      perOperator.set(opKey, cur);
-    }
-
-    const perOperatorDept = new Map<string, { op: string; dept: string; hours: number }>();
-    const perDept = new Map<string, number>();
-    for (const v of opDeptDay.values()) {
-      perDept.set(v.dept, (perDept.get(v.dept) || 0) + v.hours);
-      if (v.op.startsWith('entry:')) continue;
-      const k = `${v.op}|${v.dept}`;
-      const cur = perOperatorDept.get(k) ?? { op: v.op, dept: v.dept, hours: 0 };
-      cur.hours += v.hours;
-      perOperatorDept.set(k, cur);
-    }
+    const overtime = manpowerOvertime(otRows, crews);
+    const overtimeByDept = [...linesByDept].map(([dept, lines]) => ({ dept, ...manpowerOvertime(lines, crews) }));
     // Operator's home department = where most of their overtime was worked.
-    const homeDept = new Map<string, string>();
-    for (const v of perOperatorDept.values()) {
-      const best = homeDept.get(v.op);
-      if (!best || (perOperatorDept.get(`${v.op}|${best}`)?.hours || 0) < v.hours) homeDept.set(v.op, v.dept);
+    const homeDept = new Map<string, { dept: string; hours: number }>();
+    for (const { dept, people } of overtimeByDept) {
+      for (const { key, hours } of people) {
+        if (hours > (homeDept.get(key)?.hours ?? 0)) homeDept.set(key, { dept, hours });
+      }
     }
 
     const perMachine = new Map<string, number>();
@@ -2436,28 +2449,21 @@ addToDept(org, {
         })),
       },
       overtime: {
-        totalHours: r2(totalHours),
-        byOperator: [...perOperator.entries()]
-          .map(([op, v]) => ({
-            key: op,
-            name: displayName(op),
-            hours: r2(v.hours),
-            days: v.days,
-            departmentId: deptId(homeDept.get(op) || 'unassigned'),
-            departmentName: deptNames.get(homeDept.get(op) || 'unassigned') || 'Unassigned',
-          }))
+        totalHours: overtime.manHours,
+        byOperator: overtime.people
+          .map((p) => {
+            const dept = homeDept.get(p.key)?.dept ?? 'unassigned';
+            return { ...p, departmentId: deptId(dept), departmentName: deptNames.get(dept) || 'Unassigned' };
+          })
           .sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name)),
-        byOperatorDepartment: [...perOperatorDept.values()]
-          .map((v) => ({
-            key: v.op,
-            name: displayName(v.op),
-            departmentId: deptId(v.dept),
-            departmentName: deptNames.get(v.dept) || 'Unassigned',
-            hours: r2(v.hours),
-          }))
+        byOperatorDepartment: overtimeByDept
+          .flatMap(({ dept, people }) => people.map(({ key, name, hours }) => ({
+            key, name, departmentId: deptId(dept), departmentName: deptNames.get(dept) || 'Unassigned', hours,
+          })))
           .sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name)),
-        byDepartment: [...perDept.entries()]
-          .map(([dept, hours]) => ({ departmentId: deptId(dept), departmentName: deptNames.get(dept) || 'Unassigned', hours: r2(hours) }))
+        byDepartment: overtimeByDept
+          .filter((d) => d.manHours > 0)
+          .map(({ dept, manHours }) => ({ departmentId: deptId(dept), departmentName: deptNames.get(dept) || 'Unassigned', hours: manHours }))
           .sort((a, b) => b.hours - a.hours),
         byMachine: [...perMachine.entries()]
           .map(([key, hours]) => {

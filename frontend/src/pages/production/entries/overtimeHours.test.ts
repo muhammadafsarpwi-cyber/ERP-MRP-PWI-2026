@@ -4,6 +4,10 @@ import {
   OT_FROM_REMARKS_REGEX,
   OvertimeSource,
   aggregateOperatorOvertime,
+  crewText,
+  machineRunText,
+  manHours,
+  manpowerOvertime,
 } from './overtimeHours';
 
 /**
@@ -217,6 +221,45 @@ describe('Phase 3 — canonical overtime definition', () => {
       expect(result.uniqueOperatorsCount).toBe(0);
       expect(result.avgOtPerOperator).toBe(0);
       expect(result.detailedBreakdown).toEqual([]);
+    });
+  });
+
+  describe('manpowerOvertime (crew count x hours per person)', () => {
+    const crewOf = (count: number, overtimeHours: number) => ({
+      operators: Array.from({ length: count }, (_, i) => ({ id: `emp-${i}`, name: `Operator ${i}`, code: `E-${i}` })), count, overtimeHours,
+    });
+    const barrels = (over: Record<string, unknown> = {}) => Array.from({ length: 9 }, (_, i) => ({
+      entryDate: '2026-12-10', departmentId: 'plating', shiftId: 'night', machineNo: `BRL-${i + 1}`, operatorName: 'Operator 0', overtimeHours: 4, ...over,
+    }));
+
+    it('counts the crew of a shift once, not once per machine', () => {
+      const result = manpowerOvertime(barrels({ shiftCrew: crewOf(5, 4) }));
+      expect(result).toEqual({ manHours: 20, operators: 5, perPerson: 4, machineHours: 36, machines: 9 });
+      expect(manHours(result.manHours)).toBe('20 Man-Hrs');
+      expect(crewText(result)).toBe('5 Operators @ 4h');
+      expect(machineRunText(result)).toBe('36h (9 machines)');
+    });
+
+    it('counts a crew whose machines recorded no overtime, and none for a crew without overtime', () => {
+      expect(manpowerOvertime(barrels({ overtimeHours: 0, shiftCrew: crewOf(3, 2) })).manHours).toBe(6);
+      expect(manpowerOvertime(barrels({ shiftCrew: crewOf(3, 0) })).manHours).toBe(0);
+    });
+
+    it('counts a crew member once who also has an entry in a shift without a crew that day', () => {
+      const elsewhere = { entryDate: '2026-12-10', departmentId: 'spoke', shiftId: 'night', machineNo: 'SPK-01', operatorName: ' operator  0 ', overtimeHours: 4 };
+      expect(manpowerOvertime([...barrels({ shiftCrew: crewOf(5, 4) }), elsewhere]).manHours).toBe(20);
+    });
+
+    it('counts someone in the crews of two departments once per shift', () => {
+      const both = [...barrels({ shiftCrew: crewOf(5, 4) }), ...barrels({ departmentId: 'spoke', shiftCrew: crewOf(1, 4) })];
+      expect(manpowerOvertime(both).manHours).toBe(20);
+      expect(manpowerOvertime([...both, ...barrels({ shiftId: 'day', shiftCrew: crewOf(1, 2) })]).manHours).toBe(22);
+    });
+
+    it('leaves out the hours per person when they differ', () => {
+      const result = manpowerOvertime([...barrels({ shiftCrew: crewOf(2, 4) }), ...barrels({ shiftId: 'day', departmentId: 'spoke', operatorName: 'Tariq', overtimeHours: 2 })]);
+      expect(result.perPerson).toBeNull();
+      expect(crewText(result)).toBe('3 Operators');
     });
   });
 });

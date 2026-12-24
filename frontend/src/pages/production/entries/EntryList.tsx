@@ -85,7 +85,7 @@ import {
   parseWeightKgFromRemarks,
 } from '../../../utils/productionWeight';
 import { useLookups, ShiftLk } from './lookups';
-import { entryOvertimeHours, sumOvertime } from './overtimeHours';
+import { crewText, entryOvertimeHours, machineRunText, manHours, manpowerOvertime, type ManpowerOvertime, type ShiftCrew } from './overtimeHours';
 import { effectiveRunning } from './downtimeHours';
 import { shiftPlanHours } from './packingHours';
 import {
@@ -530,6 +530,8 @@ export interface ProductionEntryRow {
   efficiencyPercentage: number | string;
   runningHours: number | string;
   overtimeHours?: number | string;
+  /** Crew of the entry's shift and the overtime each of them worked. */
+  shiftCrew?: ShiftCrew | null;
   downtimeHours: number | string;
   downtimeReasonText: string | null;
   downtimes?: Array<{ id: string; reason: string | null; minutes: number; remarks?: string | null }>;
@@ -891,7 +893,9 @@ interface ServerSummary {
   actualPcs?: number;
   rejectKg?: number;
   rejectPcs?: number;
+  /** Man-hours. `overtimeDetail` says who worked them and how long the machines ran extra. */
   overtime: number;
+  overtimeDetail?: Omit<ManpowerOvertime, 'manHours'>;
   downtime: number;
   efficiency: number;
   counts: {
@@ -1509,7 +1513,9 @@ const EntryList: React.FC = () => {
     const processScrapPct = pct(processScrap, producedKg);
     const totalRejectionPct = pct(rejectKg + processScrap, producedKg);
 
-    const overtime = Number(serverSummary?.overtime ?? sumOvertime(displayedRows));
+    const overtime: ManpowerOvertime = serverSummary
+      ? { operators: 0, perPerson: null, machineHours: 0, machines: 0, ...serverSummary.overtimeDetail, manHours: toNum(serverSummary.overtime) }
+      : manpowerOvertime(displayedRows);
     const downtime = Number(serverSummary?.downtime ?? displayedRows.reduce((s, r) => s + toNum(r.downtimeHours), 0));
     const rawScrap = Number(serverSummary?.scrap ?? displayedRows.reduce((s, r) => s + toNum(r.scrapQuantity), 0));
     const eff = serverSummary ? `${formatNumber(serverSummary.efficiency, 2)}%` : tgt > 0 ? `${Math.round(achRatio * 100) / 100}%` : '0%';
@@ -3626,22 +3632,26 @@ const EntryList: React.FC = () => {
         </Tooltip>
 
         {/* Card 6: OVERTIME (OT) (Clickable -> switches to 'overtime' tab) */}
-        <Tooltip title={`Total Overtime: ${formatNumber(kpiData.overtime, 1)} h`}>
+        <Tooltip
+          title={<>
+            <div>{[manHours(kpiData.overtime.manHours), crewText(kpiData.overtime)].filter(Boolean).join(' · ')}</div>
+            {machineRunText(kpiData.overtime) && <div>Machine extra run: {machineRunText(kpiData.overtime)}</div>}
+            <div>Click to view Overtime (OT) Details</div>
+          </>}
+        >
           <div>
             <KpiCard
               testId="kpi-total-overtime"
               label="OVERTIME (OT)"
-              value={`${formatCompact(kpiData.overtime, 1)} h`}
+              value={<>{formatCompact(kpiData.overtime.manHours, 1)} <span style={{ fontSize: token.fontSizeSM, fontWeight: 600 }}>Man-Hrs</span></>}
               icon={FieldTimeOutlined}
               tone="#8b5cf6"
               toneSoft="rgba(139, 92, 246, 0.12)"
               clickable
               bottomIndicatorColor="#8b5cf6"
-              tooltip="Click to view Overtime (OT) Details"
               onClick={() => handleKpiTabSwitch('overtime')}
-              trend={{ value: '+5h Peak', isUp: true, color: '#8b5cf6' }}
-              subText={`${ribbonCounts.all || 0} Total Records`}
-              progressPct={Math.min(100, (kpiData.overtime / 250) * 100)}
+              subText={crewText(kpiData.overtime) || (kpiData.overtime.manHours > 0 ? 'Operator not recorded' : 'No overtime recorded')}
+              progressPct={Math.min(100, (kpiData.overtime.manHours / 250) * 100)}
               progressBarColor="#8b5cf6"
             />
           </div>

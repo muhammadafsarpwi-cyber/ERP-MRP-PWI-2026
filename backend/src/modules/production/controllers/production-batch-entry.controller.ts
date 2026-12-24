@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Optional, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Optional, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { DivisionScopeGuard, divisionFilterFromRequest } from '../../auth/guards/division-scope.guard';
@@ -7,8 +7,14 @@ import { PermissionGuard, RequirePermission } from '../../auth/guards/permission
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { MaintenancePmService } from '../../maintenance/services/maintenance-pm.service';
 import { buildActorContext } from '../../procurement/utils/procurement-actor.util';
-import { CreateProductionBatchDto, ProductionBatchContextQueryDto, ProductionBatchMaterialsQueryDto } from '../dto';
-import { ProductionBatchEntryService } from '../services';
+import { CreateProductionBatchDto, ProductionBatchContextQueryDto, ProductionBatchMaterialsQueryDto, SaveShiftCrewDto } from '../dto';
+import { ProductionBatchEntryService, ShiftCrewService } from '../services';
+
+/** Anyone who records or corrects the entries of a shift. */
+const CREW_PERMISSIONS = [
+  'manufacturing.production.entries.create', 'manufacturing.production.entries.update',
+  'manufacturing.packing.create', 'manufacturing.packing.update',
+] as const;
 
 /** Production Entry 2028 (Crystal Fast Sheet): one department's shift in one save. */
 @ApiTags('production/batch-entries')
@@ -18,6 +24,7 @@ import { ProductionBatchEntryService } from '../services';
 export class ProductionBatchEntryController {
   constructor(
     private readonly batchService: ProductionBatchEntryService,
+    private readonly crewService: ShiftCrewService,
     @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
 
@@ -47,6 +54,32 @@ export class ProductionBatchEntryController {
       this.getCompanyId(req), query, divisionFilterFromRequest(req.allowedDivisionIds),
     );
     return { success: true, data };
+  }
+
+  private crewCaller(req: any) {
+    return {
+      companyId: this.getCompanyId(req),
+      userId: req.erpUser?.id as string | undefined,
+      allowedDivisionIds: divisionFilterFromRequest(req.allowedDivisionIds),
+    };
+  }
+
+  @Get('crew')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission(...CREW_PERMISSIONS)
+  @ApiOperation({ summary: "A shift's crew and overtime hours per person; null when none is recorded" })
+  async crew(@Req() req: any, @Query() query: ProductionBatchContextQueryDto) {
+    return { success: true, data: await this.crewService.find(query, this.crewCaller(req)) };
+  }
+
+  @Put('crew')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission(...CREW_PERMISSIONS)
+  @ApiOperation({ summary: "Save a shift's crew and overtime hours per person" })
+  async saveCrew(@Req() req: any, @Body() dto: SaveShiftCrewDto) {
+    return { success: true, data: await this.crewService.save(dto, this.crewCaller(req)), message: 'Shift crew saved' };
   }
 
   @Post()

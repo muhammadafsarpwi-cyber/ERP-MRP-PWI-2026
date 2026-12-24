@@ -86,6 +86,9 @@
 .fx-sheet [data-fill] input::placeholder, .fx-pop [data-fill] input::placeholder { color: var(--fx-muted); opacity: 1; }
 
 .fx-label { display: block; color: var(--fx-muted); font-size: var(--fx-small); font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
+.fx-label[data-counted] { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+/* The count may not push its field below the fields beside it. */
+.fx-label > .fx-badge { margin-block: -5px; letter-spacing: 0; text-transform: none; }
 .fx-note { margin: 0; color: var(--fx-muted); }
 .fx-heading { margin: 0; color: var(--fx-text); font-size: 18px; font-weight: 700; line-height: 1.35; }
 .fx-bad { color: var(--fx-error-text); }
@@ -273,6 +276,8 @@
   color: var(--fx-muted);
 }
 .fx-readout strong { color: var(--fx-text); font-weight: 700; }
+.fx-crew-total { flex-wrap: wrap; gap: 0 8px; padding-block: 6px; font-variant-numeric: tabular-nums; }
+.fx-form .ant-select-multiple { width: 100%; }
 
 /* ── Shift strip above steps 2 to 4 ── */
 .fx-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 12px 20px; border-radius: 14px; }

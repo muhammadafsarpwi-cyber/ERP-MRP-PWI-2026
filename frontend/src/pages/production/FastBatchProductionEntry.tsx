@@ -20,6 +20,7 @@ import { DowntimeReasonSelect } from './entries/DowntimeReasonSelect';
 import { reasonFields } from './entries/downtimeReasons';
 import { entrySheetTheme } from './entries/entrySheet';
 import { useLookups, type ShiftLk } from './entries/lookups';
+import { operatorCount, type ShiftCrew } from './entries/overtimeHours';
 import { expectsProcessScrap } from './entries/ScrapEntryWarnings';
 import { StockBadge } from '../store/components/StoreEntrySheet';
 import {
@@ -35,7 +36,9 @@ import { fastSheetVars } from './fastSheet/fastSheetTheme';
 import { DowntimePopover, RejectionPopover } from './fastSheet/MachinePopovers';
 import { PackQuantityStep, PackSetupStep, PackSummaryStep, PacksPosted } from './fastSheet/PackingSteps';
 import { findStores, isSpokePacking, packingShifts, packsText } from './fastSheet/packingSheet.util';
-import { ChoiceSelect, FxButton, ItemSelect, Pills, QuantityInput, fillOf, moveInColumn, type Fill } from './fastSheet/SheetControls';
+import { ChoiceSelect, FieldLabel, FxButton, ItemSelect, Pills, QuantityInput, fillOf, moveInColumn, type Fill } from './fastSheet/SheetControls';
+import { crewOf, crewSum, fetchCrew, saveCrew } from './fastSheet/shiftCrew.util';
+import { CrewSelect, CrewTotal } from './fastSheet/ShiftCrewFields';
 import { cutDrafts, machineDrafts, packDrafts, type DraftRun } from './fastSheet/shiftSummary.util';
 import { useCuttingSheet } from './fastSheet/useCuttingSheet';
 import { PACKING_SCREEN, fetchNewestBatches, fetchPackingData, usePackingSheet } from './fastSheet/usePackingSheet';
@@ -59,8 +62,10 @@ interface Header {
   departmentId?: string;
   shiftId?: string;
   date: Dayjs;
-  /** Undefined until edited: the shift then decides. */
+  /** Per person. Undefined until edited: the crew on record or the shift then decides. */
   overtimeHours?: number;
+  /** Everyone present. Undefined until edited: the crew on record then counts. */
+  crewIds?: string[];
   /** Undefined until edited: the signed-in user is the supervisor by default. */
   supervisor?: string;
   common: DowntimeLine;
@@ -68,9 +73,11 @@ interface Header {
 
 interface PostedEntry { id: string; entryNumber: string | null; machineId: string; machineNo: string }
 
-const Field: React.FC<{ label: string; span?: 'half' | 'full' | 'stack'; fill?: Fill; note?: string; children: React.ReactNode }> = ({ label, span, fill, note, children }) => (
+const Field: React.FC<{
+  label: string; badge?: string; span?: 'half' | 'full' | 'stack'; fill?: Fill; note?: string; children: React.ReactNode;
+}> = ({ label, badge, span, fill, note, children }) => (
   <div className="fx-field" data-span={span} data-fill={fill}>
-    <span className="fx-label">{label}</span>
+    <FieldLabel badge={badge}>{label}</FieldLabel>
     {children}
     {note && <p className="fx-note">{note}</p>}
   </div>
@@ -117,6 +124,8 @@ const FastBatchProductionEntry: React.FC = () => {
    */
   const [shifts, setShifts] = useState<{ departmentId: string; rows: ShiftLk[] | null; borrowed?: boolean; usual?: ShiftLk } | null>(null);
   const [shiftsAsked, setShiftsAsked] = useState(0);
+  /** The crew saved for one shift: null when there is none, undefined when it could not be read. */
+  const [record, setRecord] = useState<{ slot: string; crew?: ShiftCrew | null } | null>(null);
   const [context, setContext] = useState<SheetContext | null>(null);
   const [rows, setRows] = useState<Rows>({});
   const [materials, setMaterials] = useState<Materials>({});
@@ -129,7 +138,7 @@ const FastBatchProductionEntry: React.FC = () => {
   /** Answers to requests of an earlier sheet are dropped. */
   const sheetRef = useRef(0);
   /** What the loaded sheet was opened with, to return to it. */
-  const openedRef = useRef<Pick<Header, 'divisionId' | 'departmentId' | 'shiftId' | 'date' | 'overtimeHours'> | null>(null);
+  const openedRef = useRef<Pick<Header, 'divisionId' | 'departmentId' | 'shiftId' | 'date' | 'overtimeHours' | 'crewIds'> | null>(null);
   /** The date and shift the cuts and the packing batches on the sheet were opened for. */
   const runRef = useRef<{ cutting?: string; packing?: string }>({});
   const savingRef = useRef(false);
@@ -139,8 +148,10 @@ const FastBatchProductionEntry: React.FC = () => {
   const toTop = useCallback(() => { if (topRef.current?.offsetParent) window.scrollTo({ top: 0 }); }, []);
   const patchHeader = (patch: Partial<Header>) => {
     setError(null);
-    setHeader((h) => ({ ...h, ...patch }));
-    if (loading && ('departmentId' in patch || 'shiftId' in patch || 'date' in patch)) {
+    const otherShift = 'departmentId' in patch || 'shiftId' in patch || 'date' in patch;
+    // A crew belongs to one shift: another one starts with its own.
+    setHeader((h) => ({ ...h, ...(otherShift && { crewIds: undefined }), ...patch }));
+    if (loading && otherShift) {
       // The machines on the way belong to the old selection: drop them.
       sheetRef.current += 1;
       setMaterials({});
@@ -216,7 +227,25 @@ const FastBatchProductionEntry: React.FC = () => {
   const plannedHours = Number(shift?.plannedHours) || 0;
   /** A 12-hour shift holds overtime. Only packing also records it without: its shift name says nothing about the overtime worked. */
   const leastOvertime = isLongShift(plannedHours) && !isPacking ? 1 : 0;
-  const overtimeHours = Math.max(leastOvertime, header.overtimeHours ?? (isPacking ? 0 : defaultOvertime(plannedHours)));
+
+  const shiftId = shift?.id;
+  const entryDate = header.date.format('YYYY-MM-DD');
+  const slot = `${departmentId}|${shiftId}|${entryDate}`;
+  useEffect(() => {
+    if (!departmentId || !shiftId) return undefined;
+    let current = true;
+    const found = (crew?: ShiftCrew | null) => { if (current) setRecord({ slot: `${departmentId}|${shiftId}|${entryDate}`, crew }); };
+    fetchCrew({ departmentId, shiftId, entryDate }).then(found, () => found());
+    return () => { current = false; };
+  }, [departmentId, shiftId, entryDate]);
+  const onRecord = record?.slot === slot ? record : null;
+  const savedCrew = onRecord?.crew?.operators;
+  const crewIds = header.crewIds ?? savedCrew?.map((m) => m.id) ?? [];
+  const overtimeHours = Math.max(leastOvertime, header.overtimeHours ?? onRecord?.crew?.overtimeHours ?? (isPacking ? 0 : defaultOvertime(plannedHours)));
+  /** Sent only when it differs from the crew on record: someone else may have corrected that one in the meantime. */
+  const crewEdited = crewIds.length !== (savedCrew?.length ?? 0) || crewIds.some((id) => !savedCrew?.some((m) => m.id === id))
+    || (crewIds.length > 0 && overtimeHours !== onRecord?.crew?.overtimeHours);
+  const crewToSave = crewEdited ? crewIds : undefined;
   const commonMinutes = header.common.minutes ?? 0;
   const hours: Hours = useMemo(() => ({
     shift: shiftMinutes(plannedHours, overtimeHours), limit: downtimeLimit(plannedHours, overtimeHours), common: commonMinutes,
@@ -252,7 +281,7 @@ const FastBatchProductionEntry: React.FC = () => {
         m.id, keepRows && previous[m.id] && !m.entries.length ? previous[m.id] : newRow(m, data.items),
       ])));
       setMaterials({});
-      openedRef.current = { divisionId: data.department.divisionId, departmentId: department.id, shiftId: shift.id, date: header.date, overtimeHours: header.overtimeHours };
+      openedRef.current = { divisionId: data.department.divisionId, departmentId: department.id, shiftId: shift.id, date: header.date, overtimeHours: header.overtimeHours, crewIds: header.crewIds };
       setContext(data);
       setAttempted(false);
       setStep(1);
@@ -445,6 +474,7 @@ const FastBatchProductionEntry: React.FC = () => {
         shiftId: context.shift.id,
         entryDate: context.entryDate,
         overtimeHours,
+        crewOperatorIds: crewToSave,
         supervisorName: supervisor.trim() || null,
         commonDowntime: commonMinutes > 0 ? { ...reasonFields(header.common.reason!, reasons), minutes: commonMinutes } : undefined,
         machines: active.map((m) => {
@@ -502,6 +532,19 @@ const FastBatchProductionEntry: React.FC = () => {
     });
   };
 
+  /** Cuts and packing batches have endpoints of their own, so the crew is saved before the first of them. */
+  const postLines = async (run: string) => {
+    if (crewToSave && departmentId) {
+      try {
+        const crew = await saveCrew({ departmentId, shiftId: run, entryDate }, crewToSave, overtimeHours);
+        setRecord({ slot, crew });
+      } catch (err) {
+        return `${formatApiError(err, 'The shift crew could not be saved.')} Nothing was posted.`;
+      }
+    }
+    return isCutting ? postCuts(run) : postPacks(run);
+  };
+
   /** Cuts and packing batches are posted one by one, so a failure leaves the ones before it posted. The rest stay on the sheet. */
   const saveLines = async () => {
     if (!shift || !lines || savingRef.current) return;
@@ -510,7 +553,7 @@ const FastBatchProductionEntry: React.FC = () => {
     setSaving(true);
     setError(null);
     try {
-      const problem = await (lines.unclear ? lines.check() : isCutting ? postCuts(shift.id) : postPacks(shift.id));
+      const problem = await (lines.unclear ? lines.check() : postLines(shift.id));
       if (problem) { setError(problem); toTop(); }
     } finally {
       savingRef.current = false;
@@ -526,7 +569,7 @@ const FastBatchProductionEntry: React.FC = () => {
     setError(null);
     setAttempted(false);
     setMaterials({});
-    setHeader((h) => ({ ...h, shiftId: undefined, overtimeHours: undefined, common: { minutes: null } }));
+    setHeader((h) => ({ ...h, shiftId: undefined, overtimeHours: undefined, crewIds: undefined, common: { minutes: null } }));
     setStep(0);
   };
 
@@ -557,6 +600,12 @@ const FastBatchProductionEntry: React.FC = () => {
       : departmentShifts.usual ? `Recent packing batches are on ${tidy(departmentShifts.usual.name)}. Batches of one day and shift make one daily entry.`
         : departmentShifts.borrowed ? `Machine Targets has no shift for ${tidy(department.name)} yet, so these are the shifts of its division.`
         : undefined;
+
+  const crewNote = !shift ? undefined
+    : !onRecord ? 'Reading the crew on record…'
+      : onRecord.crew === undefined && !header.crewIds ? 'The crew on record could not be read. Pick a crew only to replace it.'
+        : !crewIds.length ? 'Optional. Without a crew, overtime counts the operators on the machines.'
+          : savedCrew && !header.crewIds ? 'Saved with this shift before.' : undefined;
 
   const shiftStep = (
     <section className="fx-glass fx-panel fx-form" aria-label="Shift">
@@ -606,12 +655,20 @@ const FastBatchProductionEntry: React.FC = () => {
         <Input aria-label="Supervisor" placeholder="Name of the shift supervisor" maxLength={255} value={supervisor}
           onChange={(e) => patchHeader({ supervisor: e.target.value })} />
       </Field>
-      <Field label="Overtime hours">
-        <QuantityInput aria-label="Overtime hours" min={leastOvertime} max={12} precision={2} disabled={!shift}
+      <Field label="Present shift crew (operators)" span="half" fill={crewIds.length ? 'filled' : undefined} note={crewNote}
+        badge={crewIds.length ? operatorCount(crewIds.length) : undefined}>
+        <CrewSelect lookups={lookups} departmentId={departmentId} saved={savedCrew} value={crewIds} disabled={!shift || !onRecord}
+          onChange={(ids) => patchHeader({ crewIds: ids })} />
+      </Field>
+      <Field label="OT hours / person">
+        <QuantityInput aria-label="Overtime hours per person" min={leastOvertime} max={12} precision={2} disabled={!shift}
           value={overtimeHours} onChange={(value) => patchHeader({ overtimeHours: value ?? undefined })} />
       </Field>
       <Field label={isPacking ? 'Packing can run' : lines ? 'Stations can run' : 'Machines can run'} note={shift && isLongShift(plannedHours) ? '8 duty hours plus overtime.' : undefined}>
         <div className="fx-readout"><strong>{shift ? minutesText(hours.shift) : 'Select the shift'}</strong></div>
+      </Field>
+      <Field label="Total manpower OT" span="half" note={crewIds.length ? 'The crew counts once, however many machines it runs.' : undefined}>
+        <CrewTotal count={crewIds.length} hours={overtimeHours} />
       </Field>
     </section>
   );
@@ -898,6 +955,7 @@ const FastBatchProductionEntry: React.FC = () => {
     const run: DraftRun = {
       date: header.date.format('YYYY-MM-DD'), division: lookups.divisions.find((d) => d.id === divisionId), department, shift, overtimeHours, hours,
       commonReason: header.common.reason,
+      crew: header.crewIds || onRecord?.crew !== undefined ? crewOf(lookups, crewIds, overtimeHours, savedCrew) : undefined,
     };
     return isCutting ? cutDrafts(run, cutting.openViews)
       : isPacking ? packDrafts(run, packing.openViews, userName || supervisor.trim())
@@ -1009,6 +1067,7 @@ const FastBatchProductionEntry: React.FC = () => {
             <span>{strip.date.format('DD/MM/YYYY')}</span>
             <span>{tidy(strip.shift)}</span>
             {hours.common > 0 && <span>{header.common.reason}: {formatNumber(hours.common)} min{strip.every}</span>}
+            {crewIds.length > 0 && <span>{Object.values(crewSum(crewIds.length, overtimeHours)).join(' ')}</span>}
             <span className="fx-note">{strip.store}</span>
           </div>
         )}

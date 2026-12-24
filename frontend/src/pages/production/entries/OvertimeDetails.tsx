@@ -42,7 +42,7 @@ import dayjs from 'dayjs';
 import type { ColumnsType } from 'antd/es/table';
 import { formatNumber, toNum } from '../../../utils/numberFormat';
 import type { ProductionEntryRow } from './EntryList';
-import { entryOvertimeHours, sumOvertime, aggregateOperatorOvertime } from './overtimeHours';
+import { aggregateOperatorOvertime, entryOvertimeHours, manpowerOvertime, sumOvertime } from './overtimeHours';
 import { DepartmentBadge } from '../../../components/shared';
 import { ChartFrame, Panel } from './analyticsUi';
 import apiService from '../../../services/api';
@@ -100,9 +100,9 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
       .finally(() => setLoading(false));
   }, [active, filtersKey]);
 
-  // Entries that recorded overtime > 0
+  // Entries with overtime of their own, or of a shift whose crew worked overtime
   const otEntries = useMemo(() => {
-    return entries.filter((r) => entryOvertimeHours(r) > 0);
+    return entries.filter((r) => entryOvertimeHours(r) > 0 || (r.shiftCrew?.overtimeHours ?? 0) > 0);
   }, [entries]);
 
   // Filtered list by search
@@ -116,7 +116,7 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
     );
   }, [otEntries, search]);
 
-  // De-duplicated operator & overtime aggregation across multiple machines per date
+  // Man-hours of people: a shift's crew once, else each operator once per date
   const operatorSummary = useMemo(() => {
     return aggregateOperatorOvertime(otEntries);
   }, [otEntries]);
@@ -128,77 +128,25 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
   const avgOtPerEntry = totalOtEntries > 0 ? (totalOt / totalOtEntries).toFixed(1) : '0';
   const avgOtPerOperator = operatorSummary.avgOtPerOperator.toFixed(1);
 
-  // 1. Department-wise rollup (De-duplicated per operator-date)
+  // 1. Department-wise rollup: man-hours of the department's people, not a sum over its machines
   const deptRollup = useMemo<DeptOvertimeRollup[]>(() => {
-    // Key: `${deptId}___${entryDate}___${operatorName}`
-    const deptOpMap = new Map<string, {
-      deptId: string;
-      deptName: string;
-      divName: string;
-      otHours: number;
-      actualQty: number;
-      machines: Set<string>;
-      shifts: Set<string>;
-      entriesCount: number;
-    }>();
-
+    const byDept = new Map<string, ProductionEntryRow[]>();
     for (const r of otEntries) {
       const deptId = r.departmentId || 'unknown';
-      const deptName = r.department?.name || 'General Production';
-      const divName = r.division?.name || '—';
-      const date = r.entryDate || 'unknown';
-      const op = (r.operatorName || '').trim() || 'unknown';
-      const ot = entryOvertimeHours(r);
-      const actual = toNum(r.actualQuantity);
-      const mName = r.machine?.name || r.machineNo || '';
-      const sName = r.shift?.name || '';
-
-      const key = `${deptId}___${date}___${op}`;
-      if (!deptOpMap.has(key)) {
-        deptOpMap.set(key, {
-          deptId,
-          deptName,
-          divName,
-          otHours: ot,
-          actualQty: actual,
-          machines: new Set(mName ? [mName] : []),
-          shifts: new Set(sName ? [sName] : []),
-          entriesCount: 1,
-        });
-      } else {
-        const rec = deptOpMap.get(key)!;
-        rec.entriesCount += 1;
-        rec.actualQty += actual;
-        // Take MAX so multiple machines for same operator in same dept don't multiply OT
-        rec.otHours = Math.max(rec.otHours, ot);
-        if (mName) rec.machines.add(mName);
-        if (sName) rec.shifts.add(sName);
-      }
+      if (!byDept.has(deptId)) byDept.set(deptId, []);
+      byDept.get(deptId)!.push(r);
     }
-
-    const map = new Map<string, DeptOvertimeRollup>();
-    for (const item of deptOpMap.values()) {
-      if (!map.has(item.deptId)) {
-        map.set(item.deptId, {
-          departmentId: item.deptId,
-          departmentName: item.deptName,
-          divisionName: item.divName,
-          entriesCount: 0,
-          totalOtHours: 0,
-          totalActualQty: 0,
-          machinesUsed: [],
-          shifts: [],
-        });
-      }
-      const rec = map.get(item.deptId)!;
-      rec.entriesCount += item.entriesCount;
-      rec.totalOtHours += item.otHours;
-      rec.totalActualQty += item.actualQty;
-      item.machines.forEach((m) => { if (!rec.machinesUsed.includes(m)) rec.machinesUsed.push(m); });
-      item.shifts.forEach((s) => { if (!rec.shifts.includes(s)) rec.shifts.push(s); });
-    }
-
-    return Array.from(map.values()).sort((a, b) => b.totalOtHours - a.totalOtHours);
+    const distinct = (values: Array<string | undefined>) => [...new Set(values.filter((v): v is string => Boolean(v)))];
+    return [...byDept].map(([departmentId, rows]) => ({
+      departmentId,
+      departmentName: rows[0].department?.name || 'General Production',
+      divisionName: rows[0].division?.name || '—',
+      entriesCount: rows.length,
+      totalOtHours: manpowerOvertime(rows).manHours,
+      totalActualQty: rows.reduce((sum, r) => sum + toNum(r.actualQuantity), 0),
+      machinesUsed: distinct(rows.map((r) => r.machine?.name || r.machineNo)),
+      shifts: distinct(rows.map((r) => r.shift?.name)),
+    })).sort((a, b) => b.totalOtHours - a.totalOtHours);
   }, [otEntries]);
 
   // Chart data: Department-wise
@@ -213,15 +161,13 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
 
   // 2. Date-wise / Timeline Overtime Trend (De-duplicated)
   const dailyOtSeries = useMemo(() => {
-    const map = new Map<string, { date: string; otHours: number; entries: number }>();
+    const map = new Map<string, { date: string; otHours: number }>();
     for (const item of operatorSummary.detailedBreakdown) {
       const d = item.entryDate || 'Unknown';
       if (!map.has(d)) {
-        map.set(d, { date: d, otHours: 0, entries: 0 });
+        map.set(d, { date: d, otHours: 0 });
       }
-      const pt = map.get(d)!;
-      pt.otHours += item.totalOtHours;
-      pt.entries += item.entriesCount;
+      map.get(d)!.otHours += item.totalOtHours;
     }
     return Array.from(map.values())
       .map((p) => ({ ...p, otHours: Math.round(p.otHours * 10) / 10 }))
@@ -259,6 +205,7 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
       const m = (r.machine?.name || r.machineNo || '').trim() || 'Unassigned';
       const dept = r.department?.name || '—';
       const ot = entryOvertimeHours(r);
+      if (!(ot > 0)) continue;
       if (!map.has(m)) {
         map.set(m, { machineName: m, departmentName: dept, totalOtHours: 0, entriesCount: 0 });
       }
@@ -283,7 +230,7 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
   // CSV export handler
   const exportCsv = () => {
     if (otEntries.length === 0) return;
-    const headers = ['Sr,Date,Division,Department,Shift,Machine,Operator,Running Hours,OT Hours,Actual Quantity,Remarks'];
+    const headers = ['Sr,Date,Division,Department,Shift,Machine,Operator,Running Hours,Machine OT Hours,Actual Quantity,Remarks'];
     const lines = otEntries.map((r, i) => [
       i + 1,
       r.entryDate,
@@ -329,7 +276,7 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
       render: (v) => <Tag color="purple" style={{ borderRadius: 6, fontWeight: 600 }}>{v} Entries</Tag>,
     },
     {
-      title: 'Total OT Hours',
+      title: 'Overtime (Man-Hrs)',
       dataIndex: 'totalOtHours',
       key: 'totalOtHours',
       width: 140,
@@ -337,7 +284,7 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
       sorter: (a, b) => a.totalOtHours - b.totalOtHours,
       render: (v) => (
         <Text strong style={{ color: '#8b5cf6', fontSize: 14 }}>
-          {formatNumber(v, 1)} h
+          {formatNumber(v, 2)}
         </Text>
       ),
     },
@@ -447,7 +394,7 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
       render: (v) => `${formatNumber(v, 1)} h`,
     },
     {
-      title: 'OT Hours',
+      title: 'Machine OT',
       key: 'ot',
       width: 110,
       align: 'right',
@@ -482,9 +429,8 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
           <Card size="small" style={{ borderRadius: 10, background: 'rgba(139, 92, 246, 0.05)', borderColor: 'rgba(139, 92, 246, 0.2)' }}>
             <Statistic
               title={<span style={{ fontWeight: 600, color: '#6d28d9' }}><FieldTimeOutlined /> Total Overtime</span>}
-              value={totalOt}
-              precision={1}
-              suffix="h"
+              value={formatNumber(totalOt, 2)}
+              suffix="Man-Hrs"
               valueStyle={{ color: '#7c3aed', fontWeight: 700 }}
             />
           </Card>
@@ -575,7 +521,7 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
                       color: 'var(--theme-text, #0f172a)',
                       boxShadow: '0 4px 14px rgba(0, 0, 0, 0.08)',
                     }}
-                    formatter={(val: any) => [`${val ?? 0} Hours`, 'Overtime']}
+                    formatter={(val: any) => [`${val ?? 0} Man-Hrs`, 'Overtime']}
                     labelFormatter={(label) => `Date: ${label}`}
                   />
                   <Area
@@ -632,7 +578,7 @@ export const OvertimeDetails: React.FC<OvertimeDetailsProps> = ({ seed, buildFil
                       color: 'var(--theme-text, #0f172a)',
                       boxShadow: '0 4px 14px rgba(0, 0, 0, 0.08)',
                     }}
-                    formatter={(val: any) => [`${val ?? 0} Hours`, 'OT Total']}
+                    formatter={(val: any) => [`${val ?? 0} Man-Hrs`, 'OT Total']}
                     labelFormatter={(_label, payload) => payload?.[0]?.payload?.fullName || _label}
                   />
                   <Bar dataKey="otHours" fill="#06b6d4" radius={[0, 6, 6, 0]} />

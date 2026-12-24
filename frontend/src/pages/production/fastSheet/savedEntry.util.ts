@@ -10,6 +10,7 @@ import { entryOvertimeHours } from '../entries/overtimeHours';
 import { shiftPlanHours } from '../entries/packingHours';
 import { checkProductionScrap, expectsProcessScrap, productionQtyToKg } from '../entries/ScrapEntryWarnings';
 import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
+import { crewSum } from './shiftCrew.util';
 import {
   downtimeLimit, minutesText, outputQuantity, ownDowntime, rejectedQuantity, shiftMinutes,
   type Hours, type MachineRow, type RejectionLine,
@@ -385,6 +386,23 @@ export function updatePayload(entry: SavedEntry, draft: EntryDraft, posted: Post
   return body;
 }
 
+// ─── Shift crew ──────────────────────────────────────────────────────────────
+
+/** The entry's own overtime is how long the machine ran extra. The crew's overtime is counted in man-hours. */
+export const overtimeLabel = (kind: SavedKind) => (kind === 'machine' ? 'Machine overtime hours' : 'Overtime hours');
+
+export interface CrewDraft { ids: string[]; overtimeHours: number }
+export const crewDraftOf = (entry: SavedEntry): CrewDraft => ({
+  ids: entry.shiftCrew?.operators.map((m) => m.id) ?? [],
+  overtimeHours: entry.shiftCrew?.overtimeHours ?? Math.min(12, entryOvertimeHours(entry)),
+});
+/** Hours without a crew say nothing, so they are no change. */
+export const crewChanged = (entry: SavedEntry, draft: CrewDraft) => {
+  const saved = crewDraftOf(entry);
+  return entry.shiftCrew !== undefined
+    && (!same([...saved.ids].sort(), [...draft.ids].sort()) || (draft.ids.length > 0 && draft.overtimeHours !== saved.overtimeHours));
+};
+
 // ─── Control Cable cuts ──────────────────────────────────────────────────────
 
 export type CutDraft = Pick<CuttingEntry, 'operatorName'> & { outputPcs: number | null; inputMetres: number | null; runningHours: number | null; overtimeHours: number | null; remarks: string };
@@ -425,10 +443,13 @@ export function entryReport(entry: SavedEntry, materials: Material[], cuts: Cutt
   const rejections = savedRejections(entry);
   const downtimes = savedDowntimes(entry);
   const batch = kind === 'packing' ? packedBatch(entry) : null;
+  const crew = entry.shiftCrew;
   const facts: Array<[string, string | undefined | null]> = [
     ['Entry', entry.entryNumber], ['Department', entry.department?.name], [kind === 'machine' ? 'Machine' : 'Station', machineOf(entry)],
     ['Date', showDate(entry.entryDate)], ['Shift', shiftOf(entry)], ['Supervisor', entry.supervisorName], ['Operator', entry.operatorName],
-    ['Running hours', formatNumber(entry.runningHours)], ['Overtime hours', formatNumber(entryOvertimeHours(entry))],
+    ['Running hours', formatNumber(entry.runningHours)], [overtimeLabel(kind), formatNumber(entryOvertimeHours(entry))],
+    ['Shift crew', crew?.operators.map((m) => nameCode(m.name, m.code ?? undefined)).join(', ')],
+    ['Total manpower OT', crew && Object.values(crewSum(crew.count, crew.overtimeHours)).join(' ')],
     ['Output store', entry.warehouse?.name], ['Saved', formatPktDateTime(new Date(entry.createdAt))],
     ...(batch ? [
       ['Customer', batch.customer], ['SOC', batch.soc], ['Packing', `${batch.mode}, ${batch.style}`],

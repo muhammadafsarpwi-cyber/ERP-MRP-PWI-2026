@@ -122,8 +122,23 @@ export class ProductionBatchMachineDto {
   remarks?: string | null;
 }
 
+/** The people who worked one department's shift; an empty list clears the crew. */
+export class SaveShiftCrewDto extends ProductionBatchContextQueryDto {
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('loose', { each: true })
+  crewOperatorIds!: string[];
+
+  /** Overtime each person worked, not a total. */
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(12)
+  overtimeHours!: number;
+}
+
 /** One department's shift: a shared header and one entry per running machine. */
 export class CreateProductionBatchDto extends ProductionBatchContextQueryDto {
+  /** Overtime per person, which is also how long each machine ran past its duty hours. */
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
@@ -134,6 +149,13 @@ export class CreateProductionBatchDto extends ProductionBatchContextQueryDto {
   @IsString()
   @MaxLength(255)
   supervisorName?: string | null;
+
+  /** Crew present on the shift. Left out: the crew on record stays as it is. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('loose', { each: true })
+  crewOperatorIds?: string[];
 
   /** Load shedding or another stop that hit every machine of the department. */
   @IsOptional()

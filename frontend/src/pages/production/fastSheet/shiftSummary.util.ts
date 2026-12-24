@@ -1,6 +1,7 @@
 import apiService from '../../../services/api';
 import { toNum } from '../../../utils/numberFormat';
 import { buildDailyProductionReport, type DailyProductionReport, type ReportNestedSource, type ReportRowSource } from '../entries/dailyProductionReport';
+import type { ShiftCrew } from '../entries/overtimeHours';
 import { computeLockedPackingTarget } from '../packing/packingTargetConfig';
 import { formatShiftLabel, isHandPackingRow, withShiftTimes, type ShiftLike } from '../shiftLabel';
 import type { CutView } from './cuttingSheet.util';
@@ -41,7 +42,10 @@ function mergeBatches(rows: ReportRowSource[]): ReportRowSource {
 export async function shiftReport(
   scope: ShiftScope, shifts: ShiftLike[], operatorName: (name?: string) => string, drafts: ReportRowSource[] = [],
 ): Promise<DailyProductionReport | null> {
-  const posted = await fetchPosted(scope);
+  const onRecord = await fetchPosted(scope);
+  // The crew on the sheet replaces the one on record for the whole shift, posted entries included.
+  const crew = drafts[0]?.shiftCrew;
+  const posted = crew === undefined ? onRecord : onRecord.map((row) => ({ ...row, shiftCrew: crew }));
   // After a save without an answer the machines can be on the sheet and in the register: the register counts.
   const saved = new Set(posted.map((row) => row.machineNo));
   const rows = withShiftTimes([...posted, ...drafts.filter((row) => !row.machine || !saved.has(row.machineNo))], shifts);
@@ -59,15 +63,17 @@ export async function shiftReport(
 export interface DraftRun {
   date: string;
   division?: { name: string; divisionCode: string };
-  department: { name: string };
-  shift: ShiftLike & { plannedHours?: number };
+  department: { id: string; name: string };
+  shift: ShiftLike & { id: string; plannedHours?: number };
   overtimeHours: number;
+  /** Null: no one is picked. Undefined: the crew on record could not be read, so it stays as it is. */
+  crew?: ShiftCrew | null;
   hours: Hours;
   commonReason?: string;
 }
 
-const baseOf = ({ date, division, department, shift, overtimeHours }: DraftRun): ReportRowSource => ({
-  entryDate: date, division, department: { name: department.name },
+const baseOf = ({ date, division, department, shift, overtimeHours, crew }: DraftRun): ReportRowSource => ({
+  entryDate: date, division, departmentId: department.id, department: { name: department.name }, shiftId: shift.id, shiftCrew: crew,
   shift: { ...shift, name: shift.name ?? undefined, shiftCode: shift.shiftCode ?? undefined }, overtimeHours,
 });
 

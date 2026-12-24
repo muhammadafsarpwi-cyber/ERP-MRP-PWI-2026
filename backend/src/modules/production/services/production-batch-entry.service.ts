@@ -11,6 +11,7 @@ import {
 import type { CreateProductionEntryDto } from '../dto';
 import type { ProductionEntry } from '../entities';
 import { PreparedProductionEntry, ProductionEntryCaller, ProductionEntryService } from './production-entry.service';
+import { ShiftCrewService } from './shift-crew.service';
 
 /** Lookups run side by side per batch; the rest of the connection pool stays free for other users. */
 const PARALLEL_LOOKUPS = 4;
@@ -117,6 +118,7 @@ export class ProductionBatchEntryService {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly entryService: ProductionEntryService,
     private readonly machineTargetService: MachineTargetService,
+    private readonly crewService: ShiftCrewService,
   ) {}
 
   /**
@@ -203,7 +205,7 @@ export class ProductionBatchEntryService {
     const machineIds = dto.machines.map((m) => m.machineId);
     if (new Set(machineIds).size !== machineIds.length) throw new BadRequestException('Each machine can appear only once on the sheet.');
 
-    const [machineRows, items, stores, existing] = await Promise.all([
+    const [machineRows, items, stores, existing, crew] = await Promise.all([
       this.dataSource.query(
         'SELECT id, machine_code FROM machines WHERE company_id = $1 AND department_id = $2 AND id = ANY($3::uuid[])',
         [companyId, department.id, machineIds],
@@ -211,6 +213,7 @@ export class ProductionBatchEntryService {
       this.loadItems(companyId, department.id),
       this.loadStores(companyId),
       this.loadEntries(companyId, department.id, shift.id, entryDate),
+      dto.crewOperatorIds && this.crewService.membersOf(companyId, dto.crewOperatorIds),
     ]);
     if (machineRows.length !== machineIds.length) {
       throw new BadRequestException(`A selected machine does not belong to ${department.name}. Reload the sheet.`);
@@ -255,6 +258,7 @@ export class ProductionBatchEntryService {
       }
       // Numbered last: a number is only visible to others once committed, so
       // claiming it early would block every other entry while this batch posts.
+      if (crew) await this.crewService.write(manager, dto, crew, this.overtimeOf(dto, shift), caller);
       await this.entryService.assignEntryNumbers(manager, companyId, rows);
       return rows;
     });
@@ -285,6 +289,11 @@ export class ProductionBatchEntryService {
 
   // ─── Sheet line → standard entry ────────────────────────────────────────────
 
+  /** Hours past the 8 duty hours: what was typed, else the usual 4 of a 12-hour shift. */
+  private overtimeOf(dto: CreateProductionBatchDto, shift: ShiftRow): number {
+    return Number(dto.overtimeHours) || (Number(shift.planned_hours) >= LONG_SHIFT_HOURS ? LONG_SHIFT_DEFAULT_OVERTIME : 0);
+  }
+
   private toEntryDto(
     dto: CreateProductionBatchDto,
     line: ProductionBatchMachineDto,
@@ -302,7 +311,7 @@ export class ProductionBatchEntryService {
 
     const planned = Number(ctx.shift.planned_hours);
     const isLongShift = planned >= LONG_SHIFT_HOURS;
-    const overtimeHours = Number(dto.overtimeHours) || (isLongShift ? LONG_SHIFT_DEFAULT_OVERTIME : 0);
+    const overtimeHours = this.overtimeOf(dto, ctx.shift);
     const available = (isLongShift ? LONG_SHIFT_DUTY_HOURS : planned) + overtimeHours;
     const downtimes = this.toDowntimeLines([...(dto.commonDowntime ? [dto.commonDowntime] : []), ...(line.downtimes ?? [])]);
     const downtimeHours = round2(downtimes.reduce((sum, d) => sum + d.downtimeHours, 0));
