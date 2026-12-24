@@ -91,12 +91,14 @@ export function JobCardBoardStyles() {
       .jcb-switch button:focus-visible{outline:2px solid ${t.colorPrimaryHover};outline-offset:2px}
       .jcb-board{display:grid;grid-template-columns:repeat(4,minmax(270px,1fr));gap:20px;overflow-x:auto;padding-bottom:4px;font-variant-numeric:tabular-nums}
       .jcb-col{display:flex;flex-direction:column;min-width:0;border-radius:16px;background:${t.colorFillAlter};border:1px solid color-mix(in srgb,var(--jcb-accent) 40%,${t.colorBorderSecondary})}
-      .jcb-col-head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid ${t.colorBorderSecondary};position:relative}
+      .jcb-col-head{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px 8px;padding:16px;border-bottom:1px solid ${t.colorBorderSecondary};position:relative;font-variant-numeric:tabular-nums}
       .jcb-col-head::before{content:"";position:absolute;inset:0 0 auto 0;height:3px;border-radius:16px 16px 0 0;background:var(--jcb-accent)}
       .jcb-col-icon{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:10px;color:var(--jcb-accent);
         background:color-mix(in srgb,var(--jcb-accent) 14%,transparent);border:1px solid color-mix(in srgb,var(--jcb-accent) 30%,transparent)}
       .jcb-col-title{font-weight:700;color:${t.colorText};line-height:1.2}
-      .jcb-col-hint{display:block;font-size:${t.fontSizeSM}px;color:${t.colorTextSecondary};font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .jcb-cost{grid-column:1/-1;display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px}
+      .jcb-cost span{font-size:${t.fontSizeSM}px;color:${t.colorTextSecondary};font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+      .jcb-cost strong{margin-inline-start:auto;font-size:${t.fontSizeLG}px;font-weight:700;color:${t.colorText};overflow-wrap:anywhere}
       .jcb-count,.jcb-pill{background:color-mix(in srgb,var(--jcb-accent) 12%,${t.colorBgContainer});border:1px solid var(--jcb-accent);
         color:${t.colorText};border-radius:20px;font-size:${t.fontSizeSM}px;font-weight:700}
       .jcb-count{margin-inline-start:auto;min-width:30px;text-align:center;padding:2px 8px;flex-shrink:0}
@@ -201,14 +203,14 @@ export function JobCardBoard({ rows, summaryRows, actionFor, onView, machineOf }
           <div key={col.key} className="jcb-col" style={{ '--jcb-accent': accent[col.key] } as React.CSSProperties} aria-label={col.title}>
             <header className="jcb-col-head">
               <span className="jcb-col-icon" aria-hidden>{col.icon}</span>
-              <div style={{ minWidth: 0 }}>
-                <Tooltip title={col.hint}><div className="jcb-col-title">{col.title}</div></Tooltip>
-                <span className="jcb-col-hint" style={{ fontWeight: 600, textTransform: 'uppercase' }}>Parts Cost</span>
-                <strong style={{ overflowWrap: 'anywhere' }}>{formatPkr(cost)}</strong>
-              </div>
+              <Tooltip title={col.hint}><div className="jcb-col-title">{col.title}</div></Tooltip>
               <Tooltip title={total > cards.length ? `${total.toLocaleString('en-US')} in total · ${cards.length} on this page` : `${total.toLocaleString('en-US')} job cards`}>
-                <span className="jcb-count">{total.toLocaleString('en-US')}</span>
+                <span className="jcb-count">{total.toLocaleString('en-US')} {total === 1 ? 'card' : 'cards'}</span>
               </Tooltip>
+              <div className="jcb-cost">
+                <span>{summaryRows ? 'Parts Cost' : 'Page Parts Cost'}</span>
+                <strong>{formatPkr(cost)}</strong>
+              </div>
             </header>
             <div className="jcb-list">
               {!cards.length ? (

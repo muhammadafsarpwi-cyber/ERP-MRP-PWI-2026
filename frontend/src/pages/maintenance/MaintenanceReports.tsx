@@ -20,7 +20,7 @@ import {
   ToolOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from 'recharts';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
 import { useNavigate } from 'react-router-dom';
@@ -147,13 +147,16 @@ function MonthlyPerformance({ records, compare, setCompare, metric, setMetric }:
     <Card style={{ ...panelCard, marginBottom: token.marginLG, fontVariantNumeric: 'tabular-nums' }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: token.marginLG }}>
         <strong style={{ fontSize: token.fontSizeLG, marginInlineEnd: 'auto' }}>Monthly Maintenance</strong>
-        {best && <span style={{ background: token.colorPrimaryBg, color: token.colorPrimaryText,
-          padding: '6px 12px', borderRadius: token.borderRadiusLG }}>
+        {best && <span role="status" style={{ background: token.colorPrimaryBg, color: token.colorPrimaryText,
+          border: '1px solid ' + token.colorPrimaryBorder, padding: '6px 12px', borderRadius: token.borderRadiusLG }}>
           Best Month · <strong>{best.month} {year} · {format(best.current!)}</strong>
+          {metric === 'downtime' ? ' downtime' : ' in parts'}
         </span>}
         <Select aria-label="Monthly metric" value={metric} onChange={setMetric} style={{ width: 168 }}
           options={[{ value: 'downtime', label: 'Downtime (min)' }, { value: 'cost', label: 'Parts Cost (PKR)' }]} />
-        <Space><Switch checked={compare} onChange={setCompare} aria-label="Compare Last Year" />Compare Last Year</Space>
+        <Space><Switch id="maintenance-compare-year" aria-label="Compare Last Year" checked={compare} onChange={setCompare} />
+          <label htmlFor="maintenance-compare-year" style={{ cursor: 'pointer', fontWeight: 600 }}>Compare Last Year</label>
+        </Space>
       </div>
       <Space wrap size={token.marginLG} style={{ marginBlock: token.marginMD, color: token.colorTextSecondary }}>
         {series.map(item => <span key={item.key}><span aria-hidden style={{ display: 'inline-block',
@@ -163,8 +166,10 @@ function MonthlyPerformance({ records, compare, setCompare, metric, setMetric }:
       </Space>
       {best || (compare && hasPrevious) ? (
         <ResponsiveContainer width="100%" height={232}>
-          <BarChart data={data} barGap={3} margin={{ top: 8, right: 8 }}>
+          <BarChart data={data} barGap={3} margin={{ top: 24, right: 8 }}>
             <CartesianGrid vertical={false} stroke={token.colorBorderSecondary} />
+            {best && <ReferenceLine x={best.month} stroke={token.colorPrimaryBorderHover} strokeDasharray="4 4"
+              label={{ value: 'Best', position: 'top', fill: token.colorPrimaryText, fontSize: token.fontSizeSM, fontWeight: 600 }} />}
             <XAxis dataKey="month" tickLine={false} axisLine={false} tick={{ fill: token.colorTextSecondary, fontSize: token.fontSizeSM }} />
             <YAxis tickLine={false} axisLine={false} allowDecimals={false} tick={{ fill: token.colorTextSecondary, fontSize: token.fontSizeSM }}
               tickFormatter={n => Number(n).toLocaleString('en-US', { notation: 'compact' })} />
