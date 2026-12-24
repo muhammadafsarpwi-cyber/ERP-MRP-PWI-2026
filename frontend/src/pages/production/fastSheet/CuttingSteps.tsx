@@ -6,7 +6,10 @@ import {
 } from '@ant-design/icons';
 import { formatNumber } from '../../../utils/numberFormat';
 import { StockBadge } from '../../store/components/StoreEntrySheet';
-import { cutsText, pickPiece, refText, stockChoices, weightText, type CutView } from './cuttingSheet.util';
+import type { OrderLine } from '../cutting/cutData';
+import {
+  cutsText, orderChoices, pickCustomer, pickOrder, pickOrderItem, pickPiece, refText, stockChoices, weightText, type CutView,
+} from './cuttingSheet.util';
 import { ChoiceSelect, FxButton, QuantityInput, fillOf, moveInColumn } from './SheetControls';
 import type { CuttingSheet } from './useCuttingSheet';
 import './cuttingSheet.css';
@@ -16,12 +19,13 @@ interface StepProps { sheet: CuttingSheet }
 const contains = (text: string, option?: { value?: unknown }) => String(option?.value).toLowerCase().includes(text.trim().toLowerCase());
 const metres = (value: number) => `${formatNumber(value)} M`;
 const sizeText = ({ cut }: CutView) => `${formatNumber(cut.cutLengthMm)} mm`;
+const ordered = (order: OrderLine, value: number) => `${formatNumber(value)} ${order.unit}`;
 
 const Pick: React.FC<{ label: string; filled: unknown; children: React.ReactNode }> = ({ label, filled, children }) => (
   <div className="fx-pick" data-fill={fillOf(filled)}><span className="fx-label">{label}</span>{children}</div>
 );
 
-// ─── Step 2: which coil becomes which cut length ─────────────────────────────
+// ─── Step 2: for which order, and which coil becomes which cut length ────────
 
 /** What the masters are missing, when no cut can be set up at all. */
 const missingSetup = ({ data }: CuttingSheet): React.ReactNode => {
@@ -30,7 +34,26 @@ const missingSetup = ({ data }: CuttingSheet): React.ReactNode => {
   if (!data.warehouses.length) return 'Control Cable has no active Finished Goods store. Add one in Warehouses.';
   if (!data.coils.length) return <>There are no finished coils yet. Add them to {items} as Control Cable Finished Goods with M as the base unit.</>;
   if (!data.cutItems.length) return <>There are no cut-length items yet. Add each one to {items} as a Control Cable Finished Good with PCS as the base unit.</>;
+  if (!data.orderLines.some((l) => l.remaining > 0)) return 'No customer has an open Control Cable SOC that still needs cutting. Confirm the order in Sales Orders first.';
   return null;
+};
+
+/** How far the order line is: dispatched and cut against what was ordered. */
+const OrderNeed: React.FC<{ order: OrderLine }> = ({ order }) => {
+  const width = (value: number) => ({ width: `${Math.min(100, Math.max(0, (value / order.ordered) * 100))}%` });
+  return (
+    <div className="fx-need">
+      <div><span className="fx-label">Ordered</span><strong>{ordered(order, order.ordered)}</strong></div>
+      <div><span className="fx-label">Remaining</span><strong>{ordered(order, order.remaining)}</strong></div>
+      <div className="fx-coil" aria-hidden="true">
+        <span data-part="other" style={width(order.dispatched)} />
+        <span data-part="net" style={width(order.ordered - order.remaining - order.dispatched)} />
+      </div>
+      <p className="fx-note">
+        {order.dispatched || order.cut ? `${ordered(order, order.dispatched)} dispatched, ${ordered(order, order.cut)} cut` : 'Nothing dispatched or cut yet.'}
+      </p>
+    </div>
+  );
 };
 
 export const CutSetupStep: React.FC<StepProps & { loading: boolean; onRefresh: () => void }> = ({ sheet, loading, onRefresh }) => {
@@ -41,9 +64,12 @@ export const CutSetupStep: React.FC<StepProps & { loading: boolean; onRefresh: (
   const pieces = stockChoices(data.cutItems, storeId, 'PCS');
 
   const card = (view: CutView) => {
-    const { cut, coil, available, masterWeight, namedSize } = view;
+    const { cut, order, coil, available, masterWeight, namedSize } = view;
     const name = `Cut ${numberOf(cut.key)}`;
     const block = blocks[cut.key];
+    const choices = orderChoices(cut, data);
+    // An order can be closed in Sales while it is still picked here.
+    const closed = (value?: string) => (value ? { value, name: 'No longer open' } : undefined);
     if (cut.posted) {
       return (
         <article key={cut.key} className="fx-machine" data-state="locked" aria-label={name}>
@@ -72,12 +98,30 @@ export const CutSetupStep: React.FC<StepProps & { loading: boolean; onRefresh: (
             )}
           </div>
         </div>
+        <Pick label="Customer" filled={cut.customerId}>
+          <ChoiceSelect label={`${name} customer`} placeholder="Select the customer" value={cut.customerId} options={choices.customers}
+            current={closed(cut.customerId)} empty="No customer with an open Control Cable SOC"
+            onChange={(id) => sheet.patch(cut.key, pickCustomer(cut, data, id))} />
+        </Pick>
+        <Pick label="Sales order (SOC)" filled={cut.orderId}>
+          <ChoiceSelect label={`${name} sales order`} placeholder={cut.customerId ? 'Select an open SOC' : 'Select the customer first'}
+            value={cut.orderId} options={choices.orders} current={closed(cut.orderId)} disabled={!cut.customerId}
+            empty="This customer has no open SOC, so nothing can be cut" onChange={(id) => sheet.patch(cut.key, pickOrder(cut, data, id))} />
+        </Pick>
+        <Pick label="Order item" filled={order}>
+          <ChoiceSelect label={`${name} order item`} placeholder={cut.orderId ? 'Select the ordered item' : 'Select the SOC first'}
+            value={cut.orderItemId} options={choices.items} current={closed(cut.orderItemId)} disabled={!cut.orderId}
+            empty="Every item of this SOC is already cut" onChange={(id) => sheet.patch(cut.key, pickOrderItem(cut, data, id))} />
+        </Pick>
+        {order && <OrderNeed order={order} />}
         <Pick label="Input coil (M)" filled={coil}>
-          <ChoiceSelect label={`${name} input coil`} placeholder="Select a finished coil" value={cut.coilId} options={coils}
+          <ChoiceSelect label={`${name} input coil`} placeholder={order ? 'Select a finished coil' : 'Select the order item first'}
+            value={cut.coilId} options={coils} disabled={order?.kind !== 'PIECE'}
             empty="No finished coils in Products & Items" onChange={(coilId) => sheet.patch(cut.key, { coilId })} />
         </Pick>
         <Pick label="Cut-length item (PCS)" filled={view.piece}>
-          <ChoiceSelect label={`${name} cut-length item`} placeholder="Select a finished cut piece" value={cut.pieceId} options={pieces}
+          <ChoiceSelect label={`${name} cut-length item`} placeholder={order ? 'Select a finished cut piece' : 'Select the order item first'}
+            value={cut.pieceId} options={pieces} disabled={order?.kind !== 'COIL'}
             empty="No cut-length items in Products & Items" onChange={(pieceId) => sheet.patch(cut.key, pickPiece(cut, data, pieceId))} />
         </Pick>
         <div className="fx-pair">
@@ -114,7 +158,7 @@ export const CutSetupStep: React.FC<StepProps & { loading: boolean; onRefresh: (
     <section className="fx-stack" aria-label="Coils and cut lengths">
       <div className="fx-bar">
         <p className="fx-note">
-          Add one card for each coil and cut length. The coil leaves {store?.name ?? 'the store'} and the cut pieces enter the same store.
+          Every cut is made for an open customer order. Add one card for each order item and cut length. The coil leaves {store?.name ?? 'the store'} and the cut pieces enter the same store.
         </p>
         {data.warehouses.length > 1 && (
           <div className="fx-store" data-fill={fillOf(store)}>
@@ -152,11 +196,11 @@ export const CutQuantityStep: React.FC<StepProps & { attempted: boolean }> = ({ 
   const withoutOperator = openViews.filter((v) => !v.cut.operator.trim());
 
   const row = (view: CutView) => {
-    const { cut, coil, piece, netMetres, weightKg, left } = view;
+    const { cut, order, orderLeft, coil, piece, netMetres, weightKg, left } = view;
     const name = `Cut ${numberOf(cut.key)}`;
     const found = issues[cut.key];
-    // Problems show once the row looks finished, or after Next was pressed. A coil that is too short shows at once.
-    const showIssues = found && (attempted || left < 0 || Boolean(cut.outputPcs && cut.operator.trim()));
+    // Problems show once the row looks finished, or after Next was pressed. A coil that is too short and an order that needs less show at once.
+    const showIssues = found && (attempted || left < 0 || orderLeft < 0 || Boolean(cut.outputPcs && cut.operator.trim()));
     return (
       <article key={cut.key} id={`fx-cut-${cut.key}`} className="fx-row" data-kind="cut" aria-label={name}
         data-ready={!found || undefined} data-issues={showIssues || undefined}>
@@ -165,6 +209,12 @@ export const CutQuantityStep: React.FC<StepProps & { attempted: boolean }> = ({ 
             <div className="fx-code">{name}: {sizeText(view)}</div>
             <div>{refText(piece)}</div>
             <div className="fx-note fx-from">From {refText(coil)} on {cut.stationNo}</div>
+            {order && (
+              <div className="fx-note fx-from">
+                For {order.customerName}, {order.orderNumber}:{' '}
+                <span className={orderLeft < 0 ? 'fx-bad' : undefined}>{ordered(order, Math.abs(orderLeft))} {orderLeft < 0 ? 'too much' : 'remaining'}</span>
+              </div>
+            )}
           </div>
         </div>
         <div className="fx-cell">
@@ -258,7 +308,7 @@ export const CutSummaryStep: React.FC<StepProps> = ({ sheet }) => {
         <table className="fx-review">
           <thead>
             <tr>
-              {['Cut', 'Station and operator'].map((t) => <th key={t} className="fx-label" style={{ display: 'table-cell' }}>{t}</th>)}
+              {['Cut', 'Customer and SOC', 'Station and operator'].map((t) => <th key={t} className="fx-label" style={{ display: 'table-cell' }}>{t}</th>)}
               {['Output', 'Net metres', 'Weight', 'Scrap', 'Coil used'].map((t) => (
                 <th key={t} data-num className="fx-label" style={{ display: 'table-cell' }}>{t}</th>
               ))}
@@ -272,6 +322,10 @@ export const CutSummaryStep: React.FC<StepProps> = ({ sheet }) => {
                   <strong>Cut {numberOf(v.cut.key)}: {sizeText(v)}</strong>
                   <div>{refText(v.piece)}</div>
                   <div className="fx-note fx-from">From {refText(v.coil)}</div>
+                </td>
+                <td data-label="Customer and SOC">
+                  {v.order?.customerName ?? '–'}
+                  {v.order && <div className="fx-note">{v.order.orderNumber}, {ordered(v.order, Math.max(0, v.orderLeft))} remaining</div>}
                 </td>
                 <td data-label="Station and operator">{v.cut.stationNo}<div className="fx-note">{v.cut.operator}, {formatNumber(v.hours)} h</div></td>
                 <td data-label="Output" data-num><strong>{formatNumber(v.cut.outputPcs)} PCS</strong></td>
@@ -293,7 +347,12 @@ export const CutsPosted: React.FC<StepProps> = ({ sheet: { views } }) => (
   <section className="fx-glass fx-panel fx-stack" aria-label="Posted">
     <h2 className="fx-heading" role="status"><CheckOutlined className="fx-good" /> {cutsText(views.length)} posted</h2>
     <ul className="fx-posted">
-      {views.map(({ cut }) => <li key={cut.key}><strong>{cut.posted?.entryNumber}</strong><span>{formatNumber(cut.outputPcs)} PCS</span></li>)}
+      {views.map(({ cut, order }) => (
+        <li key={cut.key}>
+          <strong>{cut.posted?.entryNumber}</strong>
+          <span>{formatNumber(cut.outputPcs)} PCS{order && ` for ${order.orderNumber}`}</span>
+        </li>
+      ))}
     </ul>
   </section>
 );

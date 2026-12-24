@@ -51,6 +51,13 @@ export const CUTTING_PACKING_SCHEMA_SQL = [
     ON ccd_cutting_packing_entries (company_id, entry_date)`,
   `CREATE INDEX IF NOT EXISTS idx_ccd_cutting_packing_daily
     ON ccd_cutting_packing_entries (production_entry_id)`,
+  // No foreign keys: Sales replaces the lines of an order when it is edited (with the same ids), which a key would refuse.
+  `ALTER TABLE ccd_cutting_packing_entries
+    ADD COLUMN IF NOT EXISTS customer_id UUID,
+    ADD COLUMN IF NOT EXISTS sales_order_id UUID,
+    ADD COLUMN IF NOT EXISTS sales_order_item_id UUID`,
+  `CREATE INDEX IF NOT EXISTS idx_ccd_cutting_packing_order_item
+    ON ccd_cutting_packing_entries (sales_order_item_id) WHERE sales_order_item_id IS NOT NULL`,
 ];
 
 export async function ensureCuttingPackingSchema(runner: Runner): Promise<void> {

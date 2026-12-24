@@ -33,6 +33,10 @@ export interface CuttingEntry {
   runningHours: number;
   overtimeHours: number;
   remarks: string | null;
+  /** The customer order the cut was made for. Null on cuts made without one. */
+  customerId: string | null;
+  salesOrderId: string | null;
+  salesOrderItemId: string | null;
   dailyEntryNumber: string | null;
 }
 
@@ -53,6 +57,29 @@ export interface StockItem extends NamedRef {
   stock: Record<string, number>;
 }
 
+/** One line of an open Control Cable sales order (SOC). */
+export interface OrderLine {
+  customerId: string;
+  customerName: string;
+  customerCode: string;
+  orderId: string;
+  orderNumber: string;
+  /** YYYY-MM-DD */
+  deliveryDate: string | null;
+  orderItemId: string;
+  itemId: string;
+  name: string;
+  code: string;
+  /** COIL: the order asks for a finished coil, cut to any length. PIECE: it asks for one cut-length item. */
+  kind: 'COIL' | 'PIECE';
+  /** Unit of the order line and of every quantity below. */
+  unit: 'M' | 'PCS';
+  ordered: number;
+  dispatched: number;
+  cut: number;
+  remaining: number;
+}
+
 export interface CuttingFormData {
   division: NamedRef;
   department: NamedRef;
@@ -62,6 +89,7 @@ export interface CuttingFormData {
   shifts: Array<NamedRef & { plannedHours: number }>;
   operators: Array<{ name: string; code: string }>;
   stations: string[];
+  orderLines: OrderLine[];
   /** Today in Pakistan, YYYY-MM-DD. */
   today: string;
 }

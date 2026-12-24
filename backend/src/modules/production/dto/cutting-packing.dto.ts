@@ -55,6 +55,16 @@ export class SaveCuttingPackingDto {
 
   @IsOptional() @Transform(trim) @IsString() @MaxLength(500)
   remarks?: string;
+
+  /** The customer order the cut is made for: all three or none. An edit without them keeps the ones the cut has. */
+  @IsOptional() @Transform(blankToUndefined) @IsUUID('loose', { message: 'Select the customer.' })
+  customerId?: string;
+
+  @IsOptional() @Transform(blankToUndefined) @IsUUID('loose', { message: 'Select the sales order.' })
+  salesOrderId?: string;
+
+  @IsOptional() @Transform(blankToUndefined) @IsUUID('loose', { message: 'Select the item of the sales order.' })
+  salesOrderItemId?: string;
 }
 
 export class CuttingPackingQueryDto {

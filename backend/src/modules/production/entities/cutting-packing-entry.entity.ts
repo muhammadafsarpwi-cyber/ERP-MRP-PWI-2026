@@ -112,6 +112,16 @@ export class CuttingPackingEntry extends SoftDeletableEntity {
   @Column({ type: 'text', nullable: true })
   remarks: string | null;
 
+  /** The customer order (SOC) this cut is made for. Null on cuts made without one. */
+  @Column({ name: 'customer_id', type: 'uuid', nullable: true })
+  customerId: string | null;
+
+  @Column({ name: 'sales_order_id', type: 'uuid', nullable: true })
+  salesOrderId: string | null;
+
+  @Column({ name: 'sales_order_item_id', type: 'uuid', nullable: true })
+  salesOrderItemId: string | null;
+
   /** The Daily Production Entry this run is consolidated into. */
   @Column({ name: 'production_entry_id', type: 'uuid', nullable: true })
   productionEntryId: string | null;

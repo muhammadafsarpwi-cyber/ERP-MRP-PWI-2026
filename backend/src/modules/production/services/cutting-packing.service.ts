@@ -10,12 +10,11 @@ import { CuttingPackingQueryDto, SaveCuttingPackingDto } from '../dto/cutting-pa
 import { ProductionEntry, ProductionEntryItem, ProductionEntryItemKind } from '../entities';
 import { CuttingPackingEntry } from '../entities/cutting-packing-entry.entity';
 import { CUT_TO_LENGTH_TAG } from './cut-to-length.util';
+import { COUNT_UOMS, LENGTH_UOMS, loadOpenOrderLines } from './cutting-packing-orders.util';
 import { ensureCuttingPackingSchema } from './cutting-packing.schema';
 
 const CCD_DIVISION_CODES = ['DIV-002-CCD', 'DIV-CCD'];
 const DEFAULT_STATION = 'CUT-01';
-const LENGTH_UOMS = ['M', 'MTR', 'METER', 'METRE', 'METERS', 'METRES'];
-const COUNT_UOMS = ['PCS', 'PC', 'PIECE', 'PIECES', 'EA', 'NOS', 'NO'];
 /** INPUT (consumed) lines of a daily entry start here, as in ProductionEntryService. */
 const FIRST_INPUT_LINE = 1010;
 const MAX_ATTEMPTS = 3;
@@ -103,7 +102,7 @@ export class CuttingPackingService implements OnModuleInit {
   async formData(actor: Actor) {
     await this.ensureReady();
     const ctx = await this.context(actor);
-    const [warehouses, items, balances, shifts, operators, stations] = await Promise.all([
+    const [warehouses, items, balances, shifts, operators, stations, orderLines] = await Promise.all([
       this.dataSource.query(
         `SELECT id, name, warehouse_code AS code FROM warehouses
           WHERE company_id = $1 AND division_id = $2 AND warehouse_type = 'FINISHED_GOODS' AND status = 'ACTIVE' AND is_active = true
@@ -149,6 +148,7 @@ export class CuttingPackingService implements OnModuleInit {
          ORDER BY 1`,
         [actor.companyId, ctx.departmentId],
       ),
+      loadOpenOrderLines(this.dataSource, actor.companyId, ctx.divisionId),
     ]);
     const stock = new Map<string, Record<string, number>>();
     for (const b of balances) stock.set(b.itemId, { ...stock.get(b.itemId), [b.warehouseId]: b.onHand });
@@ -162,6 +162,7 @@ export class CuttingPackingService implements OnModuleInit {
       shifts,
       operators,
       stations: distinct([DEFAULT_STATION, ...stations.map((s: any) => String(s.station))]),
+      orderLines,
       today: todayPkt(),
     };
   }
@@ -242,6 +243,9 @@ export class CuttingPackingService implements OnModuleInit {
       runningHours: num(c.runningHours),
       overtimeHours: num(c.overtimeHours),
       remarks: c.remarks,
+      customerId: c.customerId,
+      salesOrderId: c.salesOrderId,
+      salesOrderItemId: c.salesOrderItemId,
       dailyEntryId: c.productionEntryId,
       dailyEntryNumber: c.productionEntry?.entryNumber ?? null,
       createdByName: (c as any).createdByName ?? null,
@@ -399,7 +403,44 @@ export class CuttingPackingService implements OnModuleInit {
       runningHours: dto.runningHours,
       overtimeHours: num(dto.overtimeHours),
       remarks: dto.remarks || null,
+      ...await this.orderLink(m, actor, ctx, dto, figures.netMetres, current),
     };
+  }
+
+  /** The customer order a cut is made for. It must be open, ask for this item and still need this much. */
+  private async orderLink(
+    m: EntityManager, actor: Actor, ctx: Context, dto: SaveCuttingPackingDto, netMetres: number, current?: CuttingPackingEntry,
+  ): Promise<Pick<CuttingPackingEntry, 'customerId' | 'salesOrderId' | 'salesOrderItemId'>> {
+    const pick = ({ customerId, salesOrderId, salesOrderItemId }: Partial<Pick<CuttingPackingEntry, 'customerId' | 'salesOrderId' | 'salesOrderItemId'>>) => (
+      { customerId: customerId ?? null, salesOrderId: salesOrderId ?? null, salesOrderItemId: salesOrderItemId ?? null });
+    const sent = pick(dto);
+    const link = Object.values(sent).some(Boolean) ? sent : pick(current ?? {});
+    if (!Object.values(link).some(Boolean)) return link;
+    if (!link.customerId || !link.salesOrderId || !link.salesOrderItemId) {
+      throw new BadRequestException('Select the customer, the sales order and its item.');
+    }
+    // An edit that asks no more of the same order is a correction. It stays possible after the order was closed.
+    if (current?.salesOrderItemId === link.salesOrderItemId && current.salesOrderId === link.salesOrderId && current.customerId === link.customerId
+      && current.inputItemId === dto.inputItemId && current.outputItemId === dto.outputItemId
+      && netMetres <= num(current.netMetres) && dto.outputPcs <= num(current.outputPcs)) return link;
+
+    const [line] = await loadOpenOrderLines(m, actor.companyId, ctx.divisionId, { orderItemId: link.salesOrderItemId, exceptCutId: current?.id });
+    if (!line || line.orderId !== link.salesOrderId || line.customerId !== link.customerId) {
+      throw new BadRequestException('This sales order item is not open for that customer. Refresh and select an open one.');
+    }
+    const name = `${line.name} [${line.code}]`;
+    if (line.itemId !== (line.kind === 'COIL' ? dto.inputItemId : dto.outputItemId)) {
+      throw new BadRequestException(line.kind === 'COIL'
+        ? `${line.orderNumber} orders ${name}. Cut it from that coil.`
+        : `${line.orderNumber} orders ${name}. Select it as the cut-length item.`);
+    }
+    const quantity = line.unit === 'M' ? netMetres : dto.outputPcs;
+    if (quantity > line.remaining + 0.00005) {
+      throw new BadRequestException(
+        `${line.orderNumber} still needs ${show(line.remaining)} ${line.unit} of ${name}, but this cut makes ${show(quantity)} ${line.unit}.`,
+      );
+    }
+    return link;
   }
 
   /** The base unit id of a Control Cable finished item. An item already on the entry may be inactive by now. */
@@ -575,6 +616,12 @@ export class CuttingPackingService implements OnModuleInit {
       [dailyId],
     );
 
+    // Sales counts all pieces of a daily entry for the SOC its remarks name, so only an entry made for one SOC names it.
+    const orderIds = [...new Set(cuts.map((c) => c.salesOrderId))];
+    const [order] = orderIds.length === 1 && orderIds[0]
+      ? await m.query('SELECT order_number AS "orderNumber" FROM erp_sales.sales_orders WHERE id = $1 AND company_id = $2', [orderIds[0], daily.companyId])
+      : [];
+
     // No cuts left: the row is switched off, not binned, because the Recycle Bin would restore it without stock.
     const lastCut = cuts[cuts.length - 1];
     Object.assign(daily, {
@@ -598,6 +645,7 @@ export class CuttingPackingService implements OnModuleInit {
         `Weight: ${sum((c) => c.netWeightKg)} KG`,
         `Cutting loss: ${sum((c) => c.scrapMetres)} M`,
         `Refs: ${cuts.map((c) => c.entryNumber).join(', ')}`,
+        ...(order ? [`SOC: ${order.orderNumber}`] : []),
       ].join(' | '),
       updatedBy: userId ?? null,
     });

@@ -1,7 +1,9 @@
+import dayjs from 'dayjs';
 import { nameCode } from '../../../components/sales/SheetGuide';
 import { formatNumber } from '../../../utils/numberFormat';
 import {
-  calculateCut, cutLengthFromItem, defaultWeightPerMetre, type CuttingEntry, type CuttingFormData, type NamedRef, type StockItem,
+  calculateCut, cutLengthFromItem, defaultWeightPerMetre,
+  type CuttingEntry, type CuttingFormData, type NamedRef, type OrderLine, type StockItem,
 } from '../cutting/cutData';
 import type { Choice, Hours } from './fastSheet.util';
 
@@ -12,6 +14,10 @@ export const isCutToLength = (departmentName: string) => /^\s*cutting.*pack/i.te
 export interface Cut {
   key: number;
   stationNo: string;
+  /** The customer order the cut is made for. */
+  customerId?: string;
+  orderId?: string;
+  orderItemId?: string;
   coilId?: string;
   pieceId?: string;
   cutLengthMm: number | null;
@@ -32,7 +38,7 @@ const floor2 = (value: number) => Math.floor(value * 100 + 1e-6) / 100;
 const stationKey = (stationNo: string) => stationNo.replace(/\s+/g, ' ').trim().toUpperCase();
 
 export const cutsText = (count: number) => `${formatNumber(count)} ${count === 1 ? 'cut' : 'cuts'}`;
-export const refText = (ref?: NamedRef) => nameCode(ref?.name, ref?.code);
+export const refText = (ref?: Pick<NamedRef, 'name' | 'code'>) => nameCode(ref?.name, ref?.code);
 /** KG/M is often below 0.01, so two decimals would hide it. */
 export const weightText = (weight: number) => weight.toLocaleString('en-US', { maximumFractionDigits: 6 });
 const byId = <T extends NamedRef>(list: T[] | undefined, id?: string) => list?.find((x) => x.id === id);
@@ -52,8 +58,58 @@ export function pickPiece(cut: Cut, data: CuttingFormData, pieceId: string): Par
   return { pieceId, cutLengthMm: named ?? (cut.cutLengthMm === previous ? null : cut.cutLengthMm) };
 }
 
+/** What the three order pickers of a cut offer. An order line that needs nothing more is left out, unless the cut is already on it. */
+export function orderChoices(cut: Cut, data: CuttingFormData): Record<'customers' | 'orders' | 'items', Choice[]> {
+  const lines = data.orderLines.filter((l) => l.remaining > 0 || l.orderItemId === cut.orderItemId);
+  const first = (list: OrderLine[], id: 'customerId' | 'orderId') => [...new Map(list.map((l) => [l[id], l])).values()];
+  const ofCustomer = lines.filter((l) => l.customerId === cut.customerId);
+  return {
+    customers: first(lines, 'customerId').map((l) => {
+      const open = first(lines.filter((x) => x.customerId === l.customerId), 'orderId').length;
+      return { value: l.customerId, name: l.customerName, code: l.customerCode, note: `${open} open ${open === 1 ? 'SOC' : 'SOCs'}` };
+    }),
+    orders: first(ofCustomer, 'orderId').map((l) => ({
+      value: l.orderId, name: l.orderNumber, note: l.deliveryDate ? `Due ${dayjs(l.deliveryDate).format('DD/MM/YYYY')}` : undefined,
+    })),
+    items: ofCustomer.filter((l) => l.orderId === cut.orderId)
+      .map((l) => ({ value: l.orderItemId, name: l.name, code: l.code, note: `${formatNumber(l.remaining)} ${l.unit} remaining` })),
+  };
+}
+
+const NO_ITEM: Partial<Cut> = { orderItemId: undefined, coilId: undefined, pieceId: undefined, cutLengthMm: null, weightPerMetre: null };
+
+/** The ordered item is the coil or the cut piece itself, so picking it fills that field. */
+export function pickOrderItem(cut: Cut, data: CuttingFormData, orderItemId: string): Partial<Cut> {
+  const line = data.orderLines.find((l) => l.orderItemId === orderItemId);
+  if (!line) return {};
+  if ((line.kind === 'COIL' ? cut.coilId : cut.pieceId) === line.itemId) return { orderItemId };
+  if (line.kind === 'COIL') return { ...NO_ITEM, orderItemId, coilId: line.itemId };
+  // A coil without a piece was brought along by "Same coil".
+  const coilId = cut.pieceId ? undefined : cut.coilId;
+  return { ...NO_ITEM, orderItemId, coilId, ...pickPiece({ ...cut, ...NO_ITEM }, data, line.itemId) };
+}
+
+/** A new customer or order clears what was picked under it. When only one choice is left, it is taken. */
+export function pickOrder(cut: Cut, data: CuttingFormData, orderId: string): Partial<Cut> {
+  const next = { ...NO_ITEM, orderId };
+  const { items } = orderChoices({ ...cut, ...next }, data);
+  return items.length === 1 ? { ...next, ...pickOrderItem({ ...cut, ...next }, data, items[0].value) } : next;
+}
+export function pickCustomer(cut: Cut, data: CuttingFormData, customerId: string): Partial<Cut> {
+  const next = { ...NO_ITEM, customerId, orderId: undefined };
+  const { orders } = orderChoices({ ...cut, ...next }, data);
+  return orders.length === 1 ? { ...next, ...pickOrder({ ...cut, ...next }, data, orders[0].value) } : next;
+}
+
 export interface CutView {
   cut: Cut;
+  order?: OrderLine;
+  /** What this cut makes of the order line, in the unit of that line. */
+  orderQuantity: number;
+  /** The same for the other cuts of this sheet. */
+  otherOrdered: number;
+  /** What the order still needs after every cut of this sheet. Negative when they make too much. */
+  orderLeft: number;
   coil?: StockItem;
   piece?: StockItem;
   /** Metres of the coil in the store now. */
@@ -97,8 +153,10 @@ export function viewCuts(cuts: Cut[], data: CuttingFormData | null, storeId: str
     const scrapMetres = cut.scrapMetres ?? 0;
     const running = cut.runningHours === undefined ? shared(cut) : cut.runningHours ?? 0;
     const named = cutLengthFromItem(piece);
+    const order = data?.orderLines.find((l) => l.orderItemId === cut.orderItemId);
     return {
-      cut, coil, piece, masterWeight, weightPerMetre, netMetres, scrapMetres, weightKg,
+      cut, order, orderQuantity: order?.unit === 'PCS' ? cut.outputPcs ?? 0 : netMetres,
+      coil, piece, masterWeight, weightPerMetre, netMetres, scrapMetres, weightKg,
       available: (storeId && coil?.stock[storeId]) || 0,
       coilMetres: round(netMetres + scrapMetres, 4),
       hours: running,
@@ -108,14 +166,24 @@ export function viewCuts(cuts: Cut[], data: CuttingFormData | null, storeId: str
     };
   });
   return views.map((view) => {
-    const otherMetres = views.reduce((sum, v) => (
-      v.cut.key !== view.cut.key && v.cut.coilId === view.cut.coilId && !v.cut.posted ? sum + v.coilMetres : sum), 0);
-    return { ...view, otherMetres, left: round(view.available - otherMetres - (view.cut.posted ? 0 : view.coilMetres), 4) };
+    const others = views.filter((v) => v.cut.key !== view.cut.key && !v.cut.posted);
+    const otherMetres = others.reduce((sum, v) => (v.cut.coilId === view.cut.coilId ? sum + v.coilMetres : sum), 0);
+    const otherOrdered = others.reduce((sum, v) => (v.cut.orderItemId === view.cut.orderItemId ? sum + v.orderQuantity : sum), 0);
+    return {
+      ...view, otherMetres, otherOrdered,
+      left: round(view.available - otherMetres - (view.cut.posted ? 0 : view.coilMetres), 4),
+      orderLeft: round((view.order?.remaining ?? 0) - otherOrdered - (view.cut.posted ? 0 : view.orderQuantity), 4),
+    };
   });
 }
 
 /** Step 2: what a cut still needs before its quantities can be typed. */
-export function setupIssue({ cut, coil, piece, available, weightPerMetre }: CutView): string | null {
+export function setupIssue({ cut, order, coil, piece, available, weightPerMetre }: CutView): string | null {
+  if (!cut.customerId) return 'Select the customer.';
+  if (!cut.orderId) return 'Select the sales order (SOC).';
+  if (!cut.orderItemId) return 'Select the order item.';
+  if (!order) return 'This order item is no longer open. Select another one.';
+  if (order.remaining <= 0) return `${order.orderNumber} needs no more of this item. Select another one.`;
   if (!coil) return 'Select the input coil.';
   if (available <= 0) return 'This coil has no stock in the store. Select another coil or receive it first.';
   if (!piece) return 'Select the cut-length item.';
@@ -129,7 +197,7 @@ export function setupIssue({ cut, coil, piece, available, weightPerMetre }: CutV
 export function cutIssues(view: CutView, views: CutView[], hours: Hours): string[] {
   const setup = setupIssue(view);
   if (setup) return [setup];
-  const { cut, coil } = view;
+  const { cut, coil, order } = view;
   const issues: string[] = [];
   if (!cut.outputPcs) issues.push('Enter the output pieces.');
   if (!cut.operator.trim()) issues.push('Enter the operator.');
@@ -143,6 +211,10 @@ export function cutIssues(view: CutView, views: CutView[], hours: Hours): string
   if (view.left < 0) {
     issues.push(`${refText(coil)}: ${view.otherMetres > 0 ? 'these cuts together need' : 'this cut needs'} `
       + `${formatNumber(view.coilMetres + view.otherMetres)} M, the store has ${formatNumber(view.available)} M.`);
+  }
+  if (order && view.orderLeft < 0) {
+    issues.push(`${order.orderNumber} still needs ${formatNumber(order.remaining)} ${order.unit} of ${refText(order)}, `
+      + `${view.otherOrdered > 0 ? 'these cuts together make' : 'this cut makes'} ${formatNumber(view.orderQuantity + view.otherOrdered)} ${order.unit}.`);
   }
   return issues;
 }
@@ -162,6 +234,9 @@ export const cutPayload = (view: CutView, run: CutRun) => ({
   ...run,
   stationNo: stationKey(view.cut.stationNo),
   operatorName: view.cut.operator.trim(),
+  customerId: view.cut.customerId!,
+  salesOrderId: view.cut.orderId!,
+  salesOrderItemId: view.cut.orderItemId!,
   inputItemId: view.cut.coilId!,
   inputMetres: view.coilMetres,
   outputItemId: view.cut.pieceId!,
@@ -174,5 +249,5 @@ export const cutPayload = (view: CutView, run: CutRun) => ({
 
 /** Is this register entry the one that was sent? Only asked for entries that appeared after the posting started. */
 export const isSameCut = (entry: CuttingEntry, sent: ReturnType<typeof cutPayload>) =>
-  (['stationNo', 'warehouseId', 'inputItemId', 'outputItemId', 'cutLengthMm', 'outputPcs', 'inputMetres', 'runningHours'] as const)
+  (['stationNo', 'warehouseId', 'salesOrderItemId', 'inputItemId', 'outputItemId', 'cutLengthMm', 'outputPcs', 'inputMetres', 'runningHours'] as const)
     .every((field) => entry[field] === sent[field]);

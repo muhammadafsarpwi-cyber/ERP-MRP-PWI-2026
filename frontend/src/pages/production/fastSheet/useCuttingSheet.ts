@@ -41,10 +41,16 @@ export function useCuttingSheet(hours: Hours, overtimeHours: number) {
   };
   const reset = () => { setCuts([]); setUnclear(undefined); };
 
-  /** Without `from` a blank cut on the last station, with it another length of the same coil. */
+  /** The next cut is for the same customer order as the one before. With `from` it is another length of the same coil. */
   const add = (from?: Cut) => setCuts((all) => {
     const source = from ?? all[all.length - 1];
-    const cut = newCut(source?.stationNo ?? data?.stations[0] ?? '', from && { coilId: from.coilId, operator: from.operator });
+    const line = from && data?.orderLines.find((l) => l.orderItemId === from.orderItemId);
+    const cut = newCut(source?.stationNo ?? data?.stations[0] ?? '', {
+      customerId: source?.customerId,
+      orderId: source?.orderId,
+      // An ordered coil is cut to any length. An ordered piece is one length, so another length is another order item.
+      ...(from && { coilId: from.coilId, operator: from.operator, orderItemId: line?.kind === 'COIL' ? from.orderItemId : undefined }),
+    });
     const at = from ? all.findIndex((c) => c.key === from.key) + 1 : all.length;
     return [...all.slice(0, at), cut, ...all.slice(at)];
   });

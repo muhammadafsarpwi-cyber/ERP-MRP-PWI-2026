@@ -109,8 +109,9 @@ const FastBatchProductionEntry: React.FC = () => {
 
   const [step, setStep] = useState(0);
   const [header, setHeader] = useState<Header>(() => ({ date: todayInPakistan(), overtimeHours: 0, common: { minutes: null } }));
-  /** Shifts of one department. `rows` is null when they could not be loaded: every shift is offered then. */
-  const [shifts, setShifts] = useState<{ departmentId: string; rows: ShiftLk[] | null } | null>(null);
+  /** Shifts of one department. `rows` is null when they could not be loaded. `borrowed`: Machine Targets has none for it, so they are its division's. */
+  const [shifts, setShifts] = useState<{ departmentId: string; rows: ShiftLk[] | null; borrowed?: boolean } | null>(null);
+  const [shiftsAsked, setShiftsAsked] = useState(0);
   const [context, setContext] = useState<SheetContext | null>(null);
   const [rows, setRows] = useState<Rows>({});
   const [materials, setMaterials] = useState<Materials>({});
@@ -181,22 +182,30 @@ const FastBatchProductionEntry: React.FC = () => {
         ...(screen && { title: `Open the ${tidy(d.name)} entry screen`, onOpen: () => navigate(screen.route) }),
       };
     });
-  // The shift can be picked first: until the department's own shifts are known, all shifts are offered.
-  const departmentShifts = department && shifts?.departmentId === department.id ? shifts.rows ?? lookups.shifts : null;
-  const shiftRows = departmentShifts ?? lookups.shifts;
+  // The department decides the shifts: none are offered before it is picked.
+  const departmentShifts = department && shifts?.departmentId === department.id ? shifts : null;
+  const shiftRows = departmentShifts?.rows ?? [];
   const shift = shiftRows.find((s) => s.id === header.shiftId);
   const supervisor = header.supervisor ?? userName;
 
   const departmentId = department?.id;
+  useEffect(() => { if (departmentId) void loadEmployeesForDepartment(departmentId); }, [departmentId, loadEmployeesForDepartment]);
   useEffect(() => {
     if (!departmentId) return undefined;
     let current = true;
-    void loadEmployeesForDepartment(departmentId);
-    apiService.get<{ data?: ShiftLk[] }>('/production/shifts', { departmentId }, { silent: true })
-      .then((res) => { if (current) setShifts({ departmentId, rows: res.data ?? [] }); })
+    const load = (scope: { departmentId: string } | { divisionId: string }) =>
+      apiService.get<{ data?: ShiftLk[] }>('/production/shifts', scope, { silent: true }).then((res) => res.data ?? []);
+    // For a department without Machine Targets the API answers with every shift of the company.
+    // Only then are there more than its whole division runs, and the division's are the closest match.
+    Promise.all([load({ departmentId }), divisionId ? load({ divisionId }).catch(() => null) : null])
+      .then(([own, division]) => {
+        if (!current) return;
+        const borrowed = Boolean(division?.length && own.length > division.length);
+        setShifts({ departmentId, rows: borrowed ? division : own, borrowed });
+      })
       .catch(() => { if (current) setShifts({ departmentId, rows: null }); });
     return () => { current = false; };
-  }, [departmentId, loadEmployeesForDepartment]);
+  }, [departmentId, divisionId, shiftsAsked]);
 
   const pickShift = (id: string) =>
     patchHeader({ shiftId: id, overtimeHours: defaultOvertime(Number(shiftRows.find((s) => s.id === id)?.plannedHours) || 0) });
@@ -214,7 +223,7 @@ const FastBatchProductionEntry: React.FC = () => {
 
   const headerIssue = !department ? 'Select the department.'
     : !departmentShifts ? 'The shifts of this department are still loading.'
-      : !shift ? 'Select the shift.'
+      : !shift ? (departmentShifts.rows ? 'Select the shift.' : 'The shifts could not be loaded. Press Retry.')
         : commonMinutes > 0 && !header.common.reason ? 'Select the reason for the common downtime.'
           : commonMinutes >= hours.limit ? 'Common downtime must be shorter than the shift.'
             : !supervisor.trim() ? 'Enter the supervisor.'
@@ -499,6 +508,11 @@ const FastBatchProductionEntry: React.FC = () => {
 
   const unitOf = (itemId?: string) => items.find((i) => i.id === itemId)?.uom ?? '';
 
+  const shiftNote = !department || !departmentShifts?.rows ? undefined
+    : header.shiftId && !shift ? `${tidy(department.name)} does not run the shift you picked before. Select one of these.`
+      : departmentShifts.borrowed ? `Machine Targets has no shift for ${tidy(department.name)} yet, so these are the shifts of its division.`
+        : undefined;
+
   const shiftStep = (
     <section className="fx-glass fx-panel fx-form" aria-label="Shift">
       <div className="fx-top">
@@ -506,20 +520,26 @@ const FastBatchProductionEntry: React.FC = () => {
           <Pills label="Division" options={divisionOptions} value={divisionId} disabled={Boolean(divisions.only)}
             onChange={(id) => patchHeader({ divisionId: id, departmentId: undefined })} />
         </Field>
-        <Field label="Shift" fill={fillOf(shift)}
-          note={header.shiftId && departmentShifts && !shift ? `${tidy(department!.name)} does not run the shift you picked. Select one of these.` : undefined}>
-          {shiftRows.length
-            ? <Pills label="Shift" options={shiftRows.map((s) => ({ value: s.id, label: tidy(s.name), title: shiftTimes(s) }))}
-                value={shift?.id} onChange={pickShift} />
-            : <p className="fx-note"><LoadingOutlined /> Loading shifts…</p>}
+        <Field label="Department" fill={fillOf(department)}
+          note={elsewhere.length ? `${elsewhere.map((d) => tidy(d.name)).join(' and ')} opens its own entry screen.` : undefined}>
+          {departmentOptions.length
+            ? <Pills label="Department" options={departmentOptions} value={department?.id}
+                onChange={(id) => patchHeader({ divisionId, departmentId: id })} />
+            : <p className="fx-note">{lookups.machines.length ? 'This division has no department with active machines.' : 'Loading departments…'}</p>}
         </Field>
       </div>
-      <Field label="Department" span="full" fill={fillOf(department)}
-        note={elsewhere.length ? `${elsewhere.map((d) => tidy(d.name)).join(' and ')} opens its own entry screen.` : undefined}>
-        {departmentOptions.length
-          ? <Pills label="Department" options={departmentOptions} value={department?.id}
-              onChange={(id) => patchHeader({ divisionId, departmentId: id })} />
-          : <p className="fx-note">{lookups.machines.length ? 'This division has no department with active machines.' : 'Loading departments…'}</p>}
+      <Field label="Shift" span="full" fill={fillOf(shift)} note={shiftNote}>
+        {!department ? <p className="fx-note">Select a department first to load its active shifts</p>
+          : !departmentShifts ? <p className="fx-note"><LoadingOutlined /> Loading shifts…</p>
+            : !departmentShifts.rows ? (
+              <div className="fx-tools" role="alert">
+                <span className="fx-bad">The shifts could not be loaded.</span>
+                <FxButton size="small" tone="error" icon={<ReloadOutlined />} onClick={() => { setShifts(null); setShiftsAsked((n) => n + 1); }}>Retry</FxButton>
+              </div>
+            ) : shiftRows.length ? (
+              <Pills label="Shift" options={shiftRows.map((s) => ({ value: s.id, label: tidy(s.name), title: shiftTimes(s) }))}
+                value={shift?.id} onChange={pickShift} />
+            ) : <p className="fx-note">No active shifts are set up.</p>}
       </Field>
       <hr className="fx-rule" />
       <Field label="Date" fill="filled">

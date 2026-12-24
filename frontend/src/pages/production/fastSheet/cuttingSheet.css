@@ -8,6 +8,17 @@
 .fx-store { flex: 0 1 320px; min-width: 0; }
 .fx-store .ant-select { width: 100%; }
 
+/* Ordered and remaining of the picked order item, between the order and the cut made for it. */
+.fx-need {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--fx-hair);
+}
+.fx-need strong { font-size: 16px; font-weight: 700; }
+.fx-need > :is(.fx-coil, .fx-note) { grid-column: 1 / -1; }
+
 /* The coil drawn to scale. Whatever is not filled stays on the coil. */
 .fx-coil { display: flex; width: 100%; height: 7px; overflow: hidden; border-radius: 4px; background: color-mix(in srgb, var(--fx-muted) 22%, transparent); }
 .fx-coil > span { flex: none; transition: width .22s ease-out; }
