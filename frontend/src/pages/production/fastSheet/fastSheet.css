@@ -395,11 +395,21 @@
 /* Which item was rejected, above its category and quantity. */
 .fx-pop-item { grid-column: 1 / -1; min-width: 0; }
 .fx-pop-line:has(.fx-pop-item) + .fx-pop-line:has(.fx-pop-item) { padding-top: 14px; border-top: 1px solid var(--fx-hair); }
+/* KG and the item's own unit side by side: one box is typed in, the other is read-only and follows it. */
+.fx-pop:has(.fx-pop-body[data-pair]) { width: min(540px, calc(100vw - 24px)); }
+.fx-pop-line[data-pair] { grid-template-columns: minmax(0, 1fr) 118px 118px 32px; }
+.fx-pop [data-converted] .ant-input-number { border: 1px dashed var(--fx-line) !important; background: var(--fx-tint) !important; box-shadow: none !important; }
+.fx-pop [data-converted] input { color: var(--fx-text); font-weight: 600; cursor: default; }
+.fx-pop [data-converted] input::placeholder { color: var(--fx-muted); opacity: 1; }
+@media (max-width: 559px) {
+  .fx-pop-line[data-pair] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 32px; }
+  .fx-pop-line[data-pair] > .fx-pop-category { grid-column: 1 / -1; }
+}
 /* A quantity with its unit inside the box. */
 .fx-unit-box { position: relative; }
 .fx-unit-box > small { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); color: var(--fx-muted); font-size: var(--fx-small); font-weight: 600; pointer-events: none; }
 .fx-pop .fx-unit-box input.ant-input-number-input { padding-right: 34px; }
-.fx-pop-sum { grid-column: 1 / 3; margin-top: -4px; text-align: right; font-weight: 600; }
+.fx-pop-sum { grid-column: 1 / -2; margin-top: -4px; text-align: right; font-weight: 600; }
 .fx-pop-fixed { display: flex; justify-content: space-between; gap: 16px; padding: 10px 12px; border-radius: 10px; background: var(--fx-warning-bg); }
 .fx-pop-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; padding-top: 14px; border-top: 1px solid var(--fx-hair); }
 

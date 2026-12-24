@@ -94,7 +94,8 @@ export const downtimeLimit = (plannedHours: number, overtimeHours: number) =>
 export const newRow = (machine: SheetMachine, items: SheetItem[]): MachineRow => {
   const itemId = machine.lastItemId ?? items.find((i) => machine.targets[i.id])?.id;
   return {
-    active: !machine.entries.length && !machine.underMaintenance && Boolean(itemId),
+    // Also under maintenance: a repair rarely takes the whole shift, and the rest of it has output and downtime to record.
+    active: !machine.entries.length && Boolean(itemId),
     lines: [{ itemId, quantity: null }],
     operator: '', rejections: [], noRejection: false, processScrapKg: null, pvcRejectionKg: null, rejectionReason: '', downtimes: [], remarks: '',
   };
@@ -152,7 +153,11 @@ export function weigh(line: RejectionLine, uom?: string | null, item?: ItemWeigh
 
 export function weighAgain(row: MachineRow, items: SheetItem[]): MachineRow {
   const made = lineItems(row, items);
-  return { ...row, rejections: row.rejections.map((r) => weigh(r, made[r.output ?? 0]?.uom, made[r.output ?? 0])) };
+  return {
+    ...row,
+    // A line whose item is still open keeps the weight that was typed.
+    rejections: row.rejections.map((r) => (r.output === undefined && made.length > 1 ? r : weigh(r, made[r.output ?? 0]?.uom, made[r.output ?? 0]))),
+  };
 }
 
 /** "= 90.44 KG" for metres or pieces. Nothing when Item Master has no weight, or the amount is in KG already. */

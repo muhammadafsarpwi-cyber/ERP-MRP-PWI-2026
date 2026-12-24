@@ -3,9 +3,10 @@ import { AutoComplete, Input, Popover, theme } from 'antd';
 import { CheckOutlined, ClockCircleOutlined, CloseOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { formatNumber } from '../../../utils/numberFormat';
 import { DowntimeReasonSelect } from '../entries/DowntimeReasonSelect';
+import { productionUnit } from '../entries/ScrapEntryWarnings';
 import { fastSheetVars } from './fastSheetTheme';
 import {
-  MAX_DOWNTIMES, MAX_REJECTIONS, kgOf, kgPerUnit, ownDowntime, rejectedQuantity, rejectionCategories, weigh, weightText,
+  MAX_DOWNTIMES, MAX_REJECTIONS, kgOf, kgPerUnit, ownDowntime, rejectedQuantity, rejectionCategories, weigh,
   type DowntimeLine, type Hours, type ItemWeight, type MachineRow, type RejectionLine,
 } from './fastSheet.util';
 import { AmountInput, ChoiceSelect, FxButton, Pills, QuantityInput, fillOf } from './SheetControls';
@@ -45,7 +46,7 @@ export const RejectionPopover: React.FC<Props & {
   pvc: boolean;
 }> = ({ code, row, unit, items, processScrap, pvc, onChange }) => {
   const [open, setOpen] = useState(false);
-  /** Rejection is mostly weighed, so KG comes first. It only changes how the amounts are shown and typed. */
+  /** Which box is typed in; the other one follows it. Rejection is mostly weighed, so KG comes first. */
   const [entry, setEntry] = useState<'KG' | 'UNIT'>('KG');
   const categories = useMemo(() => rejectionCategories().map((value) => ({ value })), []);
   const total = rejectedQuantity(row);
@@ -53,6 +54,8 @@ export const RejectionPopover: React.FC<Props & {
   const several = row.lines.length > 1;
   const weights = items.map((item) => kgPerUnit(unit, item));
   const canWeigh = weights.some((w) => w > 0);
+  /** KG and the item's own unit side by side. An item counted in KG has the one box. */
+  const pair = productionUnit(unit) !== 'KG';
   const recorded = total > 0 || pvcKg > 0 || row.noRejection;
   const summary = total > 0 ? `${formatNumber(total)} ${unit}` : pvcKg > 0 ? `PVC ${formatNumber(pvcKg)} KG` : row.noRejection ? 'None' : 'Rejection';
 
@@ -67,23 +70,24 @@ export const RejectionPopover: React.FC<Props & {
     if (!next) onChange({ rejections: row.rejections.filter((r) => r.category.trim() || r.quantity || r.kg) });
   };
   const setLines = (rejections: RejectionLine[]) => onChange({ rejections, noRejection: false });
-  /** The figure in the box stays when the item changes, and what it converts to follows. */
+  /** The figure that was typed stays when the item changes, and the other box follows. */
   const pickItem = (index: number, output: number) => {
     const { kg: typed, ...line } = row.rejections[index];
     const perUnit = weights[line.output ?? 0];
-    const shown = line.output === undefined || line.quantity === null ? null : kgOf(line.quantity, perUnit);
-    const kg = entry === 'KG' && perUnit > 0 ? typed ?? shown : null;
+    const shown = line.quantity === null ? null : kgOf(line.quantity, perUnit);
+    // A weight typed before its item was selected has not been converted to anything yet, whichever box is open now.
+    const kg = line.output === undefined ? typed : entry === 'KG' && perUnit > 0 ? typed ?? shown : null;
     setLines(replaceAt(row.rejections, index, weigh({ ...line, output, kg }, unit, items[output])));
   };
 
   const content = (
-    <div className="fx-pop-body" role="group" aria-label={`Rejection on ${code}`} onKeyDown={closeOnEscape(() => toggle(false))}>
+    <div className="fx-pop-body" data-pair={pair || undefined} role="group" aria-label={`Rejection on ${code}`} onKeyDown={closeOnEscape(() => toggle(false))}>
       <div>
         <div className="fx-bar">
           <h3 className="fx-heading">Rejection on {code}</h3>
           {canWeigh && (
             <Pills label="Enter rejection in" size="small" value={entry} onChange={setEntry}
-              options={[{ value: 'KG', label: 'KG', title: 'Enter the weight' }, { value: 'UNIT', label: unit, title: `Enter the quantity in ${unit}` }]} />
+              options={[{ value: 'KG', label: 'KG', title: `Enter the weight, ${unit} follows` }, { value: 'UNIT', label: unit, title: `Enter the quantity in ${unit}, KG follows` }]} />
           )}
         </div>
         <p className="fx-note">
@@ -93,14 +97,14 @@ export const RejectionPopover: React.FC<Props & {
       </div>
       {row.rejections.map((line, i) => {
         const item = items[line.output ?? 0];
-        const perUnit = weights[line.output ?? 0] ?? 0;
-        const byWeight = entry === 'KG' && perUnit > 0;
         const unpicked = several && line.output === undefined;
-        const converted = !byWeight ? weightText(line.quantity, unit, item) : line.quantity === null ? null : `= ${formatNumber(line.quantity)} ${unit}`;
-        const rate = perUnit > 0 ? `1 ${unit} = ${Number(perUnit.toFixed(6))} KG` : canWeigh && item ? `No weight in Item Master, so enter ${unit}.` : null;
+        // A weight can be typed before its item is selected. Selecting the item converts it.
+        const perUnit = (unpicked ? weights.find((w) => w > 0) : weights[line.output ?? 0]) ?? 0;
+        const byWeight = entry === 'KG' && perUnit > 0;
+        const rate = perUnit > 0 ? `1 ${unit} = ${Number(perUnit.toFixed(6))} KG` : pair && item ? `No weight in Item Master, so enter ${unit}.` : null;
         return (
         // eslint-disable-next-line react/no-array-index-key
-        <div className="fx-pop-line" key={i}>
+        <div className="fx-pop-line" data-pair={pair || undefined} key={i}>
           {several && (
             <span className="fx-pop-item" data-fill={fillOf(!unpicked)}>
               <ChoiceSelect label={`Item of rejection ${i + 1}`} placeholder="Select item" value={unpicked ? undefined : String(line.output)}
@@ -108,22 +112,20 @@ export const RejectionPopover: React.FC<Props & {
                 onChange={(output) => pickItem(i, Number(output))} />
             </span>
           )}
-          <span data-fill={fillOf(line.category.trim())}>
+          <span className="fx-pop-category" data-fill={fillOf(line.category.trim())}>
             <AutoComplete
               aria-label={`Rejection category ${i + 1}`} placeholder="Category" value={line.category || undefined} options={categories} maxLength={100}
               filterOption={(text, option) => String(option?.value).toLowerCase().includes(text.trim().toLowerCase())}
               onChange={(category) => setLines(replaceAt(row.rejections, i, { category: category ?? '' }))}
             />
           </span>
-          <AmountInput label={`Rejected quantity ${i + 1}`} unit={unit} byWeight={byWeight} perUnit={perUnit} value={line}
+          <AmountInput label={`Rejected quantity ${i + 1}`} unit={unit} byWeight={byWeight} perUnit={perUnit} value={line} itemOpen={unpicked}
             onChange={(amount) => setLines(replaceAt(row.rejections, i, amount))} />
           <button type="button" className="fx-icon-btn" aria-label={`Remove rejection ${i + 1}`}
             onClick={() => setLines(row.rejections.filter((_, n) => n !== i))}>
             <DeleteOutlined />
           </button>
-          {!unpicked && (converted || rate) && (
-            <span className="fx-note fx-pop-sum">{converted && <strong className="fx-converted">{converted}</strong>}{rate}</span>
-          )}
+          {!unpicked && rate && <span className="fx-note fx-pop-sum">{rate}</span>}
         </div>
         );
       })}

@@ -3,6 +3,7 @@ import { InputNumber, Select, type InputNumberProps } from 'antd';
 import { LoadingOutlined } from '@ant-design/icons';
 import { nameCode } from '../../../components/sales/SheetGuide';
 import { formatDecimalInput } from '../../../utils/numberFormat';
+import { productionUnit } from '../entries/ScrapEntryWarnings';
 import { isCounted, kgOf, quantityOf, type Amount, type Choice, type SheetItem } from './fastSheet.util';
 
 type FxButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -123,19 +124,39 @@ export const QuantityInput: React.FC<InputNumberProps<number> & { unit?: string 
   />
 );
 
-/** One box for an amount, by weight or in the item's own unit. The own unit is what gets saved. */
+/** The box that only shows what the other one converts to. */
+const CONVERTED = { readOnly: true, tabIndex: -1, placeholder: '—' };
+
+/**
+ * An amount by weight and in the item's own unit, side by side: one box is typed in, the other is read-only and follows it.
+ * The own unit is what gets saved. An item counted in KG has nothing to convert, so it gets one box.
+ */
 export const AmountInput: React.FC<{
-  label: string; unit: string; byWeight: boolean; perUnit: number; value: Amount; onChange: (amount: Amount) => void;
-}> = ({ label, unit, byWeight, perUnit, value: { quantity, kg }, onChange }) => (
-  <span className="fx-qty fx-unit-box" data-fill={fillOf(quantity)}>
-    {byWeight ? (
-      <QuantityInput key="weight" aria-label={`${label} in KG`} precision={4} value={kg ?? (quantity === null ? null : kgOf(quantity, perUnit))}
-        // Grams count here: the usual 2 decimals would move the metres or pieces.
-        formatter={(value, info) => (info.userTyping ? info.input : value === undefined || String(value) === '' ? '' : String(Number(value)))}
-        onChange={(typed) => onChange({ kg: typed, quantity: typed === null ? null : quantityOf(typed, perUnit, unit) })} />
-    ) : (
-      <QuantityInput key="unit" aria-label={`${label} in ${unit}`} unit={unit} value={quantity} onChange={(typed) => onChange({ quantity: typed, kg: null })} />
-    )}
-    <small aria-hidden="true">{byWeight ? 'KG' : unit}</small>
-  </span>
-);
+  label: string; unit: string; byWeight: boolean; perUnit: number; value: Amount;
+  /** The item is not selected yet. Only the figure that was entered shows, as its conversion is not known. */
+  itemOpen?: boolean;
+  onChange: (amount: Amount) => void;
+}> = ({ label, unit, byWeight, perUnit, value: { quantity, kg = null }, itemOpen, onChange }) => {
+  const weight = kg ?? (itemOpen || quantity === null || !perUnit ? null : kgOf(quantity, perUnit));
+  const own = itemOpen && kg !== null ? null : quantity;
+  const box = (name: string, typed: boolean, shown: number | null, input: React.ReactNode) => (
+    <span className="fx-qty fx-unit-box" data-fill={typed ? fillOf(quantity && shown) : undefined} data-converted={!typed || undefined}>
+      {input}
+      <small aria-hidden="true">{name}</small>
+    </span>
+  );
+  return (
+    <>
+      {productionUnit(unit) !== 'KG' && box('KG', byWeight, weight,
+        <QuantityInput aria-label={`${label} in KG`} precision={4} value={weight}
+          // Grams count here: the usual 2 decimals would move the metres or pieces.
+          formatter={(value, info) => (info.userTyping ? info.input : value === undefined || String(value) === '' ? '' : String(Number(value)))}
+          onChange={(typed) => onChange({ kg: typed, quantity: typed === null ? null : quantityOf(typed, perUnit, unit) })}
+          {...(byWeight ? {} : CONVERTED)} />)}
+      {box(unit, !byWeight, own,
+        <QuantityInput aria-label={`${label} in ${unit}`} unit={unit} value={own}
+          onChange={(typed) => onChange({ quantity: typed, kg: null })}
+          {...(byWeight ? CONVERTED : {})} />)}
+    </>
+  );
+};
