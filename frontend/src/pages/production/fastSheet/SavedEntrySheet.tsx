@@ -24,7 +24,7 @@ import { fastSheetVars } from './fastSheetTheme';
 import { DowntimePopover, RejectionPopover } from './MachinePopovers';
 import {
   cartonsLock, changesOf, crewChanged, crewDraftOf, cutChanged, cutDraftIssues, cutDraftOf, cutFigures, cutUpdate, draftIssues, draftOf, entryReport,
-  hoursOf, isPosted, kindOf, machineOf, materialsOf, outputLines, overtimeLabel, packedBatch, piecesFor, processScrapExpected, reportLineOf, runningOf,
+  hoursOf, isPosted, kindOf, machineOf, materialsOf, outputLines, overtimeLabel, packedBatch, piecesFor, processScrapExpected, rejectionName, reportLineOf, runningOf,
   savedDowntimes, savedRejections, savedRemarks, shiftOf, unitOf, updatePayload,
   type CrewDraft, type CutDraft, type EntryDraft, type PostedConsumption, type SavedEntry,
 } from './savedEntry.util';
@@ -409,14 +409,14 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
                 <div className="fx-bar">
                   <h3 className="fx-heading">Rejection</h3>
                   {correcting && !batch
-                    ? <RejectionPopover code={machineOf(entry)} row={row} unit={unit} item={lines[0].item ?? undefined}
+                    ? <RejectionPopover code={machineOf(entry)} row={row} unit={unit} items={lines.map((l) => l.item)}
                         processScrap={scrapKg > 0 || processScrapExpected(entry)} pvc={isSpiral(entry.department?.name)} onChange={patchRow} />
                     : <strong>{formatNumber(rejected)} {unit}</strong>}
                 </div>
                 <ul className="fx-list">
                   {(correcting ? row.rejections : rejections).map((r, i) => (
                     // eslint-disable-next-line react/no-array-index-key
-                    <li key={i}><span>{r.category || 'Reason not recorded'}</span><strong>{formatNumber(r.quantity ?? 0)} {unit}</strong></li>
+                    <li key={i}><span>{rejectionName(r, lines)}</span><strong>{formatNumber(r.quantity ?? 0)} {unit}</strong></li>
                   ))}
                   {((correcting ? row.processScrapKg : scrapKg) ?? 0) > 0 && (
                     <li><span>Process scrap</span><strong>{formatNumber(correcting ? row.processScrapKg : scrapKg)} KG</strong></li>

@@ -5,7 +5,7 @@ import type { ShiftCrew } from '../entries/overtimeHours';
 import { computeLockedPackingTarget } from '../packing/packingTargetConfig';
 import { formatShiftLabel, isHandPackingRow, withShiftTimes, type ShiftLike } from '../shiftLabel';
 import type { CutView } from './cuttingSheet.util';
-import { outputQuantity, ownDowntime, proratedTarget, rejectedQuantity, type Hours, type Rows, type SheetItem, type SheetMachine } from './fastSheet.util';
+import { mainLine, outputQuantity, ownDowntime, postedLines, proratedTarget, rejectedQuantity, type Hours, type Rows, type SheetItem, type SheetMachine } from './fastSheet.util';
 import type { PackView } from './packingSheet.util';
 
 /** One department's shift: what a WhatsApp Summary covers. */
@@ -82,13 +82,14 @@ export const machineDrafts = (run: DraftRun, machines: SheetMachine[], rows: Row
   const row = rows[machine.id];
   const { hours } = run;
   const itemOf = (id?: string) => items.find((i) => i.id === id);
-  const main = itemOf(row.lines[0].itemId);
+  const lines = postedLines(row, mainLine(machine, row));
+  const main = itemOf(lines[0].itemId);
   const down = ownDowntime(row) + hours.common;
   return {
     ...baseOf(run),
     machine: { machineCode: machine.machineCode, name: machine.name }, machineNo: machine.machineCode, operatorName: row.operator.trim(),
     item: main, uom: { code: main?.uom },
-    nestedItems: row.lines.map((l, i) => {
+    nestedItems: lines.map((l, i) => {
       const item = itemOf(l.itemId);
       return {
         lineNumber: i + 1, itemCode: item?.itemCode, itemName: item?.name, uomCode: item?.uom, actualQuantity: l.quantity,

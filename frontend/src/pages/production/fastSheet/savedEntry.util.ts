@@ -12,7 +12,8 @@ import { checkProductionScrap, expectsProcessScrap, productionQtyToKg } from '..
 import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
 import { crewSum } from './shiftCrew.util';
 import {
-  downtimeLimit, joinRemarks, minutesText, outputQuantity, ownDowntime, rejectedQuantity, shiftMinutes, splitRemarks,
+  downtimeLimit, joinRemarks, minutesText, outputQuantity, ownDowntime, readSplit, rejectedQuantity, rejectionLimitIssues, rejectionLineIssues, rejectionSplit,
+  rejectionTotals, shiftMinutes, splitRemarks,
   type Hours, type MachineRow, type RejectionLine,
 } from './fastSheet.util';
 
@@ -84,6 +85,13 @@ export const withoutRejectionNote = (remarks?: string | null) =>
 /** What the operator wrote, with the rejected PVC of a Spiral entry and the reason for the rejection apart from it. */
 export const savedRemarks = (entry: SavedEntry) => splitRemarks(withoutRejectionNote(entry.remarks));
 
+/** One category is its name; several carry their quantities, as the batch save writes them. */
+const rejectionText = (rejections: RejectionLine[], unit: string) => {
+  const lines = rejectionTotals(rejections);
+  return lines.length > 1 ? lines.map((r) => `${r.category} (${round2(r.quantity)} ${unit})`).join(', ') : lines[0]?.category ?? '';
+};
+const codesOf = (entry: SavedEntry) => outputLines(entry).map((l) => l.item?.itemCode);
+
 /**
  * "Head Crack (12 PCS), Bent Wire (8 PCS)" as lines. A packing batch lists its rejected parts: "WIP-SPL-001=5, WIP-SPL-002=5".
  * Free text, or figures that no longer add up, stay one line with the whole quantity.
@@ -92,12 +100,19 @@ export function savedRejections(entry: SavedEntry): RejectionLine[] {
   const total = toNum(entry.scrapQuantity);
   if (total <= 0) return [];
   const text = rejectionNote(entry.remarks);
+  // By item, unless the rejection was changed elsewhere since: then the two no longer agree.
+  const split = readSplit(entry.remarks ?? '', codesOf(entry));
+  if (split.length && rejectionText(split, unitOf(entry)) === text && Math.abs(split.reduce((all, r) => all + (r.quantity ?? 0), 0) - total) < 0.011) return split;
   const parts = isHandPackingRow(entry) ? tagOf(entry.remarks, 'Reject Detail') : undefined;
   const found = parts ? parts.matchAll(/([^,=\s]+)=([\d.]+)/g) : text.matchAll(/\s*(.+?)\s*\((\d[\d.,]*)\s*[A-Za-z]+\)\s*(?:,|$)/g);
   const lines = [...found].map(([, category, quantity]) => ({ category, quantity: Number(quantity.replace(/,/g, '')) }));
   const sum = lines.reduce((all, line) => all + line.quantity, 0);
   return lines.length > (parts ? 0 : 1) && Math.abs(sum - total) < 0.011 ? lines : [{ category: text.replace(/\s+/g, ' ').slice(0, 100), quantity: total }];
 }
+
+/** "Head Crack · [WIP-CS-002]" where the entry holds several items and says which one it was. */
+export const rejectionName = (r: RejectionLine, lines: SavedLine[]) =>
+  nameCode(r.category || 'Reason not recorded', lines.length > 1 && r.output !== undefined ? lines[r.output]?.item?.itemCode : undefined);
 
 const minutesOf = (hours: unknown) => Math.round(toNum(hours) * 60);
 
@@ -252,7 +267,7 @@ export function runningOf(entry: SavedEntry, draft: EntryDraft): number | null {
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const tidyRejections = (row: MachineRow) => row.rejections.map((r) => [r.category.trim(), r.quantity]);
+const tidyRejections = (row: MachineRow) => row.rejections.map((r) => [r.category.trim(), r.quantity, r.output]);
 
 /** Which parts of the entry the draft changes. Only those are sent, so nothing else on the entry moves. */
 export function changesOf(entry: SavedEntry, draft: EntryDraft) {
@@ -286,14 +301,8 @@ export function draftIssues(entry: SavedEntry, draft: EntryDraft, materialRead: 
   }
   if (packing && changed.quantity && !(Number(draft.cartons) > 0)) issues.push('Enter the cartons. To remove the batch, delete the entry.');
 
-  if (changed.rejection) {
-    if (row.rejections.some((r) => !r.category.trim() || !(Number(r.quantity) > 0))) issues.push('Complete each rejection line with a category and quantity, or remove it.');
-    const categories = row.rejections.map((r) => r.category.trim().toLowerCase()).filter(Boolean);
-    if (new Set(categories).size !== categories.length) issues.push('A rejection category is entered twice.');
-  }
-  if ((changed.quantity || changed.rejected) && row.lines[0].quantity !== null && rejectedQuantity(row) > row.lines[0].quantity) {
-    issues.push('Rejection cannot be more than the output of the first item.');
-  }
+  if (changed.rejection) issues.push(...rejectionLineIssues(row));
+  if (changed.quantity || changed.rejected) issues.push(...rejectionLimitIssues(row, 0, outputLines(entry).map((l) => l.item?.name)));
   if (row.processScrapKg && (changed.process || changed.quantity)) {
     const items = outputLines(entry);
     const { error } = checkProductionScrap(row.lines.map((l, i) => ({
@@ -325,12 +334,6 @@ export function draftIssues(entry: SavedEntry, draft: EntryDraft, materialRead: 
   }
   return issues;
 }
-
-/** One category is its name; several carry their quantities, as the batch save writes them. */
-const rejectionText = (row: MachineRow, unit: string) => {
-  const lines = row.rejections.map((r) => ({ ...r, category: r.category.replace(/\|/g, '/').trim() }));
-  return lines.length > 1 ? lines.map((r) => `${r.category} (${round2(r.quantity ?? 0)} ${unit})`).join(', ') : lines[0]?.category ?? '';
-};
 
 /** Body of PUT /production/entries/:id. The server posts only the difference in stock, and nothing at all when no quantity changed. */
 export function updatePayload(entry: SavedEntry, draft: EntryDraft, posted: PostedConsumption | null, reasons: Ref[]): Record<string, unknown> {
@@ -384,8 +387,8 @@ export function updatePayload(entry: SavedEntry, draft: EntryDraft, posted: Post
     const remarks = body.overtimeHours === undefined ? row.remarks.trim()
       : row.remarks.trim().replace(/OT:\s*\d+(?:\.\d+)?\s*h/i, `OT: ${draft.overtime}h`);
     if (changed.rejection || changed.pvc || changed.reason || remarks !== savedRemarks(entry).remarks) {
-      body.remarks = joinRemarks({ ...row, remarks });
-      body.rejectionRemarks = changed.rejection ? rejectionText(row, unitOf(entry)) : rejectionNote(entry.remarks);
+      body.remarks = joinRemarks({ ...row, remarks }, rejectionSplit(row, codesOf(entry), unitOf(entry)));
+      body.rejectionRemarks = changed.rejection ? rejectionText(row.rejections, unitOf(entry)) : rejectionNote(entry.remarks);
     }
   }
   return body;
@@ -486,7 +489,7 @@ export function entryReport(entry: SavedEntry, materials: Material[], cuts: Cutt
     },
     rejections.length ? {
       title: 'Rejection', columns: [{ title: 'Category' }, { title: 'Unit' }, { title: 'Quantity', format: 'qty', total: 'unit', unitColumn: 1 }],
-      rows: rejections.map((r) => [r.category || 'Reason not recorded', unit, r.quantity ?? 0]),
+      rows: rejections.map((r) => [rejectionName(r, lines), unit, r.quantity ?? 0]),
     } : null,
     toNum(entry.processScrapKg) > 0 ? {
       title: 'Process scrap', columns: [{ title: 'Type' }, { title: 'KG', format: 'qty' }], rows: [['Process scrap', toNum(entry.processScrapKg)]], noTotals: true,

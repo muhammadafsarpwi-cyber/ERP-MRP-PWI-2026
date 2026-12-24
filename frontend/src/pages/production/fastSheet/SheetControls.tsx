@@ -3,7 +3,7 @@ import { InputNumber, Select, type InputNumberProps } from 'antd';
 import { LoadingOutlined } from '@ant-design/icons';
 import { nameCode } from '../../../components/sales/SheetGuide';
 import { formatDecimalInput } from '../../../utils/numberFormat';
-import { metresOf, kgOf, type Amount, type Choice, type SheetItem } from './fastSheet.util';
+import { isCounted, kgOf, quantityOf, type Amount, type Choice, type SheetItem } from './fastSheet.util';
 
 type FxButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   tone?: 'primary' | 'slate' | 'success' | 'warning' | 'error';
@@ -117,27 +117,25 @@ export const moveInColumn = (event: React.KeyboardEvent<HTMLInputElement>) => {
 export const QuantityInput: React.FC<InputNumberProps<number> & { unit?: string }> = ({ unit, precision, ...props }) => (
   <InputNumber<number>
     min={0} controls={false} keyboard={false} inputMode="decimal" changeOnWheel={false}
-    precision={precision ?? (/^(PCS|PC|NOS|EA)$/i.test(unit ?? '') ? 0 : 2)}
+    precision={precision ?? (isCounted(unit) ? 0 : 2)}
     formatter={(value, info) => formatDecimalInput(value, info)}
     {...props}
   />
 );
 
-/** The same amount by weight and by length, side by side. Typing in one box fills the other; the metres are what gets saved. */
-export const WeightAndMetres: React.FC<{
-  label: string; perMetre: number; value: Amount; onChange: (amount: Amount) => void;
-}> = ({ label, perMetre, value: { quantity, kg }, onChange }) => (
-  <>
-    <span className="fx-qty fx-unit-box" data-fill={fillOf(quantity)}>
-      <QuantityInput aria-label={`${label} in KG`} precision={4} value={kg ?? (quantity === null ? null : kgOf(quantity, perMetre))}
-        // Grams count here: the usual 2 decimals would move the metres.
+/** One box for an amount, by weight or in the item's own unit. The own unit is what gets saved. */
+export const AmountInput: React.FC<{
+  label: string; unit: string; byWeight: boolean; perUnit: number; value: Amount; onChange: (amount: Amount) => void;
+}> = ({ label, unit, byWeight, perUnit, value: { quantity, kg }, onChange }) => (
+  <span className="fx-qty fx-unit-box" data-fill={fillOf(quantity)}>
+    {byWeight ? (
+      <QuantityInput key="weight" aria-label={`${label} in KG`} precision={4} value={kg ?? (quantity === null ? null : kgOf(quantity, perUnit))}
+        // Grams count here: the usual 2 decimals would move the metres or pieces.
         formatter={(value, info) => (info.userTyping ? info.input : value === undefined || String(value) === '' ? '' : String(Number(value)))}
-        onChange={(typed) => onChange({ kg: typed, quantity: typed === null ? null : metresOf(typed, perMetre) })} />
-      <small aria-hidden="true">KG</small>
-    </span>
-    <span className="fx-qty fx-unit-box" data-fill={fillOf(quantity)}>
-      <QuantityInput aria-label={`${label} in metres`} unit="M" value={quantity} onChange={(typed) => onChange({ quantity: typed, kg: null })} />
-      <small aria-hidden="true">M</small>
-    </span>
-  </>
+        onChange={(typed) => onChange({ kg: typed, quantity: typed === null ? null : quantityOf(typed, perUnit, unit) })} />
+    ) : (
+      <QuantityInput key="unit" aria-label={`${label} in ${unit}`} unit={unit} value={quantity} onChange={(typed) => onChange({ quantity: typed, kg: null })} />
+    )}
+    <small aria-hidden="true">{byWeight ? 'KG' : unit}</small>
+  </span>
 );
