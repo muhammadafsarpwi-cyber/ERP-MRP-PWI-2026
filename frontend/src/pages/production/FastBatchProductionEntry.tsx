@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { Alert, AutoComplete, ConfigProvider, DatePicker, Input, Modal, theme } from 'antd';
 import {
-  ArrowLeftOutlined, ArrowRightOutlined, CheckOutlined, ClockCircleOutlined, DeleteOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined,
+  ArrowLeftOutlined, ArrowRightOutlined, CheckOutlined, ClockCircleOutlined, DeleteOutlined, InboxOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined,
   SaveOutlined, ScissorOutlined, StopOutlined, ThunderboltOutlined, UnorderedListOutlined, UserOutlined, WarningOutlined,
 } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
@@ -33,22 +33,21 @@ import { CutQuantityStep, CutSetupStep, CutSummaryStep, CutsPosted } from './fas
 import { cutsText, isCutToLength } from './fastSheet/cuttingSheet.util';
 import { fastSheetVars } from './fastSheet/fastSheetTheme';
 import { DowntimePopover, RejectionPopover } from './fastSheet/MachinePopovers';
+import { PackQuantityStep, PackSetupStep, PackSummaryStep, PacksPosted } from './fastSheet/PackingSteps';
+import { findStores, isSpokePacking, packingShifts, packsText } from './fastSheet/packingSheet.util';
 import { ChoiceSelect, FxButton, ItemSelect, Pills, QuantityInput, fillOf, moveInColumn, type Fill } from './fastSheet/SheetControls';
 import { useCuttingSheet } from './fastSheet/useCuttingSheet';
+import { PACKING_SCREEN, fetchNewestBatches, fetchPackingData, usePackingSheet } from './fastSheet/usePackingSheet';
 import { CUTTING_URL, fetchCuttingFormData } from './cutting/cutData';
 import './fastSheet/fastSheet.css';
 
 const API = '/production/batch-entries';
 const STEPS = ['Shift', 'Machines', 'Output', 'Summary'];
 const CUTTING_STEPS = ['Shift', 'Coil & Cut-Length Setup', 'Cut Quantities & Scrap', 'Summary & Post'];
+const PACKING_STEPS = ['Shift', 'Station, Item & Packing Style', 'Cartons & Weight', 'Summary & Post'];
 /** Items the server reads the materials of in one request. */
 const MATERIALS_PER_REQUEST = 50;
 const LOAD_SHEDDING = 'Power Outage / Load Shedding';
-/** These departments are entered against customer orders and cartons: their pill opens that screen. */
-const OWN_SCREENS = [
-  { match: /spoke\s*packing/i, route: '/production/packing?tab=packing-entry', permission: 'manufacturing.packing.view' },
-];
-const ownScreen = (departmentName: string) => OWN_SCREENS.find((s) => s.match.test(departmentName));
 
 const tidy = (name: string) => name.replace(/\s+/g, ' ').trim();
 const todayInPakistan = () => dayjs(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' }));
@@ -58,7 +57,8 @@ interface Header {
   departmentId?: string;
   shiftId?: string;
   date: Dayjs;
-  overtimeHours: number;
+  /** Undefined until edited: the shift then decides. */
+  overtimeHours?: number;
   /** Undefined until edited: the signed-in user is the supervisor by default. */
   supervisor?: string;
   common: DowntimeLine;
@@ -108,9 +108,12 @@ const FastBatchProductionEntry: React.FC = () => {
     : '';
 
   const [step, setStep] = useState(0);
-  const [header, setHeader] = useState<Header>(() => ({ date: todayInPakistan(), overtimeHours: 0, common: { minutes: null } }));
-  /** Shifts of one department. `rows` is null when they could not be loaded. `borrowed`: Machine Targets has none for it, so they are its division's. */
-  const [shifts, setShifts] = useState<{ departmentId: string; rows: ShiftLk[] | null; borrowed?: boolean } | null>(null);
+  const [header, setHeader] = useState<Header>(() => ({ date: todayInPakistan(), common: { minutes: null } }));
+  /**
+   * Shifts of one department. `rows` is null when they could not be loaded. `borrowed`: Machine Targets has none for it,
+   * so they are its division's. `usual`: the shift of the newest packing batches.
+   */
+  const [shifts, setShifts] = useState<{ departmentId: string; rows: ShiftLk[] | null; borrowed?: boolean; usual?: ShiftLk } | null>(null);
   const [shiftsAsked, setShiftsAsked] = useState(0);
   const [context, setContext] = useState<SheetContext | null>(null);
   const [rows, setRows] = useState<Rows>({});
@@ -125,8 +128,8 @@ const FastBatchProductionEntry: React.FC = () => {
   const sheetRef = useRef(0);
   /** What the loaded sheet was opened with, to return to it. */
   const openedRef = useRef<Pick<Header, 'divisionId' | 'departmentId' | 'shiftId' | 'date' | 'overtimeHours'> | null>(null);
-  /** The date and shift the cuts on the sheet were opened for. */
-  const cuttingRunRef = useRef<string | null>(null);
+  /** The date and shift the cuts and the packing batches on the sheet were opened for. */
+  const runRef = useRef<{ cutting?: string; packing?: string }>({});
   const savingRef = useRef(false);
   const topRef = useRef<HTMLDivElement>(null);
 
@@ -149,15 +152,17 @@ const FastBatchProductionEntry: React.FC = () => {
   // ─── Step 1: what can be picked ────────────────────────────────────────────
 
   const divisions = useSheetDivisions(lookups.divisions);
-  /** The cutting endpoint works for Control Cable only. */
-  const isCuttingDepartment = useCallback((d: { name: string; divisionId: string | null }) => isCutToLength(d.name)
-    && !isSpokeScope(d.divisionId ?? undefined, lookups.divisions.find((x) => x.id === d.divisionId)?.divisionCode), [lookups.divisions]);
+  /** Departments without machines on the sheet: Control Cable cuts coils to length, Spoke packs cartons. */
+  const lineKind = useCallback((d: { name: string; divisionId: string | null }) => {
+    const spoke = isSpokeScope(d.divisionId ?? undefined, lookups.divisions.find((x) => x.id === d.divisionId)?.divisionCode);
+    return !spoke && isCutToLength(d.name) ? 'cutting' : spoke && isSpokePacking(d.name) ? 'packing' : null;
+  }, [lookups.divisions]);
   const departments = useMemo(() => {
     const withMachines = new Set(lookups.machines.map((m) => m.departmentId));
     return lookups.departments
-      .filter((d) => (withMachines.has(d.id) || isCuttingDepartment(d)) && !ownScreen(d.name))
+      .filter((d) => withMachines.has(d.id) || lineKind(d))
       .sort((a, b) => stageRank(a.name) - stageRank(b.name) || a.name.localeCompare(b.name));
-  }, [lookups.departments, lookups.machines, isCuttingDepartment]);
+  }, [lookups.departments, lookups.machines, lineKind]);
   const divisionOptions = useMemo(() => {
     const names = divisions.options.map((o) => ({ value: o.value, label: o.label.split(' · [')[0] }));
     const producing = names.filter((o) => departments.some((d) => d.divisionId === o.value));
@@ -168,20 +173,11 @@ const FastBatchProductionEntry: React.FC = () => {
     ?? divisionOptions.find((o) => isSpokeScope(o.value, lookups.divisions.find((d) => d.id === o.value)?.divisionCode))?.value
     ?? divisionOptions[0]?.value;
   const department = departments.find((d) => d.id === header.departmentId && d.divisionId === divisionId);
-  /** Departments of this division that are entered elsewhere, for users who may open that screen. */
-  const elsewhere = lookups.departments.filter((d) => {
-    const screen = ownScreen(d.name);
-    return d.divisionId === divisionId && screen && can(screen.permission);
-  });
-  const departmentOptions = [...departments.filter((d) => d.divisionId === divisionId), ...elsewhere]
-    .sort((a, b) => stageRank(a.name) - stageRank(b.name) || a.name.localeCompare(b.name))
-    .map((d) => {
-      const screen = ownScreen(d.name);
-      return {
-        value: d.id, label: tidy(d.name),
-        ...(screen && { title: `Open the ${tidy(d.name)} entry screen`, onOpen: () => navigate(screen.route) }),
-      };
-    });
+  const departmentOptions = departments.filter((d) => d.divisionId === divisionId).map((d) => ({ value: d.id, label: tidy(d.name) }));
+  /** Steps 2 to 4 hold cuts or packing batches instead of machines. */
+  const kind = department ? lineKind(department) : null;
+  const isCutting = kind === 'cutting';
+  const isPacking = kind === 'packing';
   // The department decides the shifts: none are offered before it is picked.
   const departmentShifts = department && shifts?.departmentId === department.id ? shifts : null;
   const shiftRows = departmentShifts?.rows ?? [];
@@ -193,8 +189,14 @@ const FastBatchProductionEntry: React.FC = () => {
   useEffect(() => {
     if (!departmentId) return undefined;
     let current = true;
-    const load = (scope: { departmentId: string } | { divisionId: string }) =>
+    const load = (scope?: { departmentId: string } | { divisionId: string }) =>
       apiService.get<{ data?: ShiftLk[] }>('/production/shifts', scope, { silent: true }).then((res) => res.data ?? []);
+    if (isPacking) {
+      Promise.all([load({ departmentId }), load(), fetchNewestBatches().catch(() => null)])
+        .then(([own, all, batches]) => { if (current) setShifts({ departmentId, ...packingShifts(own, all, batches, departmentId) }); })
+        .catch(() => { if (current) setShifts({ departmentId, rows: null }); });
+      return () => { current = false; };
+    }
     // For a department without Machine Targets the API answers with every shift of the company.
     // Only then are there more than its whole division runs, and the division's are the closest match.
     Promise.all([load({ departmentId }), divisionId ? load({ divisionId }).catch(() => null) : null])
@@ -205,21 +207,24 @@ const FastBatchProductionEntry: React.FC = () => {
       })
       .catch(() => { if (current) setShifts({ departmentId, rows: null }); });
     return () => { current = false; };
-  }, [departmentId, divisionId, shiftsAsked]);
+  }, [departmentId, divisionId, isPacking, shiftsAsked]);
 
-  const pickShift = (id: string) =>
-    patchHeader({ shiftId: id, overtimeHours: defaultOvertime(Number(shiftRows.find((s) => s.id === id)?.plannedHours) || 0) });
+  const pickShift = (id: string) => patchHeader({ shiftId: id, overtimeHours: undefined });
 
   const plannedHours = Number(shift?.plannedHours) || 0;
+  /** A 12-hour shift holds overtime. Only packing also records it without: its shift name says nothing about the overtime worked. */
+  const leastOvertime = isLongShift(plannedHours) && !isPacking ? 1 : 0;
+  const overtimeHours = Math.max(leastOvertime, header.overtimeHours ?? (isPacking ? 0 : defaultOvertime(plannedHours)));
   const commonMinutes = header.common.minutes ?? 0;
   const hours: Hours = useMemo(() => ({
-    shift: shiftMinutes(plannedHours, header.overtimeHours), limit: downtimeLimit(plannedHours, header.overtimeHours), common: commonMinutes,
-  }), [plannedHours, header.overtimeHours, commonMinutes]);
+    shift: shiftMinutes(plannedHours, overtimeHours), limit: downtimeLimit(plannedHours, overtimeHours), common: commonMinutes,
+  }), [plannedHours, overtimeHours, commonMinutes]);
 
-  /** Cutting & Packing cuts finished coils to length: steps 2 to 4 then hold cuts instead of machines. */
-  const isCutting = Boolean(department && isCuttingDepartment(department));
-  const cutting = useCuttingSheet(hours, header.overtimeHours);
-  const finished = Boolean(posted) || (isCutting && cutting.done);
+  const cutting = useCuttingSheet(hours, overtimeHours);
+  const packing = usePackingSheet();
+  const lines = isCutting ? cutting : isPacking ? packing : null;
+  const linesText = isCutting ? cutsText : packsText;
+  const finished = Boolean(posted) || Boolean(lines?.done);
 
   const headerIssue = !department ? 'Select the department.'
     : !departmentShifts ? 'The shifts of this department are still loading.'
@@ -260,23 +265,33 @@ const FastBatchProductionEntry: React.FC = () => {
     }
   };
 
-  /** The coils, cut-length items and live stock of the Control Cable Finished Goods stores. */
-  const loadCutting = async () => {
+  /** What cuts or packing batches are made from: items, stores and live stock. */
+  const loadLines = async () => {
+    if (!divisionId || !kind) return;
     const sheet = ++sheetRef.current;
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchCuttingFormData();
-      if (sheet !== sheetRef.current) return;
-      // Posted cuts keep their share of the station's hours for as long as the sheet is for the same shift.
+      // Posted lines stay on the sheet for as long as it is for the same shift: they already used some of its hours.
       const run = `${header.date.format('YYYY-MM-DD')}|${shift?.id}`;
-      cutting.open(data, run === cuttingRunRef.current);
-      cuttingRunRef.current = run;
+      const same = run === runRef.current[kind];
+      if (kind === 'cutting') {
+        const data = await fetchCuttingFormData();
+        if (sheet !== sheetRef.current) return;
+        cutting.open(data, same);
+      } else {
+        const stores = findStores(lookups.warehouses, divisionId);
+        if (typeof stores === 'string') { setError(stores); toTop(); return; }
+        const data = await fetchPackingData(divisionId, stores);
+        if (sheet !== sheetRef.current) return;
+        packing.open(data, same);
+      }
+      runRef.current[kind] = run;
       setAttempted(false);
       setStep(1);
     } catch (err) {
       if (sheet !== sheetRef.current) return;
-      setError(formatApiError(err, 'The coils could not be loaded. Try again.'));
+      setError(formatApiError(err, `The ${isCutting ? 'coils' : 'finished goods'} could not be loaded. Try again.`));
       toTop();
     } finally {
       if (sheet === sheetRef.current) setLoading(false);
@@ -360,13 +375,18 @@ const FastBatchProductionEntry: React.FC = () => {
 
   // ─── Moving between steps ──────────────────────────────────────────────────
 
+  const linesOpen = lines?.openViews.length ?? 0;
+  const linesBlocked = Object.keys(lines?.blocks ?? {}).length;
+  /** Step 2 of cuts and packing batches is not finished. */
+  const linesUnready = linesBlocked > 0 || (isCutting && !cutting.store);
+
   useEffect(toTop, [step, finished, toTop]);
 
   const goNext = async () => {
     if (step === 0) {
       setAttempted(true);
       if (headerIssue) return;
-      if (isCutting) { await loadCutting(); return; }
+      if (lines) { await loadLines(); return; }
       const same = context && context.department.id === department?.id && context.shift.id === shift?.id
         && context.entryDate === header.date.format('YYYY-MM-DD');
       if (!same && Object.values(rows).some(isTouched)) {
@@ -385,10 +405,10 @@ const FastBatchProductionEntry: React.FC = () => {
       return;
     }
     setAttempted(true);
-    if (isCutting) {
-      if (step === 1 ? !cutting.store || Object.keys(cutting.blocks).length : cutting.ready < cutting.openViews.length) {
-        const open = cutting.openViews.find((v) => cutting.issues[v.cut.key]);
-        if (open) document.getElementById(`fx-cut-${open.cut.key}`)?.scrollIntoView({ block: 'center' });
+    if (lines) {
+      if (step === 1 ? linesUnready : lines.ready < lines.openViews.length) {
+        const open = isCutting ? cutting.openViews.find((v) => cutting.issues[v.cut.key])?.cut : packing.openViews.find((v) => packing.issues[v.pack.key])?.pack;
+        if (open) document.getElementById(`fx-${isCutting ? 'cut' : 'pack'}-${open.key}`)?.scrollIntoView({ block: 'center' });
         return;
       }
       setAttempted(false);
@@ -422,7 +442,7 @@ const FastBatchProductionEntry: React.FC = () => {
         departmentId: context.department.id,
         shiftId: context.shift.id,
         entryDate: context.entryDate,
-        overtimeHours: header.overtimeHours,
+        overtimeHours,
         supervisorName: supervisor.trim() || null,
         commonDowntime: commonMinutes > 0 ? { ...reasonFields(header.common.reason!, reasons), minutes: commonMinutes } : undefined,
         machines: active.map((m) => {
@@ -457,22 +477,38 @@ const FastBatchProductionEntry: React.FC = () => {
     }
   };
 
-  /** Cuts are posted one by one, so a failure leaves the ones before it posted. The rest stay on the sheet. */
-  const saveCuts = async () => {
-    if (!shift || savingRef.current) return;
-    if (!cutting.unclear && cutting.ready < cutting.openViews.length) { setAttempted(true); setStep(2); return; }
+  const postCuts = (shiftId: string) => {
+    // The cutting endpoint has no fields of its own for these two, so its remarks carry them.
+    const remarks = [
+      `Supervisor: ${supervisor.trim()}`,
+      commonMinutes > 0 && `Common downtime: ${commonMinutes} min (${header.common.reason})`,
+    ].filter(Boolean).join(' | ').slice(0, 500);
+    return cutting.post({ entryDate: header.date.format('YYYY-MM-DD'), shiftId, remarks });
+  };
+
+  const postPacks = async (shiftId: string) => {
+    const division = lookups.divisions.find((d) => d.id === divisionId);
+    const uomId = lookups.uoms.find((u) => u.code.toUpperCase() === 'PCS')?.id;
+    if (!department || !division || !department.sectionId || !uomId) {
+      return 'The section of Spoke Packing or the unit PCS is not set up. Check Departments and Units of Measure. Nothing was posted.';
+    }
+    return packing.post({
+      division, departmentId: department.id, sectionId: department.sectionId, uomId,
+      entryDate: header.date.format('YYYY-MM-DD'), shiftId, hours, overtimeHours,
+      operatorName: userName || supervisor.trim(), supervisorName: supervisor.trim(),
+      downtime: commonMinutes > 0 ? reasonFields(header.common.reason!, lookups.downtimeReasons) : undefined,
+    });
+  };
+
+  /** Cuts and packing batches are posted one by one, so a failure leaves the ones before it posted. The rest stay on the sheet. */
+  const saveLines = async () => {
+    if (!shift || !lines || savingRef.current) return;
+    if (!lines.unclear && lines.ready < lines.openViews.length) { setAttempted(true); setStep(2); return; }
     savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
-      // The cutting endpoint has no fields of its own for these two, so its remarks carry them.
-      const remarks = [
-        `Supervisor: ${supervisor.trim()}`,
-        commonMinutes > 0 && `Common downtime: ${commonMinutes} min (${header.common.reason})`,
-      ].filter(Boolean).join(' | ').slice(0, 500);
-      const problem = await (cutting.unclear
-        ? cutting.check()
-        : cutting.post({ entryDate: header.date.format('YYYY-MM-DD'), shiftId: shift.id, remarks }));
+      const problem = await (lines.unclear ? lines.check() : isCutting ? postCuts(shift.id) : postPacks(shift.id));
       if (problem) { setError(problem); toTop(); }
     } finally {
       savingRef.current = false;
@@ -482,12 +518,13 @@ const FastBatchProductionEntry: React.FC = () => {
 
   const startAnother = () => {
     setPosted(null);
-    // Cuts still being typed survive the posting of another department.
+    // Cuts and batches still being typed survive the posting of another department.
     if (cutting.done) cutting.reset();
+    if (packing.done) packing.reset();
     setError(null);
     setAttempted(false);
     setMaterials({});
-    setHeader((h) => ({ ...h, shiftId: undefined, overtimeHours: 0, common: { minutes: null } }));
+    setHeader((h) => ({ ...h, shiftId: undefined, overtimeHours: undefined, common: { minutes: null } }));
     setStep(0);
   };
 
@@ -500,17 +537,23 @@ const FastBatchProductionEntry: React.FC = () => {
           Cutting Register
         </FxButton>
       )}
+      {isPacking && can('manufacturing.packing.view') && (
+        <FxButton size="small" tone="slate" icon={<InboxOutlined />} title="Change posted batches, add nipples or record part rejection" onClick={() => navigate(PACKING_SCREEN)}>
+          Daily Packing Entry
+        </FxButton>
+      )}
       <FxButton size="small" tone="slate" icon={<UnorderedListOutlined />} onClick={() => navigate('/production/entries')}>
         Daily Production Entry
       </FxButton>
     </span>
-  ), [navigate, token, isCutting]);
+  ), [navigate, token, isCutting, isPacking, can]);
 
   const unitOf = (itemId?: string) => items.find((i) => i.id === itemId)?.uom ?? '';
 
   const shiftNote = !department || !departmentShifts?.rows ? undefined
     : header.shiftId && !shift ? `${tidy(department.name)} does not run the shift you picked before. Select one of these.`
-      : departmentShifts.borrowed ? `Machine Targets has no shift for ${tidy(department.name)} yet, so these are the shifts of its division.`
+      : departmentShifts.usual ? `Recent packing batches are on ${tidy(departmentShifts.usual.name)}. Batches of one day and shift make one daily entry.`
+        : departmentShifts.borrowed ? `Machine Targets has no shift for ${tidy(department.name)} yet, so these are the shifts of its division.`
         : undefined;
 
   const shiftStep = (
@@ -520,8 +563,7 @@ const FastBatchProductionEntry: React.FC = () => {
           <Pills label="Division" options={divisionOptions} value={divisionId} disabled={Boolean(divisions.only)}
             onChange={(id) => patchHeader({ divisionId: id, departmentId: undefined })} />
         </Field>
-        <Field label="Department" fill={fillOf(department)}
-          note={elsewhere.length ? `${elsewhere.map((d) => tidy(d.name)).join(' and ')} opens its own entry screen.` : undefined}>
+        <Field label="Department" fill={fillOf(department)}>
           {departmentOptions.length
             ? <Pills label="Department" options={departmentOptions} value={department?.id}
                 onChange={(id) => patchHeader({ divisionId, departmentId: id })} />
@@ -549,7 +591,8 @@ const FastBatchProductionEntry: React.FC = () => {
       <Field label="Time" fill="filled" note="Saved with each entry.">
         <EntryTime />
       </Field>
-      <Field label="Common downtime (mins)" span="stack" fill={commonMinutes > 0 ? 'filled' : undefined} note={isCutting ? 'Optional. Taken off the hours of every station.' : 'Optional. Added to every active machine.'}>
+      <Field label="Common downtime (mins)" span="stack" fill={commonMinutes > 0 ? 'filled' : undefined}
+        note={isCutting ? 'Optional. Taken off the hours of every station.' : isPacking ? 'Optional. Recorded once for the whole packing shift.' : 'Optional. Added to every active machine.'}>
         <QuantityInput aria-label="Common downtime in minutes" placeholder="For example 30" precision={0} value={header.common.minutes}
           onChange={(minutes) => patchHeader({ common: { minutes, reason: header.common.reason ?? (minutes ? LOAD_SHEDDING : undefined) } })} />
       </Field>
@@ -562,10 +605,10 @@ const FastBatchProductionEntry: React.FC = () => {
           onChange={(e) => patchHeader({ supervisor: e.target.value })} />
       </Field>
       <Field label="Overtime hours">
-        <QuantityInput aria-label="Overtime hours" min={isLongShift(plannedHours) ? 1 : 0} max={12} precision={2} disabled={!shift}
-          value={header.overtimeHours} onChange={(value) => patchHeader({ overtimeHours: value ?? defaultOvertime(plannedHours) })} />
+        <QuantityInput aria-label="Overtime hours" min={leastOvertime} max={12} precision={2} disabled={!shift}
+          value={overtimeHours} onChange={(value) => patchHeader({ overtimeHours: value ?? undefined })} />
       </Field>
-      <Field label={isCutting ? 'Stations can run' : 'Machines can run'} note={shift && isLongShift(plannedHours) ? '8 duty hours plus overtime.' : undefined}>
+      <Field label={lines ? 'Stations can run' : 'Machines can run'} note={shift && isLongShift(plannedHours) ? '8 duty hours plus overtime.' : undefined}>
         <div className="fx-readout"><strong>{shift ? minutesText(hours.shift) : 'Select the shift'}</strong></div>
       </Field>
     </section>
@@ -866,23 +909,24 @@ const FastBatchProductionEntry: React.FC = () => {
             : `${active.length} of ${machines.length} machines active.`)
         : step === 2 ? `${ready} of ${active.length} machines complete.`
           : `${active.length} machines will be posted together, or none of them.`;
-  const cutsOpen = cutting.openViews.length;
-  const cutsBlocked = Object.keys(cutting.blocks).length;
-  const cuttingStatus = saving ? (cutting.postingKey
-    ? `Posting cut ${cutting.numberOf(cutting.postingKey)} of ${cutting.cuts.length}. Keep this page open.` : 'Reading the cutting register…')
-    : step === 1 ? (!cutting.store ? 'Select the Finished Goods store.'
-      : cutsBlocked ? `${cutsBlocked} of ${cutsText(cutsOpen)} not set up yet.` : `${cutsText(cutsOpen)} ready for quantities.`)
-      : step === 2 ? `${cutting.ready} of ${cutsText(cutsOpen)} complete.`
-        : cutting.unclear ? 'One cut is not confirmed. Check the register before posting again.'
-          : `${cutsText(cutsOpen)} will be posted one after the other.`;
-  const statusBad = !saving && attempted && (isCutting && step > 0 ? (step === 1 ? !cutting.store || cutsBlocked > 0 : cutting.ready < cutsOpen) : step === 0 ? Boolean(headerIssue) : step === 1 ? !active.length || blockedIds.length > 0 : ready < active.length);
+  const lineStatus = !lines ? null
+    : saving ? (lines.postingKey ? `Posting ${isCutting ? 'cut' : 'batch'} ${lines.numberOf(lines.postingKey)} of ${lines.views.length}. Keep this page open.` : 'Reading the register…')
+      : step === 1 ? (isCutting && !cutting.store ? 'Select the Finished Goods store.'
+        : isPacking && packing.checking ? 'Checking stock and open orders…'
+          : linesBlocked ? `${linesBlocked} of ${linesText(linesOpen)} not set up yet.` : `${linesText(linesOpen)} ready for quantities.`)
+        : step === 2 ? `${lines.ready} of ${linesText(linesOpen)} complete.`
+          : lines.unclear ? `One ${isCutting ? 'cut' : 'batch'} is not confirmed. Check the register before posting again.`
+            : `${linesText(linesOpen)} will be posted one after the other.`;
+  const statusBad = !saving && attempted && (step === 0 ? Boolean(headerIssue)
+    : lines ? (step === 1 ? linesUnready : lines.ready < linesOpen)
+      : step === 1 ? !active.length || blockedIds.length > 0 : ready < active.length);
 
   /** What each step holds: a hint until it is reached, then the sheet's own figures. */
-  const stepInfo = isCutting ? [
+  const stepInfo = lines ? [
     finished || step === 0 ? 'Department and time' : tidy(department!.name),
-    finished || step < 2 ? 'Items and stock' : cutsText(cutting.cuts.length),
-    finished || step < 2 ? 'Pieces and metres' : `${cutting.ready} of ${cutsOpen} complete`,
-    finished ? `${cutting.cuts.length} posted` : 'Check and post',
+    finished || step < 2 ? 'Items and stock' : linesText(lines.views.length),
+    finished || step < 2 ? (isCutting ? 'Pieces and metres' : 'Gross and pieces') : `${lines.ready} of ${linesOpen} complete`,
+    finished ? `${lines.views.length} posted` : 'Check and post',
   ] : [
     posted || !context || step === 0 ? 'Department and time' : tidy(context.department.name),
     posted || step < 2 ? 'Items and stock' : `${active.length} active`,
@@ -890,30 +934,35 @@ const FastBatchProductionEntry: React.FC = () => {
     posted ? `${posted.length} posted` : 'Check and post',
   ];
 
-  const strip = step === 0 ? null : isCutting ? {
-    name: department!.name, date: header.date, shift: shift?.name ?? '', every: 'station',
-    store: `Coils leave and cut pieces enter ${cutting.store?.name ?? 'the store you select'}`,
+  const strip = step === 0 ? null : lines ? {
+    name: department!.name, date: header.date, shift: shift?.name ?? '', every: isCutting ? ' on every station' : '',
+    store: isCutting ? `Coils leave and cut pieces enter ${cutting.store?.name ?? 'the store you select'}` : `Complete cartons enter ${packing.data?.stores.finished.name}`,
   } : context && {
-    name: context.department.name, date: dayjs(context.entryDate), shift: context.shift.name, every: 'machine',
+    name: context.department.name, date: dayjs(context.entryDate), shift: context.shift.name, every: ' on every machine',
     store: `Output goes to ${context.outputStore?.name ?? 'no store: link one to this department'}`,
   };
   const machineView = !context ? null : step === 1 ? machinesStep : step === 2 ? outputStep : summaryStep;
-  const cuttingView = step === 1 ? <CutSetupStep sheet={cutting} loading={loading} onRefresh={() => void loadCutting()} />
-    : step === 2 ? <CutQuantityStep sheet={cutting} attempted={attempted} /> : <CutSummaryStep sheet={cutting} />;
+  const cuttingView = finished ? <CutsPosted sheet={cutting} />
+    : step === 1 ? <CutSetupStep sheet={cutting} loading={loading} onRefresh={() => void loadLines()} />
+      : step === 2 ? <CutQuantityStep sheet={cutting} attempted={attempted} /> : <CutSummaryStep sheet={cutting} />;
+  const packingView = finished ? <PacksPosted sheet={packing} />
+    : step === 1 ? <PackSetupStep sheet={packing} loading={loading} onRefresh={() => void loadLines()} />
+      : step === 2 ? <PackQuantityStep sheet={packing} attempted={attempted} /> : <PackSummaryStep sheet={packing} />;
 
   return (
     <ConfigProvider theme={entrySheetTheme(token)}>
       <PageHeader icon={<ThunderboltOutlined />} title="Production Entry 2028" extra={headerExtra}
         subtitle={isCutting ? 'Crystal Fast Sheet: Control Cable coils cut to length on one sheet'
+          : isPacking ? 'Crystal Fast Sheet: Spoke Division cartons packed on one sheet'
           : 'Crystal Fast Sheet: one department and shift, every machine in one save'} />
       {modalHolder}
       <div className="fx-sheet" style={fastSheetVars(token)} ref={topRef}>
         <ol className="fx-wire" aria-label="Steps">
-          {(isCutting ? CUTTING_STEPS : STEPS).map((label, i) => {
+          {(isCutting ? CUTTING_STEPS : isPacking ? PACKING_STEPS : STEPS).map((label, i) => {
             const state = finished || i < step ? 'done' : i === step ? 'now' : 'next';
             return (
               <li key={label} data-state={state} aria-current={state === 'now' ? 'step' : undefined}>
-                <button type="button" disabled={finished || i >= step || saving || loading || Boolean(cutting.unclear)}
+                <button type="button" disabled={finished || i >= step || saving || loading || Boolean(lines?.unclear)}
                   onClick={() => { setAttempted(false); setStep(i); }}>
                   <span className="fx-die">{state === 'done' ? <CheckOutlined /> : i + 1}</span>
                   <span className="fx-step">
@@ -936,12 +985,12 @@ const FastBatchProductionEntry: React.FC = () => {
             <strong>{tidy(strip.name)}</strong>
             <span>{strip.date.format('DD/MM/YYYY')}</span>
             <span>{tidy(strip.shift)}</span>
-            {hours.common > 0 && <span>{header.common.reason}: {formatNumber(hours.common)} min on every {strip.every}</span>}
+            {hours.common > 0 && <span>{header.common.reason}: {formatNumber(hours.common)} min{strip.every}</span>}
             <span className="fx-note">{strip.store}</span>
           </div>
         )}
 
-        {posted ? postedView : finished ? <CutsPosted sheet={cutting} /> : step === 0 ? shiftStep : isCutting ? cuttingView : machineView}
+        {posted ? postedView : step === 0 && !finished ? shiftStep : isCutting ? cuttingView : isPacking ? packingView : machineView}
 
         <div className="fx-glass fx-dock" role="toolbar" aria-label="Sheet actions">
           {finished ? (
@@ -952,19 +1001,19 @@ const FastBatchProductionEntry: React.FC = () => {
             </>
           ) : (
             <>
-              <p className={`fx-dock-status${statusBad ? ' fx-bad' : ''}`} role="status">{isCutting && step > 0 ? cuttingStatus : status}</p>
+              <p className={`fx-dock-status${statusBad ? ' fx-bad' : ''}`} role="status">{lines && step > 0 ? lineStatus : status}</p>
               {step > 0 && (
-                <FxButton tone="slate" icon={<ArrowLeftOutlined />} disabled={saving || loading || Boolean(cutting.unclear)}
+                <FxButton tone="slate" icon={<ArrowLeftOutlined />} disabled={saving || loading || Boolean(lines?.unclear)}
                   onClick={() => { setAttempted(false); setStep(step - 1); }}>
                   Back
                 </FxButton>
               )}
               {step < 3
-                ? <FxButton main icon={<ArrowRightOutlined />} busy={loading} disabled={step === 1 && !isCutting && checkingStock} onClick={() => void goNext()}>Next</FxButton>
-                : isCutting ? (
-                  <FxButton main tone={cutting.unclear ? 'warning' : 'success'} icon={cutting.unclear ? <ReloadOutlined /> : <SaveOutlined />}
-                    busy={saving} onClick={() => void saveCuts()}>
-                    {cutting.unclear ? 'Check Register' : 'Save & Post All Cuts'}
+                ? <FxButton main icon={<ArrowRightOutlined />} busy={loading} disabled={step === 1 && !lines && checkingStock} onClick={() => void goNext()}>Next</FxButton>
+                : lines ? (
+                  <FxButton main tone={lines.unclear ? 'warning' : 'success'} icon={lines.unclear ? <ReloadOutlined /> : <SaveOutlined />}
+                    busy={saving} onClick={() => void saveLines()}>
+                    {lines.unclear ? 'Check Register' : isCutting ? 'Save & Post All Cuts' : 'Save & Post All Batches'}
                   </FxButton>
                 ) : <FxButton main tone="success" icon={<SaveOutlined />} busy={saving} onClick={() => void save()}>Save &amp; Post All Machines</FxButton>}
             </>

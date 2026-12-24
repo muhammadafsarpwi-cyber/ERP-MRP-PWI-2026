@@ -1,0 +1,39 @@
+/* Spoke Packing inside Production Entry 2028. It adds to fastSheet.css and cuttingSheet.css and uses the same --fx-* theme colors. */
+
+.fx-sum { color: var(--fx-text); font-weight: 700; }
+
+/* One carton drawn to scale. Changing the packing mode refills it. */
+.fx-recipe { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--fx-hair); }
+.fx-recipe-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.fx-recipe [data-part='INNER'] { --part: var(--fx-primary); }
+.fx-recipe [data-part='OUTER'] { --part: color-mix(in srgb, var(--fx-primary) 45%, var(--fx-paper)); }
+.fx-recipe [data-part='NIPPLE'] { --part: var(--fx-warning); }
+.fx-recipe [data-part='OTHER'] { --part: var(--fx-slate); }
+.fx-carton {
+  display: flex;
+  height: 26px;
+  padding: 3px;
+  overflow: hidden;
+  border: 1.5px solid var(--fx-slate);
+  /* An open box: the lid side stays free. */
+  border-top-style: dashed;
+  border-radius: 3px 3px 7px 7px;
+}
+.fx-carton > span { flex-basis: 0; min-width: 0; background: var(--part); transition: flex-grow .25s ease-out; }
+/* Room kept for parts that are added later. */
+.fx-carton > [data-later] { background: repeating-linear-gradient(135deg, var(--part) 0 2px, transparent 2px 8px); }
+.fx-recipe ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.fx-recipe li { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 12px; padding-left: 12px; border-left: 4px solid var(--part); }
+.fx-recipe li > div { flex: 1 1 130px; min-width: 0; }
+.fx-recipe li[data-out] { border-left-style: dotted; color: var(--fx-muted); }
+
+@container fx (width > 1140px) {
+  .fx-row[data-kind='pack'], .fx-row-head[data-kind='pack'] {
+    grid-template-columns: minmax(260px, 2.4fr) 132px minmax(104px, 1fr) minmax(112px, 1fr) minmax(104px, 1fr) 150px;
+    gap: 8px 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fx-carton > span { transition: none; }
+}
