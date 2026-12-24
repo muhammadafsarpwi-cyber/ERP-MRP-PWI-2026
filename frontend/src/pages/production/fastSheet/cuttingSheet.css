@@ -1,0 +1,42 @@
+/* Cutting & Packing inside Production Entry 2028. It adds to fastSheet.css and uses the same --fx-* theme colors. */
+
+.fx-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.fx-warn { color: var(--fx-warning-text); }
+.fx-tools { display: inline-flex; align-items: center; gap: 8px; }
+.fx-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.fx-pair .ant-input-number, .fx-pick > .ant-input-number, .fx-cell .ant-input-number { width: 100%; }
+.fx-store { flex: 0 1 320px; min-width: 0; }
+.fx-store .ant-select { width: 100%; }
+
+/* The coil drawn to scale. Whatever is not filled stays on the coil. */
+.fx-coil { display: flex; width: 100%; height: 7px; overflow: hidden; border-radius: 4px; background: color-mix(in srgb, var(--fx-muted) 22%, transparent); }
+.fx-coil > span { flex: none; transition: width .22s ease-out; }
+.fx-coil > [data-part='net'] { background: var(--fx-success); }
+.fx-coil > [data-part='scrap'] { background: var(--fx-warning); }
+.fx-coil > [data-part='other'] { background: color-mix(in srgb, var(--fx-primary) 45%, var(--fx-paper)); }
+.fx-coil[data-short] > [data-part='net'] { background: var(--fx-error); }
+
+@container fx (width > 1140px) {
+  .fx-row[data-kind='cut'], .fx-row-head[data-kind='cut'] {
+    grid-template-columns: minmax(200px, 2fr) 116px 100px minmax(130px, 1fr) 84px 104px 96px 128px;
+    gap: 8px 14px;
+  }
+  .fx-row-head [data-num], .fx-cell[data-cell='figure'] { text-align: right; }
+  .fx-panel.fx-totals[data-kind='cut'] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@container fx (max-width: 1140px) {
+  .fx-totals[data-kind='cut'] > div:nth-child(n) { grid-column: span 3; }
+  .fx-totals[data-kind='cut'] > div:nth-child(3) { border-left: 0; }
+  .fx-totals[data-kind='cut'] > div:nth-child(n + 3) { border-top: 1px solid var(--fx-hair); }
+  .fx-totals[data-kind='cut'] > div:nth-child(4) { border-left: 1px solid var(--fx-hair); }
+}
+
+@container fx (max-width: 760px) {
+  .fx-totals[data-kind='cut'] > div:nth-child(n) { grid-column: span 1; border: 0; }
+  .fx-store { flex: 1 1 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fx-coil > span { transition: none; }
+}

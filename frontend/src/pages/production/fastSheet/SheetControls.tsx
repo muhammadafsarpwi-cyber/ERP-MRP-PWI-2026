@@ -99,6 +99,18 @@ export const ItemSelect: React.FC<{
   <ChoiceSelect {...props} placeholder="Select item" options={items.map((i) => ({ value: i.id, name: i.name, code: i.itemCode }))} />
 );
 
+/** Enter and the arrow keys walk down the output column of the grid, as in a spreadsheet. */
+export const moveInColumn = (event: React.KeyboardEvent<HTMLInputElement>) => {
+  const direction = event.key === 'Enter' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+  if (!direction) return;
+  event.preventDefault();
+  const input = event.target as HTMLInputElement;
+  const inputs = Array.from(input.closest('.fx-grid')?.querySelectorAll<HTMLInputElement>('.fx-output input') ?? []);
+  const next = inputs[inputs.indexOf(input) + direction];
+  next?.focus();
+  next?.select();
+};
+
 /** Quantity field without spinner arrows. Pieces are whole numbers. */
 export const QuantityInput: React.FC<InputNumberProps<number> & { unit?: string }> = ({ unit, precision, ...props }) => (
   <InputNumber<number>

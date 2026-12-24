@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Alert, AutoComplete, ConfigProvider, DatePicker, Input, Modal, theme } from 'antd';
 import {
   ArrowLeftOutlined, ArrowRightOutlined, CheckOutlined, ClockCircleOutlined, DeleteOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined,
-  SaveOutlined, StopOutlined, ThunderboltOutlined, UnorderedListOutlined, UserOutlined, WarningOutlined,
+  SaveOutlined, ScissorOutlined, StopOutlined, ThunderboltOutlined, UnorderedListOutlined, UserOutlined, WarningOutlined,
 } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import apiService from '../../services/api';
@@ -29,20 +29,24 @@ import {
   type Catalog, type DowntimeLine, type Hours, type ItemMaterials, type MachineRow, type Materials, type OutputLine, type Rows,
   type SheetContext, type SheetMachine,
 } from './fastSheet/fastSheet.util';
+import { CutQuantityStep, CutSetupStep, CutSummaryStep, CutsPosted } from './fastSheet/CuttingSteps';
+import { cutsText, isCutToLength } from './fastSheet/cuttingSheet.util';
 import { fastSheetVars } from './fastSheet/fastSheetTheme';
 import { DowntimePopover, RejectionPopover } from './fastSheet/MachinePopovers';
-import { ChoiceSelect, FxButton, ItemSelect, Pills, QuantityInput, fillOf, type Fill } from './fastSheet/SheetControls';
+import { ChoiceSelect, FxButton, ItemSelect, Pills, QuantityInput, fillOf, moveInColumn, type Fill } from './fastSheet/SheetControls';
+import { useCuttingSheet } from './fastSheet/useCuttingSheet';
+import { CUTTING_URL, fetchCuttingFormData } from './cutting/cutData';
 import './fastSheet/fastSheet.css';
 
 const API = '/production/batch-entries';
 const STEPS = ['Shift', 'Machines', 'Output', 'Summary'];
+const CUTTING_STEPS = ['Shift', 'Coil & Cut-Length Setup', 'Cut Quantities & Scrap', 'Summary & Post'];
 /** Items the server reads the materials of in one request. */
 const MATERIALS_PER_REQUEST = 50;
 const LOAD_SHEDDING = 'Power Outage / Load Shedding';
-/** These departments are entered against customer orders, cartons or cut lengths: their pill opens that screen. */
+/** These departments are entered against customer orders and cartons: their pill opens that screen. */
 const OWN_SCREENS = [
   { match: /spoke\s*packing/i, route: '/production/packing?tab=packing-entry', permission: 'manufacturing.packing.view' },
-  { match: /cutting/i, route: '/production/cutting-packing', permission: 'manufacturing.production.entries.view' },
 ];
 const ownScreen = (departmentName: string) => OWN_SCREENS.find((s) => s.match.test(departmentName));
 
@@ -120,9 +124,10 @@ const FastBatchProductionEntry: React.FC = () => {
   const sheetRef = useRef(0);
   /** What the loaded sheet was opened with, to return to it. */
   const openedRef = useRef<Pick<Header, 'divisionId' | 'departmentId' | 'shiftId' | 'date' | 'overtimeHours'> | null>(null);
+  /** The date and shift the cuts on the sheet were opened for. */
+  const cuttingRunRef = useRef<string | null>(null);
   const savingRef = useRef(false);
   const topRef = useRef<HTMLDivElement>(null);
-  const outputsRef = useRef<HTMLDivElement>(null);
 
   /** Only while this workspace tab is the visible one: all tabs share the page scroll. */
   const toTop = useCallback(() => { if (topRef.current?.offsetParent) window.scrollTo({ top: 0 }); }, []);
@@ -143,12 +148,15 @@ const FastBatchProductionEntry: React.FC = () => {
   // ─── Step 1: what can be picked ────────────────────────────────────────────
 
   const divisions = useSheetDivisions(lookups.divisions);
+  /** The cutting endpoint works for Control Cable only. */
+  const isCuttingDepartment = useCallback((d: { name: string; divisionId: string | null }) => isCutToLength(d.name)
+    && !isSpokeScope(d.divisionId ?? undefined, lookups.divisions.find((x) => x.id === d.divisionId)?.divisionCode), [lookups.divisions]);
   const departments = useMemo(() => {
     const withMachines = new Set(lookups.machines.map((m) => m.departmentId));
     return lookups.departments
-      .filter((d) => withMachines.has(d.id) && !ownScreen(d.name))
+      .filter((d) => (withMachines.has(d.id) || isCuttingDepartment(d)) && !ownScreen(d.name))
       .sort((a, b) => stageRank(a.name) - stageRank(b.name) || a.name.localeCompare(b.name));
-  }, [lookups.departments, lookups.machines]);
+  }, [lookups.departments, lookups.machines, isCuttingDepartment]);
   const divisionOptions = useMemo(() => {
     const names = divisions.options.map((o) => ({ value: o.value, label: o.label.split(' · [')[0] }));
     const producing = names.filter((o) => departments.some((d) => d.divisionId === o.value));
@@ -199,6 +207,11 @@ const FastBatchProductionEntry: React.FC = () => {
     shift: shiftMinutes(plannedHours, header.overtimeHours), limit: downtimeLimit(plannedHours, header.overtimeHours), common: commonMinutes,
   }), [plannedHours, header.overtimeHours, commonMinutes]);
 
+  /** Cutting & Packing cuts finished coils to length: steps 2 to 4 then hold cuts instead of machines. */
+  const isCutting = Boolean(department && isCuttingDepartment(department));
+  const cutting = useCuttingSheet(hours, header.overtimeHours);
+  const finished = Boolean(posted) || (isCutting && cutting.done);
+
   const headerIssue = !department ? 'Select the department.'
     : !departmentShifts ? 'The shifts of this department are still loading.'
       : !shift ? 'Select the shift.'
@@ -232,6 +245,29 @@ const FastBatchProductionEntry: React.FC = () => {
       setError(formatApiError(err, 'The machines could not be loaded. Try again.'));
       // Stock answers still on the way belong to the sheet before this attempt: ask again.
       setMaterials({});
+      toTop();
+    } finally {
+      if (sheet === sheetRef.current) setLoading(false);
+    }
+  };
+
+  /** The coils, cut-length items and live stock of the Control Cable Finished Goods stores. */
+  const loadCutting = async () => {
+    const sheet = ++sheetRef.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await fetchCuttingFormData();
+      if (sheet !== sheetRef.current) return;
+      // Posted cuts keep their share of the station's hours for as long as the sheet is for the same shift.
+      const run = `${header.date.format('YYYY-MM-DD')}|${shift?.id}`;
+      cutting.open(data, run === cuttingRunRef.current);
+      cuttingRunRef.current = run;
+      setAttempted(false);
+      setStep(1);
+    } catch (err) {
+      if (sheet !== sheetRef.current) return;
+      setError(formatApiError(err, 'The coils could not be loaded. Try again.'));
       toTop();
     } finally {
       if (sheet === sheetRef.current) setLoading(false);
@@ -313,25 +349,15 @@ const FastBatchProductionEntry: React.FC = () => {
     if (patch.lines[0].itemId) void loadMaterials([patch.lines[0].itemId]);
   };
 
-  /** Enter and the arrow keys walk down the output column, as in a spreadsheet. */
-  const moveInColumn = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    const direction = event.key === 'Enter' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
-    if (!direction) return;
-    event.preventDefault();
-    const inputs = Array.from(outputsRef.current?.querySelectorAll<HTMLInputElement>('.fx-output input') ?? []);
-    const next = inputs[inputs.indexOf(event.target as HTMLInputElement) + direction];
-    next?.focus();
-    next?.select();
-  };
-
   // ─── Moving between steps ──────────────────────────────────────────────────
 
-  useEffect(toTop, [step, posted, toTop]);
+  useEffect(toTop, [step, finished, toTop]);
 
   const goNext = async () => {
     if (step === 0) {
       setAttempted(true);
       if (headerIssue) return;
+      if (isCutting) { await loadCutting(); return; }
       const same = context && context.department.id === department?.id && context.shift.id === shift?.id
         && context.entryDate === header.date.format('YYYY-MM-DD');
       if (!same && Object.values(rows).some(isTouched)) {
@@ -350,6 +376,16 @@ const FastBatchProductionEntry: React.FC = () => {
       return;
     }
     setAttempted(true);
+    if (isCutting) {
+      if (step === 1 ? !cutting.store || Object.keys(cutting.blocks).length : cutting.ready < cutting.openViews.length) {
+        const open = cutting.openViews.find((v) => cutting.issues[v.cut.key]);
+        if (open) document.getElementById(`fx-cut-${open.cut.key}`)?.scrollIntoView({ block: 'center' });
+        return;
+      }
+      setAttempted(false);
+      setStep(step + 1);
+      return;
+    }
     if (step === 1) {
       if (!active.length || Object.keys(blocks).length) return;
       setAttempted(false);
@@ -412,8 +448,33 @@ const FastBatchProductionEntry: React.FC = () => {
     }
   };
 
+  /** Cuts are posted one by one, so a failure leaves the ones before it posted. The rest stay on the sheet. */
+  const saveCuts = async () => {
+    if (!shift || savingRef.current) return;
+    if (!cutting.unclear && cutting.ready < cutting.openViews.length) { setAttempted(true); setStep(2); return; }
+    savingRef.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      // The cutting endpoint has no fields of its own for these two, so its remarks carry them.
+      const remarks = [
+        `Supervisor: ${supervisor.trim()}`,
+        commonMinutes > 0 && `Common downtime: ${commonMinutes} min (${header.common.reason})`,
+      ].filter(Boolean).join(' | ').slice(0, 500);
+      const problem = await (cutting.unclear
+        ? cutting.check()
+        : cutting.post({ entryDate: header.date.format('YYYY-MM-DD'), shiftId: shift.id, remarks }));
+      if (problem) { setError(problem); toTop(); }
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
   const startAnother = () => {
     setPosted(null);
+    // Cuts still being typed survive the posting of another department.
+    if (cutting.done) cutting.reset();
     setError(null);
     setAttempted(false);
     setMaterials({});
@@ -424,12 +485,17 @@ const FastBatchProductionEntry: React.FC = () => {
   // ─── Views ─────────────────────────────────────────────────────────────────
 
   const headerExtra = useMemo(() => (
-    <span style={{ display: 'inline-flex', ...fastSheetVars(token) }}>
+    <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: token.marginXS, ...fastSheetVars(token) }}>
+      {isCutting && (
+        <FxButton size="small" tone="slate" icon={<ScissorOutlined />} title="Change, delete or export posted cuts" onClick={() => navigate(CUTTING_URL)}>
+          Cutting Register
+        </FxButton>
+      )}
       <FxButton size="small" tone="slate" icon={<UnorderedListOutlined />} onClick={() => navigate('/production/entries')}>
         Daily Production Entry
       </FxButton>
     </span>
-  ), [navigate, token]);
+  ), [navigate, token, isCutting]);
 
   const unitOf = (itemId?: string) => items.find((i) => i.id === itemId)?.uom ?? '';
 
@@ -463,7 +529,7 @@ const FastBatchProductionEntry: React.FC = () => {
       <Field label="Time" fill="filled" note="Saved with each entry.">
         <EntryTime />
       </Field>
-      <Field label="Common downtime (mins)" span="stack" fill={commonMinutes > 0 ? 'filled' : undefined} note="Optional. Added to every active machine.">
+      <Field label="Common downtime (mins)" span="stack" fill={commonMinutes > 0 ? 'filled' : undefined} note={isCutting ? 'Optional. Taken off the hours of every station.' : 'Optional. Added to every active machine.'}>
         <QuantityInput aria-label="Common downtime in minutes" placeholder="For example 30" precision={0} value={header.common.minutes}
           onChange={(minutes) => patchHeader({ common: { minutes, reason: header.common.reason ?? (minutes ? LOAD_SHEDDING : undefined) } })} />
       </Field>
@@ -479,7 +545,7 @@ const FastBatchProductionEntry: React.FC = () => {
         <QuantityInput aria-label="Overtime hours" min={isLongShift(plannedHours) ? 1 : 0} max={12} precision={2} disabled={!shift}
           value={header.overtimeHours} onChange={(value) => patchHeader({ overtimeHours: value ?? defaultOvertime(plannedHours) })} />
       </Field>
-      <Field label="Machines can run" note={shift && isLongShift(plannedHours) ? '8 duty hours plus overtime.' : undefined}>
+      <Field label={isCutting ? 'Stations can run' : 'Machines can run'} note={shift && isLongShift(plannedHours) ? '8 duty hours plus overtime.' : undefined}>
         <div className="fx-readout"><strong>{shift ? minutesText(hours.shift) : 'Select the shift'}</strong></div>
       </Field>
     </section>
@@ -692,7 +758,7 @@ const FastBatchProductionEntry: React.FC = () => {
           No rejection on the rest
         </FxButton>
       </div>
-      <div className="fx-glass fx-panel fx-grid" ref={outputsRef}>
+      <div className="fx-glass fx-panel fx-grid">
         <div className="fx-row-head" aria-hidden="true">
           {['Machine', 'Item and output', 'Operator', 'Rejection', 'Downtime', 'Achieved'].map((t) => <span key={t} className="fx-label">{t}</span>)}
         </div>
@@ -780,27 +846,55 @@ const FastBatchProductionEntry: React.FC = () => {
             : `${active.length} of ${machines.length} machines active.`)
         : step === 2 ? `${ready} of ${active.length} machines complete.`
           : `${active.length} machines will be posted together, or none of them.`;
-  const statusBad = !saving && attempted && (step === 0 ? Boolean(headerIssue) : step === 1 ? !active.length || blockedIds.length > 0 : ready < active.length);
+  const cutsOpen = cutting.openViews.length;
+  const cutsBlocked = Object.keys(cutting.blocks).length;
+  const cuttingStatus = saving ? (cutting.postingKey
+    ? `Posting cut ${cutting.numberOf(cutting.postingKey)} of ${cutting.cuts.length}. Keep this page open.` : 'Reading the cutting register…')
+    : step === 1 ? (!cutting.store ? 'Select the Finished Goods store.'
+      : cutsBlocked ? `${cutsBlocked} of ${cutsText(cutsOpen)} not set up yet.` : `${cutsText(cutsOpen)} ready for quantities.`)
+      : step === 2 ? `${cutting.ready} of ${cutsText(cutsOpen)} complete.`
+        : cutting.unclear ? 'One cut is not confirmed. Check the register before posting again.'
+          : `${cutsText(cutsOpen)} will be posted one after the other.`;
+  const statusBad = !saving && attempted && (isCutting && step > 0 ? (step === 1 ? !cutting.store || cutsBlocked > 0 : cutting.ready < cutsOpen) : step === 0 ? Boolean(headerIssue) : step === 1 ? !active.length || blockedIds.length > 0 : ready < active.length);
 
   /** What each step holds: a hint until it is reached, then the sheet's own figures. */
-  const stepInfo = [
+  const stepInfo = isCutting ? [
+    finished || step === 0 ? 'Department and time' : tidy(department!.name),
+    finished || step < 2 ? 'Items and stock' : cutsText(cutting.cuts.length),
+    finished || step < 2 ? 'Pieces and metres' : `${cutting.ready} of ${cutsOpen} complete`,
+    finished ? `${cutting.cuts.length} posted` : 'Check and post',
+  ] : [
     posted || !context || step === 0 ? 'Department and time' : tidy(context.department.name),
     posted || step < 2 ? 'Items and stock' : `${active.length} active`,
     posted || step < 2 ? 'Quantities' : `${ready} of ${active.length} complete`,
     posted ? `${posted.length} posted` : 'Check and post',
   ];
 
+  const strip = step === 0 ? null : isCutting ? {
+    name: department!.name, date: header.date, shift: shift?.name ?? '', every: 'station',
+    store: `Coils leave and cut pieces enter ${cutting.store?.name ?? 'the store you select'}`,
+  } : context && {
+    name: context.department.name, date: dayjs(context.entryDate), shift: context.shift.name, every: 'machine',
+    store: `Output goes to ${context.outputStore?.name ?? 'no store: link one to this department'}`,
+  };
+  const machineView = !context ? null : step === 1 ? machinesStep : step === 2 ? outputStep : summaryStep;
+  const cuttingView = step === 1 ? <CutSetupStep sheet={cutting} loading={loading} onRefresh={() => void loadCutting()} />
+    : step === 2 ? <CutQuantityStep sheet={cutting} attempted={attempted} /> : <CutSummaryStep sheet={cutting} />;
+
   return (
     <ConfigProvider theme={entrySheetTheme(token)}>
-      <PageHeader icon={<ThunderboltOutlined />} title="Production Entry 2028" subtitle="Crystal Fast Sheet: one department and shift, every machine in one save" extra={headerExtra} />
+      <PageHeader icon={<ThunderboltOutlined />} title="Production Entry 2028" extra={headerExtra}
+        subtitle={isCutting ? 'Crystal Fast Sheet: Control Cable coils cut to length on one sheet'
+          : 'Crystal Fast Sheet: one department and shift, every machine in one save'} />
       {modalHolder}
       <div className="fx-sheet" style={fastSheetVars(token)} ref={topRef}>
         <ol className="fx-wire" aria-label="Steps">
-          {STEPS.map((label, i) => {
-            const state = posted || i < step ? 'done' : i === step ? 'now' : 'next';
+          {(isCutting ? CUTTING_STEPS : STEPS).map((label, i) => {
+            const state = finished || i < step ? 'done' : i === step ? 'now' : 'next';
             return (
               <li key={label} data-state={state} aria-current={state === 'now' ? 'step' : undefined}>
-                <button type="button" disabled={Boolean(posted) || i >= step || saving || loading} onClick={() => { setAttempted(false); setStep(i); }}>
+                <button type="button" disabled={finished || i >= step || saving || loading || Boolean(cutting.unclear)}
+                  onClick={() => { setAttempted(false); setStep(i); }}>
                   <span className="fx-die">{state === 'done' ? <CheckOutlined /> : i + 1}</span>
                   <span className="fx-step">
                     <span className="fx-step-name">{label}</span>
@@ -817,20 +911,20 @@ const FastBatchProductionEntry: React.FC = () => {
             message={<span style={{ whiteSpace: 'pre-line' }}>{error}</span>} />
         )}
 
-        {step > 0 && context && (
+        {strip && (
           <div className="fx-glass fx-strip">
-            <strong>{tidy(context.department.name)}</strong>
-            <span>{dayjs(context.entryDate).format('DD/MM/YYYY')}</span>
-            <span>{tidy(context.shift.name)}</span>
-            {hours.common > 0 && <span>{header.common.reason}: {formatNumber(hours.common)} min on every machine</span>}
-            <span className="fx-note">Output goes to {context.outputStore?.name ?? 'no store: link one to this department'}</span>
+            <strong>{tidy(strip.name)}</strong>
+            <span>{strip.date.format('DD/MM/YYYY')}</span>
+            <span>{tidy(strip.shift)}</span>
+            {hours.common > 0 && <span>{header.common.reason}: {formatNumber(hours.common)} min on every {strip.every}</span>}
+            <span className="fx-note">{strip.store}</span>
           </div>
         )}
 
-        {posted ? postedView : step === 0 ? shiftStep : !context ? null : step === 1 ? machinesStep : step === 2 ? outputStep : summaryStep}
+        {posted ? postedView : finished ? <CutsPosted sheet={cutting} /> : step === 0 ? shiftStep : isCutting ? cuttingView : machineView}
 
         <div className="fx-glass fx-dock" role="toolbar" aria-label="Sheet actions">
-          {posted ? (
+          {finished ? (
             <>
               <p className="fx-dock-status">Stock and reports are updated.</p>
               <FxButton tone="slate" icon={<UnorderedListOutlined />} onClick={() => navigate('/production/entries')}>Daily Production Entry</FxButton>
@@ -838,15 +932,21 @@ const FastBatchProductionEntry: React.FC = () => {
             </>
           ) : (
             <>
-              <p className={`fx-dock-status${statusBad ? ' fx-bad' : ''}`} role="status">{status}</p>
+              <p className={`fx-dock-status${statusBad ? ' fx-bad' : ''}`} role="status">{isCutting && step > 0 ? cuttingStatus : status}</p>
               {step > 0 && (
-                <FxButton tone="slate" icon={<ArrowLeftOutlined />} disabled={saving || loading} onClick={() => { setAttempted(false); setStep(step - 1); }}>
+                <FxButton tone="slate" icon={<ArrowLeftOutlined />} disabled={saving || loading || Boolean(cutting.unclear)}
+                  onClick={() => { setAttempted(false); setStep(step - 1); }}>
                   Back
                 </FxButton>
               )}
               {step < 3
-                ? <FxButton main icon={<ArrowRightOutlined />} busy={loading} disabled={step === 1 && checkingStock} onClick={() => void goNext()}>Next</FxButton>
-                : <FxButton main tone="success" icon={<SaveOutlined />} busy={saving} onClick={() => void save()}>Save &amp; Post All Machines</FxButton>}
+                ? <FxButton main icon={<ArrowRightOutlined />} busy={loading} disabled={step === 1 && !isCutting && checkingStock} onClick={() => void goNext()}>Next</FxButton>
+                : isCutting ? (
+                  <FxButton main tone={cutting.unclear ? 'warning' : 'success'} icon={cutting.unclear ? <ReloadOutlined /> : <SaveOutlined />}
+                    busy={saving} onClick={() => void saveCuts()}>
+                    {cutting.unclear ? 'Check Register' : 'Save & Post All Cuts'}
+                  </FxButton>
+                ) : <FxButton main tone="success" icon={<SaveOutlined />} busy={saving} onClick={() => void save()}>Save &amp; Post All Machines</FxButton>}
             </>
           )}
         </div>
