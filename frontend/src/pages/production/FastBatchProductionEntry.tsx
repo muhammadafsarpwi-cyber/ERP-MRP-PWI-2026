@@ -819,9 +819,9 @@ const FastBatchProductionEntry: React.FC = () => {
                 <span className="fx-note">{unit}</span>
                 {i === 0
                   ? row.lines.length < MAX_ITEMS && (
-                      <button type="button" className="fx-icon-btn" title="Add another item" aria-label={`Add another item on ${machine.machineCode}`}
+                      <button type="button" className="fx-add-item" aria-label={`Add Item on ${machine.machineCode}`}
                         onClick={() => patchRow(machine.id, { lines: [...row.lines, { quantity: null }] })}>
-                        <PlusOutlined />
+                        + Add Item
                       </button>
                     )
                   : (

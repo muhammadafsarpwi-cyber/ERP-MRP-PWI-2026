@@ -134,7 +134,7 @@
 }
 .fx-btn:disabled { cursor: not-allowed; }
 .fx-btn:disabled:not([aria-busy]) { border-color: var(--fx-line); color: var(--fx-muted); }
-.fx-btn:focus-visible, .fx-icon-btn:focus-visible, .fx-pills > button:focus-visible, .fx-wire button:focus-visible {
+.fx-btn:focus-visible, .fx-icon-btn:focus-visible, .fx-add-item:focus-visible, .fx-pills > button:focus-visible, .fx-wire button:focus-visible {
   outline: 2px solid var(--fx-primary);
   outline-offset: 2px;
 }
@@ -373,7 +373,26 @@
 .fx-cell { display: grid; gap: 8px; min-width: 0; }
 .fx-cell .fx-btn { width: 100%; padding: 0 10px; }
 .fx-cell .ant-select { width: 100%; }
-.fx-line { display: grid; grid-template-columns: minmax(0, 1fr) 124px 34px 32px; gap: 8px; align-items: center; }
+.fx-cell[data-cell='items'] { container: fx-items / inline-size; }
+.fx-line { display: grid; grid-template-columns: minmax(0, 1fr) 124px 34px max-content; gap: 8px; align-items: center; }
+.fx-add-item {
+  height: 36px;
+  padding: 0 14px;
+  border: 1.5px solid var(--fx-primary);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fx-primary-text);
+  font: inherit;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms, color 150ms;
+}
+.fx-add-item:hover { background: var(--fx-primary); color: var(--fx-white); }
+@container fx-items (max-width: 430px) {
+  .fx-line { grid-template-columns: minmax(0, 1fr) 34px max-content; }
+  .fx-line > .fx-item { grid-column: 1 / -1; }
+}
 .fx-line .ant-input-number { width: 100%; }
 .fx-output .ant-input-number-input, .fx-qty .ant-input-number-input { text-align: center; font-variant-numeric: tabular-nums; }
 .fx-output .ant-input-number-input { font-size: 16px; font-weight: 700; }
@@ -495,8 +514,6 @@
   .fx-totals > div, .fx-totals > div + div, .fx-totals > div:nth-child(n + 4) { grid-column: span 1; padding: 16px; border: 0; }
   .fx-totals > div:first-child { grid-column: 1 / -1; }
   .fx-figure { font-size: 20px; }
-  .fx-line { grid-template-columns: minmax(0, 1fr) 34px 32px; }
-  .fx-line > .fx-item { grid-column: 1 / -1; }
   .fx-strip > :last-child { margin-left: 0; }
   .fx-review thead { display: none; }
   .fx-review, .fx-review tbody { display: block; }
