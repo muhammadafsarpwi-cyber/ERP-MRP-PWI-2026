@@ -9,9 +9,6 @@ import {
   App,
   Tabs,
   Typography,
-  Statistic,
-  Row,
-  Col,
   Input,
   Tooltip,
   Modal,
@@ -136,6 +133,8 @@ import ProductionFilterBar, {
   type ProductionDatePreset,
   type ProductionFilterValues,
 } from '../../../components/production/ProductionFilterBar';
+import DepartmentReport from './DepartmentReport';
+import type { ReportResponse } from './departmentReportModel';
 import './entryList.css';
 
 /** Filters sent to /production/entries and /production/entries/report. */
@@ -553,50 +552,6 @@ export interface ProductionEntryRow {
   updatedBy?: string | null;
   createdByName?: string | null;
   updatedByName?: string | null;
-}
-
-interface ReportItemGroup {
-  itemId: string;
-  itemCode: string;
-  itemName: string;
-  uomCode: string;
-  weightPerPiece?: number | null;
-  weightPerMeter?: number | null;
-  actualKg?: number | null;
-  targetQuantity: number;
-  actualQuantity: number;
-  scrapQuantity: number;
-  runningHours: number;
-  downtimeHours: number;
-  achievementPercentage: number | null;
-  efficiencyPercentage: number | null;
-  entryCount: number;
-}
-
-interface ReportDept {
-  departmentId: string;
-  departmentCode: string;
-  departmentName: string;
-  divisionName: string;
-  sectionName: string;
-  items: ReportItemGroup[];
-  totalsByUom: Array<{
-    uomCode: string;
-    targetQuantity: number;
-    actualQuantity: number;
-    scrapQuantity: number;
-    runningHours: number;
-    downtimeHours: number;
-    achievementPercentage: number | null;
-    efficiencyPercentage: number | null;
-    entryCount: number;
-  }>;
-}
-
-interface ReportResponse {
-  entryCount: number;
-  departments: ReportDept[];
-  grandTotalsByUom: ReportDept['totalsByUom'];
 }
 
 /* ────────────────────────────────────────────────────────────────────────
@@ -1261,6 +1216,7 @@ const EntryList: React.FC = () => {
       });
     } catch (err) {
       if (isRequestAbort(err) || disposedRef.current || reportAbortRef.current !== controller) return;
+      setReport(null);
       message.error('Failed to load production report');
     } finally {
       if (reportAbortRef.current === controller) {
@@ -1379,6 +1335,11 @@ const EntryList: React.FC = () => {
     status: fStatus,
     itemId: fItem,
   }), [datePreset, customRange, fDivision, fSection, fDepartment, fWarehouse, fShift, fMachineNo, fStatus, fItem]);
+
+  const reportActive = paneKey === 'report';
+  const reportFilters = useMemo(() => ({
+    ...appliedFilterValues, warehouseId: undefined, status: undefined,
+  }), [appliedFilterValues]);
 
   // Status & Attribute Counts for 2027 Chevron Status Ribbon
   const ribbonCounts = useMemo(() => {
@@ -3094,93 +3055,6 @@ const EntryList: React.FC = () => {
   // columns lets the remaining ones widen rather than leaving a dead gap.
   const tableScrollX = Math.min(2350, Math.max(visibleColumnWidth, 1200));
 
-  const reportColumns = [
-    { title: 'Division', dataIndex: 'divisionName', key: 'divisionName', width: 140 },
-    { title: 'Section', dataIndex: 'sectionName', key: 'sectionName', width: 130 },
-    {
-      title: 'Department',
-      dataIndex: 'departmentName',
-      key: 'departmentName',
-      width: 150,
-      render: (v: string, d: ReportDept) => (
-        <DepartmentBadge department={{ id: d.departmentId, departmentCode: d.departmentCode, name: v }} />
-      ),
-    },
-    {
-      title: 'Item Details',
-      key: 'detail',
-      render: (_t: unknown, d: ReportDept) => (
-        <div>
-          {d.items.map((g) => (
-            <div
-              key={`${g.itemId}-${g.uomCode}`}
-              style={{
-                padding: '6px 0',
-                borderBottom: '1px dashed var(--theme-border, rgba(15, 23, 42, 0.08))',
-              }}
-            >
-              <Space size="middle" wrap>
-                <ItemBadge item={{ id: g.itemId, itemCode: g.itemCode, name: g.itemName }} showCode />
-<span style={{ fontSize: 12 }}>
-                    Target <Text strong>{formatNumber(g.targetQuantity, 0)} {g.uomCode}</Text> · Actual{' '}
-                    <Text strong>{formatNumber(g.actualQuantity, 0)} {g.uomCode}</Text>
-                  </span>
-                  {g.actualKg != null && (
-                    <span style={{ fontSize: 12 }}>
-                      <Text type="secondary">Actual KG </Text>
-                      <Text strong>{formatNumber(g.actualKg, 2)}</Text>
-                    </span>
-                  )}
-                  {formatStandardUnitWeight(g.uomCode, g.actualQuantity, g.actualKg, g.weightPerPiece, g.weightPerMeter) && (
-                    <span style={{ fontSize: 12 }}>
-                      <Text type="secondary">Unit Wt </Text>
-                      <Text>{formatStandardUnitWeight(g.uomCode, g.actualQuantity, g.actualKg, g.weightPerPiece, g.weightPerMeter)}</Text>
-                    </span>
-                  )}
-                  {g.achievementPercentage !== null && (
-                    <span style={{ fontSize: 12 }}>
-                      <Text type="secondary">Achv </Text>
-                      <KpiPercentage value={g.achievementPercentage} fontSize={12} fontWeight={600} />
-                    </span>
-                  )}
-                  {g.efficiencyPercentage !== null && (
-                    <span style={{ fontSize: 12 }}>
-                      <Text type="secondary">Eff </Text>
-                      <KpiPercentage value={g.efficiencyPercentage} fontSize={12} fontWeight={600} />
-                    </span>
-                  )}
-                  <Text type="secondary" style={{ fontSize: 11 }}>
-                    Run {formatNumber(g.runningHours, 1)}h · Down {formatNumber(g.downtimeHours, 1)}h · Scrap{' '}
-                    {formatNumber(g.scrapQuantity, 0)} KG
-                  </Text>
-              </Space>
-            </div>
-          ))}
-        </div>
-      ),
-    },
-    {
-      title: 'Totals by UOM',
-      key: 'totals',
-      width: 220,
-      render: (_t: unknown, d: ReportDept) => (
-        <div>
-          {d.totalsByUom.map((t) => (
-            <div key={t.uomCode} style={{ padding: '3px 0' }}>
-              <Text strong>{t.uomCode}: </Text>
-              <Text>
-                T {formatNumber(t.targetQuantity, 0)} / A {formatNumber(t.actualQuantity, 0)}
-              </Text>{' '}
-              {t.achievementPercentage !== null && (
-                <KpiPercentage value={t.achievementPercentage} fontSize={12} />
-              )}
-            </div>
-          ))}
-        </div>
-      ),
-    },
-  ];
-
   const headerExtra = useMemo(() => (
     <Space wrap size={8}>
       <Button
@@ -3383,11 +3257,13 @@ const EntryList: React.FC = () => {
         icon={<CarryOutOutlined />}
         title="Daily Production Entry"
         subtitle="Manage daily shift production records, operational outputs, and metrics."
-        extra={headerExtra}
+        extra={reportActive
+          ? <Button icon={<ReloadOutlined />} loading={reportLoading} onClick={() => void fetchReport()}>Refresh</Button>
+          : headerExtra}
       />
 
       {/* ── 7 Crystal KPI Metric Cards (Reordered 1 to 7 with Clickable Navigation) ── */}
-      <div
+      {!reportActive && <div
         style={{
           display: 'grid',
           gridTemplateColumns: screens.xl ? 'repeat(8, 1fr)' : screens.lg ? 'repeat(4, 1fr)' : screens.sm ? 'repeat(2, 1fr)' : '1fr',
@@ -3678,15 +3554,16 @@ const EntryList: React.FC = () => {
               progressBarColor="#f59e0b"
             />
           </div>
-        </Tooltip></div>
+        </Tooltip></div>}
 
       {/* ── Filter bar: same pattern as the Main Dashboard (+ Warehouse, Machine No, Status, Item) ── */}
       <ProductionFilterBar
         ariaLabel="Production entry filters"
-        value={appliedFilterValues}
-        onApply={(next) => applyProductionFilters(next)}
+        value={reportActive ? reportFilters : appliedFilterValues}
+        fields={reportActive ? ['division', 'section', 'department', 'shift', 'machine', 'item'] : undefined}
+        onApply={(next) => applyProductionFilters(reportActive ? { ...next, status: fStatus, warehouseId: fWarehouse } : next)}
         onReset={handleReset}
-        loading={loading}
+        loading={reportActive ? reportLoading : loading}
         optionsLoading={allowedDivisions.loading}
         divisionRequired
         divisionLocked={allowedDivisions.locked}
@@ -3704,7 +3581,7 @@ const EntryList: React.FC = () => {
       />
 
       {/* ── Chevron Status Pipeline Ribbon & Search / Columns / View toolbar ──── */}
-      <Card style={{ marginBottom: 12, borderRadius: 12 }} styles={{ body: { padding: '12px 14px' } }}>
+      {!reportActive && <Card style={{ marginBottom: 12, borderRadius: 12 }} styles={{ body: { padding: '12px 14px' } }}>
         <EntryStatusChevronRibbon
           counts={ribbonCounts}
           activeKey={activeChevronKey}
@@ -3812,7 +3689,7 @@ const EntryList: React.FC = () => {
           </div>
         </div>
 
-      </Card>
+      </Card>}
 
       {/* ── Main Production Tabs ─────────────────────────────────────────── */}
       <div id="production-entry-tabs-section">
@@ -4171,37 +4048,12 @@ const EntryList: React.FC = () => {
                     <span>Updating…</span>
                   </div>
                 )}
-                {report && report.grandTotalsByUom.length > 0 && (
-                  <Card size="small" style={{ marginBottom: 12 }}>
-                    <Row gutter={16}>
-                      {report.grandTotalsByUom.map((t) => (
-                        <Col key={t.uomCode} span={Math.max(4, Math.floor(24 / report.grandTotalsByUom.length))}>
-                          <Statistic
-                            title={`Actual (${t.uomCode})`}
-                            value={t.actualQuantity}
-                            precision={0}
-                            suffix={
-                              t.achievementPercentage !== null
-                                ? ` (${t.achievementPercentage.toFixed(1)}%)`
-                                : ''
-                            }
-                          />
-                          <Text type="secondary">
-                            Target {formatNumber(t.targetQuantity, 0)} · Scrap {formatNumber(t.scrapQuantity, 0)}
-                          </Text>
-                        </Col>
-                      ))}
-                    </Row>
-                  </Card>
+                {report ? (
+                  <DepartmentReport report={report} busy={reportLoading}
+                    shift={formatShiftLabel(lookups.shifts.find(s => s.id === report.filters?.shiftId), { fallback: '' })} />
+                ) : (
+                  <Button onClick={() => void fetchReport()}>Reload Department Report</Button>
                 )}
-                <ERPTable
-                  rowKey="departmentId"
-                  columns={reportColumns as never}
-                  dataSource={report?.departments ?? []}
-                  loading={false}
-                  pagination={false}
-                  dense
-                />
               </>
             )}
           </div>

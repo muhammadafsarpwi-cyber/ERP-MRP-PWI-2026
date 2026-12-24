@@ -2808,14 +2808,14 @@ function applyTemplateTokens(template: string, replacements: Record<string, stri
 }
 
 /**
- * Process-sequence rank of a stage for the Director summary only:
+ * Process-sequence rank for the Director summary and department report:
  *   Control Cable — Flattening → Spiral → PVC → Packing → Cutting & Packing
  *   Spoke         — Straightener → Swagging → Spoke → Spoke Plating → Spoke Packing
  * Checked most-specific first so "Spoke Plating" / "Spoke Packing" do not
  * fall into "Spoke", and "Cutting & Packing" lands after plain Packing.
  * Unknown stages sort after the sequence (stable by original order).
  */
-function directorStageRank(name: string): number {
+export function directorStageRank(name: string): number {
   const n = String(name ?? '').toLowerCase();
   if (n.includes('cutting')) return 5;
   if (n.includes('flatten') || n.includes('straighten')) return 0;
