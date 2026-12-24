@@ -5,8 +5,8 @@ import { formatApiError } from '../../../utils/apiError';
 import type { PackingSocChoice } from '../packing/HandPackingEntry';
 import type { Hours } from './fastSheet.util';
 import {
-  SAFETY_STOCK, batchName, isSameBatch, itemText, lastBatchNumber, lastStation, packIssues, packPayload, packTotals, partOf, setupIssue, viewPacks,
-  type BatchRow, type BomLine, type Pack, type PackDetail, type PackDetails, type PackItem, type PackRun, type PackStores, type PackingData,
+  SAFETY_STOCK, batchName, isSameBatch, itemText, lastBatchNumber, lastStation, packIssues, packPayload, packTotals, partOf, readyStock, setupIssue,
+  usableStock, viewPacks, type BalanceRow, type BatchRow, type BomLine, type Pack, type PackDetail, type PackDetails, type PackItem, type PackRun, type PackStores, type PackingData,
   type SentBatch,
 } from './packingSheet.util';
 
@@ -22,7 +22,7 @@ export const fetchNewestBatches = async (): Promise<BatchRow[]> => (await live<{
 })).data ?? [];
 
 /** Spoke finished goods. Nipples are finished goods too, but they have their own department. */
-export async function fetchPackingData(divisionId: string, stores: PackStores): Promise<PackingData> {
+export async function fetchPackingData(divisionId: string, stores: PackStores, uoms: Array<{ id: string; code: string }>): Promise<PackingData> {
   type Row = PackItem & { status?: string; isActive?: boolean; divisionId?: string | null };
   const [items, batches] = await Promise.all([
     live<{ data?: Row[] }>('/master-data/items', { itemType: 'FINISHED_GOOD', limit: 1000 }),
@@ -31,6 +31,7 @@ export async function fetchPackingData(divisionId: string, stores: PackStores): 
   ]);
   return {
     stores,
+    units: Object.fromEntries(uoms.map((u) => [u.id, u.code])),
     station: lastStation(batches),
     items: (items.data ?? [])
       .filter((i) => i.divisionId === divisionId && i.isActive !== false && (i.status ?? 'ACTIVE') === 'ACTIVE' && !/(^|-)NP-/i.test(i.itemCode))
@@ -39,22 +40,25 @@ export async function fetchPackingData(divisionId: string, stores: PackStores): 
   };
 }
 
-async function fetchDetail(itemId: string, stores: PackStores): Promise<PackDetail> {
-  const [bom, orders] = await Promise.all([
+async function fetchDetail(itemId: string, source: PackingData): Promise<PackDetail> {
+  const [bom, orders, readyPieces] = await Promise.all([
     live<{ data?: { lines?: BomLine[] } | null }>(`/bom/product/${itemId}`),
     live<PackingSocChoice[]>(`${ENTRIES_URL}/packing-soc-options`, { itemId }),
+    // For information only, so a failed read does not stop the packing. One row holds all batches of the store.
+    live<{ data?: BalanceRow[] }>('/inventory/balances', { itemId, warehouseId: source.stores.finished.id, consolidate: true, limit: 1 })
+      .then((res) => readyStock(res.data ?? [])).catch(() => null),
   ]);
   const lines = (bom.data?.lines ?? []).filter((l) => l.isActive !== false && Number(l.quantity) > 0);
   const parts = await Promise.all(lines.map(async (line) => {
-    const part = partOf(line, stores);
+    const part = partOf(line, source);
     const { data } = await live<{ data: number | string | { available?: number | string } }>(
       '/inventory/balances/available', { itemId: part.id, warehouseId: part.store.id },
     );
     const available = Number(typeof data === 'object' ? data?.available : data);
     if (!Number.isFinite(available)) throw new Error(`No stock figure for ${part.code}`);
-    return { ...part, available };
+    return { ...part, available: usableStock(available, part.unit) };
   }));
-  return { hasBom: parts.length > 0, parts, orders: orders.filter((o) => o.customer?.trim() && o.remainingGross > 0) };
+  return { hasBom: parts.length > 0, parts, readyPieces, orders: orders.filter((o) => o.customer?.trim() && o.remainingGross > 0) };
 }
 
 /** A batch that was sent without an answer. */
@@ -78,12 +82,12 @@ export function usePackingSheet() {
   const patch = (key: number, change: Partial<Pack>) => setPacks((all) => all.map((p) => (p.key === key ? { ...p, ...change } : p)));
 
   /** Reads parts, stock and open orders. `quiet` leaves the old figures on screen until the new ones are here. */
-  const loadDetails = useCallback(async (itemIds: string[], stores: PackStores, quiet = false) => {
+  const loadDetails = useCallback(async (itemIds: string[], source: PackingData, quiet = false) => {
     if (!quiet) setDetails((all) => ({ ...all, ...Object.fromEntries(itemIds.map((id) => [id, 'loading' as const])) }));
     await Promise.all(itemIds.map(async (id) => {
       const turn = (asked.current[id] ?? 0) + 1;
       asked.current[id] = turn;
-      const found = await fetchDetail(id, stores).catch(() => 'failed' as const);
+      const found = await fetchDetail(id, source).catch(() => 'failed' as const);
       if (asked.current[id] === turn) setDetails((all) => ({ ...all, [id]: found }));
     }));
   }, []);
@@ -91,7 +95,7 @@ export function usePackingSheet() {
   useEffect(() => {
     if (!data) return;
     const missing = new Set(packs.flatMap((p) => (p.itemId && !p.posted && !details[p.itemId] ? [p.itemId] : [])));
-    if (missing.size) void loadDetails([...missing], data.stores);
+    if (missing.size) void loadDetails([...missing], data);
   }, [data, packs, details, loadDetails]);
 
   /** Fresh stock for the sheet. Batches already typed stay. Posted ones leave when the shift was picked anew. */
@@ -132,7 +136,7 @@ export function usePackingSheet() {
   /** Stock and orders after a posting that did not finish. */
   const refreshDetails = async (list: Pack[]) => {
     const ids = [...new Set(list.flatMap((p) => p.itemId ?? []))];
-    if (data) await loadDetails(ids, data.stores, true);
+    if (data) await loadDetails(ids, data, true);
   };
 
   /**
@@ -209,7 +213,7 @@ export function usePackingSheet() {
     ready: openViews.length - Object.keys(issues).length,
     checking: openViews.some((v) => v.item && (!v.detail || v.detail === 'loading')),
     /** Asks again for the item whose stock could not be read. */
-    retry: (itemId: string) => { if (data) void loadDetails([itemId], data.stores); },
+    retry: (itemId: string) => { if (data) void loadDetails([itemId], data); },
     open, reset, add, remove, patch, post, check,
   };
 }

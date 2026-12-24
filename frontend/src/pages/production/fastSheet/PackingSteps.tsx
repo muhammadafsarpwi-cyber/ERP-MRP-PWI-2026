@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import {
-  CheckOutlined, CopyOutlined, DeleteOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined, StopOutlined, WarningOutlined,
+  CheckOutlined, CopyOutlined, DeleteOutlined, InboxOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined, StopOutlined, WarningOutlined,
 } from '@ant-design/icons';
 import { nameCode } from '../../../components/sales/SheetGuide';
 import { formatNumber } from '../../../utils/numberFormat';
@@ -31,7 +31,7 @@ const Pick: React.FC<{ label: string; filled: unknown; children: React.ReactNode
 // ─── Step 2: what is packed, where, how and for whom ─────────────────────────
 
 /** One carton drawn to scale: its parts by pieces, as the packing mode fills it, each with its live stock. */
-const CartonRecipe: React.FC<{ view: PackView }> = ({ view: { pack, parts, piecesPerCarton } }) => {
+const CartonRecipe: React.FC<{ view: PackView }> = ({ view: { pack, parts, tightest, piecesPerCarton } }) => {
   const inCarton = (part: PartUse) => Math.round(part.perCarton * part.piecesPerUnit * (part.share || 1));
   const later = (part: PartUse) => !part.share && pack.mode === 'WITHOUT_NIPPLE';
   return (
@@ -50,13 +50,45 @@ const CartonRecipe: React.FC<{ view: PackView }> = ({ view: { pack, parts, piece
               <strong>{PARTS[p.kind]}</strong> {p.share ? pieces(inCarton(p)) : later(p) ? 'added later' : 'not packed'}
               <div className="fx-note fx-from">{nameCode(p.name, p.code)}</div>
             </div>
-            <StockBadge quantity={p.available} unit={p.unit} />
+            <div className="fx-part-stock">
+              <StockBadge quantity={p.available} unit={p.unit} />
+              {p.cartons !== undefined && (
+                <span className={`fx-from ${p === tightest ? 'fx-warn' : 'fx-note'}`}>
+                  Enough for <strong>{cartons(p.cartons)}</strong>{p === tightest && ', the limit'}
+                </span>
+              )}
+            </div>
           </li>
         ))}
       </ul>
     </div>
   );
 };
+
+/** How many cartons the stock is good for, and the part that sets the limit. */
+const StockLimit: React.FC<{ view: PackView }> = ({ view: { stockCartons, tightest } }) => (
+  <div>
+    <div className="fx-target">Stock is enough for <strong>{cartons(stockCartons)}</strong></div>
+    {tightest && (
+      <div className="fx-note fx-from">
+        Limited by {nameCode(tightest.name, tightest.code)}: {formatNumber(tightest.available)} {tightest.unit} in stock
+        {tightest.other > 0 && <>, {formatNumber(tightest.other)} {tightest.unit} taken by the other cards</>}, {formatNumber(tightest.perCarton * tightest.share)} {tightest.unit} per CTN.
+      </div>
+    )}
+  </div>
+);
+
+/** Cartons of the item that are packed and still in the store, so nobody packs what is already there. */
+const ReadyStock: React.FC<{ readyPieces: number | null; piecesPerCarton: number; store?: string }> = ({ readyPieces, piecesPerCarton, store }) => (
+  readyPieces === null || !piecesPerCarton
+    ? <div className="fx-ready">Already packed stock could not be read. Press Refresh stock.</div>
+    : (
+      <div className="fx-ready" data-some={readyPieces > 0 || undefined} title={`${pieces(readyPieces)} in ${store}`}>
+        <InboxOutlined aria-hidden="true" />
+        <span>Already Packed (Un-dispatched): <strong>{cartons(readyPieces / piecesPerCarton)} · {gross(readyPieces / 144)}</strong></span>
+      </div>
+    )
+);
 
 export const PackSetupStep: React.FC<StepProps & { loading: boolean; onRefresh: () => void }> = ({ sheet, loading, onRefresh }) => {
   const { data, views, blocks, numberOf } = sheet;
@@ -141,8 +173,11 @@ export const PackSetupStep: React.FC<StepProps & { loading: boolean; onRefresh: 
                 <FxButton size="small" tone="error" icon={<ReloadOutlined />} onClick={() => sheet.retry(item.id)}>Retry</FxButton>
               </>
             ) : !ready ? <span className="fx-note" role="status"><LoadingOutlined /> Checking stock and open orders…</span>
-              : view.stockCartons > 0 ? <span className="fx-target">Stock is enough for <strong>{cartons(view.stockCartons)}</strong></span>
+              : view.stockCartons > 0 ? <StockLimit view={view} />
                 : <span className="fx-badge" data-tone="error"><StopOutlined /> Stock for no carton</span>}
+          {item && typeof detail === 'object' && (
+            <ReadyStock readyPieces={detail.readyPieces} piecesPerCarton={view.piecesPerCarton} store={data.stores.finished.name} />
+          )}
         </div>
       </article>
     );

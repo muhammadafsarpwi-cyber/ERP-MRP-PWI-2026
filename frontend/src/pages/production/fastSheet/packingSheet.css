@@ -27,6 +27,24 @@
 .fx-recipe li > div { flex: 1 1 130px; min-width: 0; }
 .fx-recipe li[data-out] { border-left-style: dotted; color: var(--fx-muted); }
 
+.fx-part-stock { display: grid; justify-items: end; gap: 4px; }
+
+/* Cartons already packed, right below what can still be packed. */
+.fx-ready {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border: 1px solid var(--fx-line);
+  border-radius: 18px;
+  background: var(--fx-tint);
+  color: var(--fx-muted);
+}
+.fx-ready strong { white-space: nowrap; }
+.fx-ready[data-some] { border-color: color-mix(in srgb, var(--fx-primary) 40%, var(--fx-hair)); background: var(--fx-primary-bg); color: var(--fx-text); }
+.fx-ready[data-some] > .anticon { color: var(--fx-primary-text); }
+
 @container fx (width > 1140px) {
   .fx-row[data-kind='pack'], .fx-row-head[data-kind='pack'] {
     grid-template-columns: minmax(260px, 2.4fr) 132px minmax(104px, 1fr) minmax(112px, 1fr) minmax(104px, 1fr) 150px;

@@ -64,7 +64,13 @@ export interface PackStores { spokes: PackStore; nipples: PackStore; finished: P
 export interface BatchRow {
   id: string; entryNumber: string | null; departmentId: string; shiftId: string; itemId: string; actualQuantity: number | string; remarks: string | null;
 }
-export interface PackingData { items: PackItem[]; stores: PackStores; station?: string }
+export interface PackingData {
+  items: PackItem[];
+  stores: PackStores;
+  /** Codes of the units of measure by id. */
+  units: Record<string, string>;
+  station?: string;
+}
 
 export type PartKind = 'INNER' | 'OUTER' | 'NIPPLE' | 'OTHER';
 /** A component of the active BOM. Quantities are in its base unit, the one its stock is kept in. */
@@ -80,7 +86,13 @@ export interface PackPart {
   store: PackStore;
   available: number;
 }
-export interface PackDetail { hasBom: boolean; parts: PackPart[]; orders: PackingSocChoice[] }
+export interface PackDetail {
+  hasBom: boolean;
+  parts: PackPart[];
+  orders: PackingSocChoice[];
+  /** Pieces of the finished good that are packed and not dispatched yet. Null when they could not be read. */
+  readyPieces: number | null;
+}
 /** Parts, live stock and open orders by finished good. One without an entry has not been asked for yet. */
 export type PackDetails = Record<string, PackDetail | 'loading' | 'failed'>;
 
@@ -100,12 +112,21 @@ export function findStores(rows: StoreRow[], divisionId: string): PackStores | s
 
 const PIECES_PER_UNIT: Record<string, number> = { PCS: 1, PC: 1, EA: 1, NOS: 1, GRS: 144, GROSS: 144, CTN: 1440, CARTON: 1440 };
 
+/** Stock of a part that can be packed. A piece is whole: old reversals left fractions of one in the ledger. */
+export const usableStock = (quantity: number, unit: string) => (PIECES_PER_UNIT[unit] === 1 ? Math.floor(quantity + 1e-6) : quantity);
+
+/** One line of GET /inventory/balances. */
+export interface BalanceRow { onHand?: number | string; uom?: { code?: string } | null }
+/** Everything on hand, also what is reserved for an order: it has not left the store yet. */
+export const readyStock = (rows: BalanceRow[]) =>
+  Math.max(0, rows.reduce((sum, row) => sum + Number(row.onHand ?? 0) * (PIECES_PER_UNIT[(row.uom?.code ?? 'PCS').toUpperCase()] ?? 1), 0));
+
 export interface BomLine {
   itemId: string;
   quantity: number | string;
   isActive?: boolean;
   uom?: { code?: string } | null;
-  item?: { itemCode?: string; name?: string; weightPerPiece?: number | string | null; baseUom?: { code?: string } | null } | null;
+  item?: { itemCode?: string; name?: string; weightPerPiece?: number | string | null; baseUomId?: string | null } | null;
 }
 
 /** The API tells the parts apart by the same words. */
@@ -114,12 +135,12 @@ function kindOf(code: string, name: string): PartKind {
   return has('np', 'nipple') ? 'NIPPLE' : has('inn', 'inner') ? 'INNER' : has('out', 'outer') ? 'OUTER' : 'OTHER';
 }
 
-/** A line of a packing BOM is for one carton. */
-export function partOf(line: BomLine, stores: PackStores): Omit<PackPart, 'available'> {
+/** A line of a packing BOM is for one carton. It can be in another unit than the stock of its part, which only the unit list tells. */
+export function partOf(line: BomLine, { stores, units }: Pick<PackingData, 'stores' | 'units'>): Omit<PackPart, 'available'> {
   const code = line.item?.itemCode ?? '';
   const name = line.item?.name ?? '';
   const lineUnit = (line.uom?.code ?? 'PCS').toUpperCase();
-  const unit = (line.item?.baseUom?.code ?? lineUnit).toUpperCase();
+  const unit = (units[line.item?.baseUomId ?? ''] ?? lineUnit).toUpperCase();
   const kind = kindOf(code, name);
   const from = PIECES_PER_UNIT[lineUnit];
   const to = PIECES_PER_UNIT[unit];
@@ -185,6 +206,8 @@ export interface PartUse extends PackPart {
   /** What this batch takes, and what the other open batches of the sheet take of the same part. */
   needed: number;
   other: number;
+  /** Cartons its stock is good for after the other open batches. Undefined when the mode leaves the part out. */
+  cartons?: number;
 }
 
 export interface PackView {
@@ -223,6 +246,7 @@ const SHARES: Partial<Record<PackingMode, Partial<Record<PartKind, number>>>> = 
 };
 const shareOf = (part: PackPart, mode: PackingMode) => SHARES[mode]?.[part.kind] ?? 1;
 const roomFor = (part: PartUse) => (part.available - part.other) / (part.perCarton * part.share);
+const cartonsFor = (part: PartUse) => (part.share && part.perCarton > 0 ? Math.max(0, Math.floor(roomFor(part) + 1e-6)) : undefined);
 
 /** Every batch with its figures. Posted ones keep theirs, but their parts have already left the stock. */
 export function viewPacks(packs: Pack[], data: PackingData | null, details: PackDetails): PackView[] {
@@ -247,16 +271,16 @@ export function viewPacks(packs: Pack[], data: PackingData | null, details: Pack
   });
   return drafts.map((view) => {
     const others = drafts.filter((v) => v.pack.key !== view.pack.key && !v.pack.posted);
-    const parts = view.parts.map((part) => ({
-      ...part,
-      other: round(others.flatMap((v) => v.parts).reduce((sum, p) => (p.id === part.id && p.store.id === part.store.id ? sum + p.needed : sum), 0), 4),
-    }));
+    const parts = view.parts.map((part) => {
+      const other = round(others.flatMap((v) => v.parts).reduce((sum, p) => (p.id === part.id && p.store.id === part.store.id ? sum + p.needed : sum), 0), 4);
+      return { ...part, other, cartons: cartonsFor({ ...part, other }) };
+    });
     const [tightest] = parts.filter((p) => p.share && p.perCarton > 0).sort((a, b) => roomFor(a) - roomFor(b));
     const packed = others.reduce((sum, v) => (v.item?.id === view.item?.id && v.pack.soc === view.pack.soc ? sum + v.pieces : sum), 0);
     const orderPieces = Math.max(0, (view.order?.remainingGross ?? 0) * PCS_PER_GROSS - packed);
     return {
       ...view, parts, tightest,
-      stockCartons: tightest ? Math.max(0, Math.floor(roomFor(tightest) + 1e-6)) : 0,
+      stockCartons: tightest?.cartons ?? 0,
       orderGross: round(orderPieces / PCS_PER_GROSS, 2),
       // The API allows for the same rounding.
       orderCartons: view.piecesPerCarton ? Math.floor((orderPieces + 1e-5 * PCS_PER_GROSS) / view.piecesPerCarton) : 0,

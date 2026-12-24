@@ -282,7 +282,7 @@ const FastBatchProductionEntry: React.FC = () => {
       } else {
         const stores = findStores(lookups.warehouses, divisionId);
         if (typeof stores === 'string') { setError(stores); toTop(); return; }
-        const data = await fetchPackingData(divisionId, stores);
+        const data = await fetchPackingData(divisionId, stores, lookups.uoms);
         if (sheet !== sheetRef.current) return;
         packing.open(data, same);
       }
