@@ -23,18 +23,21 @@ import { useLookups, type ShiftLk } from './entries/lookups';
 import { expectsProcessScrap } from './entries/ScrapEntryWarnings';
 import { StockBadge } from '../store/components/StoreEntrySheet';
 import {
-  MAX_ITEMS, REASON_BELOW_PCT, achievement, byUnit, defaultOvertime, downtimeLimit, isLongShift, isTouched, machineBlock,
-  minutesText, newRow, outputQuantity, ownDowntime, proratedTarget, rejectedQuantity, sheetIssues, shiftMinutes, stockState, unitTotals,
-  type DowntimeLine, type Hours, type ItemMaterials, type MachineRow, type Materials, type OutputLine, type Rows,
+  MAX_ITEMS, REASON_BELOW_PCT, achievement, byUnit, defaultOvertime, downtimeLimit, inputChoices, inputText, isLongShift, isTouched,
+  itemChoices, machineBlock, minutesText, newRow, outputQuantity, ownDowntime, pickMaterial, pickSource, pickedInputs, proratedTarget,
+  rejectedQuantity, sheetIssues, shiftMinutes, stockState, unitTotals,
+  type Catalog, type DowntimeLine, type Hours, type ItemMaterials, type MachineRow, type Materials, type OutputLine, type Rows,
   type SheetContext, type SheetMachine,
 } from './fastSheet/fastSheet.util';
 import { fastSheetVars } from './fastSheet/fastSheetTheme';
 import { DowntimePopover, RejectionPopover } from './fastSheet/MachinePopovers';
-import { FxButton, ItemSelect, Pills, QuantityInput, fillOf, type Fill } from './fastSheet/SheetControls';
+import { ChoiceSelect, FxButton, ItemSelect, Pills, QuantityInput, fillOf, type Fill } from './fastSheet/SheetControls';
 import './fastSheet/fastSheet.css';
 
 const API = '/production/batch-entries';
 const STEPS = ['Shift', 'Machines', 'Output', 'Summary'];
+/** Items the server reads the materials of in one request. */
+const MATERIALS_PER_REQUEST = 50;
 const LOAD_SHEDDING = 'Power Outage / Load Shedding';
 /** These departments are entered against customer orders, cartons or cut lengths: their pill opens that screen. */
 const OWN_SCREENS = [
@@ -107,6 +110,7 @@ const FastBatchProductionEntry: React.FC = () => {
   const [context, setContext] = useState<SheetContext | null>(null);
   const [rows, setRows] = useState<Rows>({});
   const [materials, setMaterials] = useState<Materials>({});
+  const [catalog, setCatalog] = useState<Catalog>({});
   const [attempted, setAttempted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -251,6 +255,7 @@ const FastBatchProductionEntry: React.FC = () => {
       if (sheet === sheetRef.current) {
         const found = itemIds.map((id) => [id, data.find((m) => m.itemId === id) ?? 'failed'] as const);
         setMaterials((all) => ({ ...all, ...Object.fromEntries(found) }));
+        setCatalog((all) => ({ ...all, ...Object.fromEntries(data.map((m) => [m.itemId, m])) }));
       }
     } catch {
       if (sheet === sheetRef.current) mark('failed');
@@ -262,6 +267,16 @@ const FastBatchProductionEntry: React.FC = () => {
     const needed = new Set(active.flatMap((m) => rows[m.id].lines.map((l) => l.itemId)).filter((id): id is string => Boolean(id)));
     void loadMaterials([...needed].filter((id) => !materials[id]));
   }, [active, rows, materials, loadMaterials]);
+
+  /** The pickers offer every material of the department. Those are read when a picker is first opened. */
+  const loadChoices = () => {
+    const missing = items.map((i) => i.id).filter((id) => !materials[id] || materials[id] === 'failed');
+    for (let i = 0; i < missing.length; i += MATERIALS_PER_REQUEST) void loadMaterials(missing.slice(i, i + MATERIALS_PER_REQUEST));
+  };
+  // Only offered in full: which item a material leads to depends on all of them.
+  const choicesReady = items.every((i) => catalog[i.id]);
+  const noChoices = items.some((i) => materials[i.id] === 'loading') ? 'Loading materials…'
+    : choicesReady ? 'No input material is mapped to these items.' : 'Materials could not be loaded. Close the list and open it again.';
 
   const failedItems = Object.keys(materials).filter((id) => materials[id] === 'failed');
   const blocks = useMemo(() => Object.fromEntries(
@@ -285,8 +300,18 @@ const FastBatchProductionEntry: React.FC = () => {
     return [...new Set(names.filter((n) => n.length > 2))].map((value) => ({ value }));
   }, [machines, lookups, contextDepartmentId]);
 
-  const setLine = (id: string, index: number, patch: Partial<OutputLine>) =>
-    patchRow(id, { lines: rows[id].lines.map((l, i) => (i === index ? { ...l, ...patch } : l)) });
+  const setLine = (id: string, index: number, patch: Partial<OutputLine>) => patchRow(id, {
+    // The item decides the material and its store.
+    ...(index === 0 && patch.itemId && { source: undefined, material: undefined }),
+    lines: rows[id].lines.map((l, i) => (i === index ? { ...l, ...patch } : l)),
+  });
+
+  /** After another material or source was picked: the stock on the card is read again at once. */
+  const applyPick = (id: string, patch: Partial<MachineRow>) => {
+    if (!patch.lines) return;
+    patchRow(id, patch);
+    if (patch.lines[0].itemId) void loadMaterials([patch.lines[0].itemId]);
+  };
 
   /** Enter and the arrow keys walk down the output column, as in a spreadsheet. */
   const moveInColumn = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -467,7 +492,11 @@ const FastBatchProductionEntry: React.FC = () => {
     const target = proratedTarget(machine, row, hours);
     const block = blocks[machine.id];
     const stock = stockState(line.itemId, materials);
-    const state = machine.entries.length ? 'locked' : !row.active ? 'idle' : !block ? 'ready' : stock === 'loading' ? 'checking' : 'blocked';
+    const picked = pickedInputs(row, catalog);
+    const choices = inputChoices(items, catalog, picked.source?.value);
+    // Nothing is missing yet while the first answer is on its way.
+    const inputFill = (choice: unknown) => (!choice && line.itemId && stock === 'loading' ? undefined : fillOf(choice));
+    const state = machine.entries.length ? 'locked' : !row.active ? 'idle' : !block ? 'ready' : line.itemId && stock === 'loading' ? 'checking' : 'blocked';
     return (
       <article key={machine.id} className="fx-machine" data-state={state} aria-label={machine.machineCode}>
         <div className="fx-machine-head">
@@ -495,30 +524,43 @@ const FastBatchProductionEntry: React.FC = () => {
           </dl>
         ) : (
           <>
-            <div data-fill={row.active ? fillOf(line.itemId) : undefined}>
-              <ItemSelect label={`${machine.machineCode} item`} items={items} value={line.itemId} disabled={!row.active}
+            <div className="fx-pick" data-fill={row.active ? fillOf(line.itemId) : undefined}>
+              <span className="fx-label">Item made</span>
+              <ItemSelect label={`${machine.machineCode} item`} value={line.itemId} disabled={!row.active}
+                items={itemChoices(row, items, catalog)}
                 onChange={(itemId) => setLine(machine.id, 0, { itemId })} />
             </div>
             {row.active && (
-              <dl>
-                <dt>Target</dt>
-                <dd>{target ? `${formatNumber(target.quantity)} ${target.uom}` : 'Not set'}</dd>
-                {found && typeof found !== 'string' && found.inputs.map((input) => (
-                  <React.Fragment key={`${input.itemId}-${input.store?.id}`}>
-                    <dt>Input</dt>
-                    <dd>{nameCode(input.name, input.itemCode)}</dd>
-                    <dt>{input.store?.name ?? 'No store linked'}</dt>
-                    <dd>
+              <>
+                <div className="fx-pick" data-fill={inputFill(picked.material)}>
+                  <span className="fx-label">Input material</span>
+                  <ChoiceSelect label={`${machine.machineCode} input material`} placeholder="Select input material"
+                    value={picked.material?.value} current={picked.material} options={choicesReady ? choices.materials : []}
+                    empty={noChoices} onOpen={loadChoices}
+                    onChange={(value) => applyPick(machine.id, pickMaterial(machine, row, items, catalog, value))} />
+                </div>
+                <div className="fx-pick" data-fill={inputFill(picked.source)}>
+                  <span className="fx-label">Source store / department</span>
+                  <ChoiceSelect label={`${machine.machineCode} source store`} placeholder="Select source store"
+                    value={picked.source?.value} current={picked.source} options={choicesReady ? choices.sources : []}
+                    empty={noChoices} onOpen={loadChoices}
+                    onChange={(value) => applyPick(machine.id, pickSource(machine, row, items, catalog, value))} />
+                </div>
+                {state === 'blocked' && <p className="fx-note fx-bad" role="status">{block}</p>}
+                <div className="fx-machine-foot">
+                  <span className="fx-target">Target: <strong>{target ? `${formatNumber(target.quantity)} ${target.uom}` : 'Not set'}</strong></span>
+                  {stock === 'loading' && line.itemId && <span className="fx-note"><LoadingOutlined /> Checking stock…</span>}
+                  {found && typeof found !== 'string' && found.inputs.map((input) => (
+                    <span className="fx-stock" key={`${input.itemId}-${input.store?.id}`}>
+                      {found.inputs.length > 1 && <span className="fx-note">[{input.itemCode}]</span>}
                       {input.available > 0
                         ? <StockBadge quantity={input.available} unit={input.uom} />
                         : <span className="fx-badge" data-tone="error"><StopOutlined /> No Input Stock</span>}
-                    </dd>
-                  </React.Fragment>
-                ))}
-              </dl>
+                    </span>
+                  ))}
+                </div>
+              </>
             )}
-            {row.active && stock === 'loading' && line.itemId && <p className="fx-note"><LoadingOutlined /> Checking input stock…</p>}
-            {state === 'blocked' && <p className="fx-note fx-bad" role="status">{block}</p>}
           </>
         )}
       </article>
@@ -528,7 +570,7 @@ const FastBatchProductionEntry: React.FC = () => {
   const machinesStep = (
     <section aria-label="Machines" style={{ display: 'grid', gap: token.margin }}>
       <div className="fx-bar">
-        <p className="fx-note">Check the item on each machine and turn off the ones that did not run.</p>
+        <p className="fx-note">Check the item and input material on each machine and turn off the ones that did not run. Another material or source also changes the item.</p>
         {failedItems.length > 0 && (
           <FxButton size="small" tone="error" icon={<ReloadOutlined />} onClick={() => void loadMaterials(failedItems)}>Retry stock check</FxButton>
         )}
@@ -568,31 +610,34 @@ const FastBatchProductionEntry: React.FC = () => {
           <span className="fx-label">Item and output</span>
           {row.lines.map((line, i) => (
             // eslint-disable-next-line react/no-array-index-key
-            <div className="fx-line" key={i}>
-              <div className="fx-item" data-fill={fillOf(line.itemId)}>
-                <ItemSelect label={`${machine.machineCode} item ${i + 1}`} value={line.itemId}
-                  items={i === 0 ? items : items.filter((item) => item.uom === unit)}
-                  onChange={(itemId) => setLine(machine.id, i, { itemId })} />
-              </div>
-              <span className="fx-output" data-fill={fillOf(line.quantity !== null)}>
-                <QuantityInput aria-label={`${machine.machineCode} output ${i + 1}`} placeholder="Output" unit={unit} value={line.quantity}
-                  onChange={(quantity) => setLine(machine.id, i, { quantity })} onKeyDown={moveInColumn} />
-              </span>
-              <span className="fx-note">{unit}</span>
-              {i === 0
-                ? row.lines.length < MAX_ITEMS && (
-                    <button type="button" className="fx-icon-btn" title="Add another item" aria-label={`Add another item on ${machine.machineCode}`}
-                      onClick={() => patchRow(machine.id, { lines: [...row.lines, { quantity: null }] })}>
-                      <PlusOutlined />
+            <React.Fragment key={i}>
+              <div className="fx-line">
+                <div className="fx-item" data-fill={fillOf(line.itemId)}>
+                  <ItemSelect label={`${machine.machineCode} item ${i + 1}`} value={line.itemId}
+                    items={i === 0 ? itemChoices(row, items, catalog) : items.filter((item) => item.uom === unit)}
+                    onChange={(itemId) => setLine(machine.id, i, { itemId })} />
+                </div>
+                <span className="fx-output" data-fill={fillOf(line.quantity !== null)}>
+                  <QuantityInput aria-label={`${machine.machineCode} output ${i + 1}`} placeholder="Output" unit={unit} value={line.quantity}
+                    onChange={(quantity) => setLine(machine.id, i, { quantity })} onKeyDown={moveInColumn} />
+                </span>
+                <span className="fx-note">{unit}</span>
+                {i === 0
+                  ? row.lines.length < MAX_ITEMS && (
+                      <button type="button" className="fx-icon-btn" title="Add another item" aria-label={`Add another item on ${machine.machineCode}`}
+                        onClick={() => patchRow(machine.id, { lines: [...row.lines, { quantity: null }] })}>
+                        <PlusOutlined />
+                      </button>
+                    )
+                  : (
+                    <button type="button" className="fx-icon-btn" title="Remove item" aria-label={`Remove item ${i + 1} on ${machine.machineCode}`}
+                      onClick={() => patchRow(machine.id, { lines: row.lines.filter((_, n) => n !== i) })}>
+                      <DeleteOutlined />
                     </button>
-                  )
-                : (
-                  <button type="button" className="fx-icon-btn" title="Remove item" aria-label={`Remove item ${i + 1} on ${machine.machineCode}`}
-                    onClick={() => patchRow(machine.id, { lines: row.lines.filter((_, n) => n !== i) })}>
-                    <DeleteOutlined />
-                  </button>
-                )}
-            </div>
+                  )}
+              </div>
+              {line.itemId && catalog[line.itemId]?.inputs.length > 0 && <p className="fx-note fx-from">Input: {inputText(catalog[line.itemId])}</p>}
+            </React.Fragment>
           ))}
         </div>
         <div className="fx-cell" data-cell="operator">
@@ -691,11 +736,12 @@ const FastBatchProductionEntry: React.FC = () => {
                 <tr key={m.id}>
                   <td data-label="Machine"><strong>{m.machineCode}</strong></td>
                   <td data-label="Item">
-                    {row.lines.map((l) => {
-                      const item = items.find((i) => i.id === l.itemId);
+                    {row.lines.map((l, i) => {
+                      const item = items.find((x) => x.id === l.itemId);
                       return (
-                        <div key={l.itemId}>
+                        <div key={l.itemId ?? i}>
                           {nameCode(item?.name, item?.itemCode)}{row.lines.length > 1 && `: ${formatNumber(l.quantity)} ${unit}`}
+                          {l.itemId && catalog[l.itemId]?.inputs.length > 0 && <div className="fx-note fx-from">Input: {inputText(catalog[l.itemId])}</div>}
                         </div>
                       );
                     })}

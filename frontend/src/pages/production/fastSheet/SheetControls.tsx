@@ -3,7 +3,7 @@ import { InputNumber, Select, type InputNumberProps } from 'antd';
 import { ExportOutlined, LoadingOutlined } from '@ant-design/icons';
 import { nameCode } from '../../../components/sales/SheetGuide';
 import { formatDecimalInput } from '../../../utils/numberFormat';
-import type { SheetItem } from './fastSheet.util';
+import type { Choice, SheetItem } from './fastSheet.util';
 
 type FxButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   tone?: 'primary' | 'slate' | 'success' | 'warning' | 'error';
@@ -59,15 +59,44 @@ export function Pills<T extends string>({ label, options, value, size, disabled,
 export type Fill = 'empty' | 'filled' | undefined;
 export const fillOf = (filled: unknown): Fill => (filled ? 'filled' : 'empty');
 
+interface ChoiceSelectProps {
+  label: string;
+  placeholder: string;
+  options: Choice[];
+  /** Shown as the value while `options` does not hold it, e.g. before the list is loaded. */
+  current?: Choice;
+  value?: string;
+  disabled?: boolean;
+  empty?: string;
+  onOpen?: () => void;
+  onChange: (value: string) => void;
+}
+
+/** Picker for anything with a name and a code. When space is short the name is cut, never the code. */
+export const ChoiceSelect: React.FC<ChoiceSelectProps> = ({ label, placeholder, options, current, value, disabled, empty, onOpen, onChange }) => (
+  <Select
+    aria-label={label} placeholder={placeholder} showSearch optionFilterProp="label" popupMatchSelectWidth={false}
+    value={value} disabled={disabled} notFoundContent={empty}
+    onChange={onChange} onOpenChange={(open) => { if (open) onOpen?.(); }}
+    options={options.map((o) => ({ value: o.value, label: nameCode(o.name, o.code), note: o.note }))}
+    labelRender={(selected) => {
+      const picked = options.find((o) => o.value === selected.value) ?? current;
+      return picked ? (
+        <span className="fx-choice" title={nameCode(picked.name, picked.code)}>
+          <span className="fx-choice-name">{picked.name}</span>{picked.code && <span>· [{picked.code}]</span>}
+        </span>
+      ) : selected.label;
+    }}
+    optionRender={(option) => (option.data.note
+      ? <span className="fx-option"><span>{option.label}</span><span>{option.data.note}</span></span> : option.label)}
+  />
+);
+
 /** Item picker: name first, then the code. */
 export const ItemSelect: React.FC<{
   label: string; items: SheetItem[]; value?: string; disabled?: boolean; onChange: (itemId: string) => void;
-}> = ({ label, items, value, disabled, onChange }) => (
-  <Select
-    aria-label={label} placeholder="Select item" showSearch optionFilterProp="label" popupMatchSelectWidth={false}
-    value={value} disabled={disabled} onChange={onChange}
-    options={items.map((i) => ({ value: i.id, label: nameCode(i.name, i.itemCode) }))}
-  />
+}> = ({ items, ...props }) => (
+  <ChoiceSelect {...props} placeholder="Select item" options={items.map((i) => ({ value: i.id, name: i.name, code: i.itemCode }))} />
 );
 
 /** Quantity field without spinner arrows. Pieces are whole numbers. */

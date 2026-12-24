@@ -280,7 +280,8 @@
 .fx-strip > :last-child { margin-left: auto; }
 
 /* ── Step 2 ── */
-.fx-fleet { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 20px; }
+/* As many cards as fit at 340px, but never more than four in a row. */
+.fx-fleet { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(min(100%, 340px), (100% - 60px) / 4), 1fr)); gap: 20px; }
 .fx-machine {
   display: flex;
   flex-direction: column;
@@ -304,7 +305,30 @@
 .fx-machine[data-state='idle'] { --state: var(--fx-line); }
 .fx-machine:is([data-state='idle'], [data-state='locked']) { background: color-mix(in srgb, var(--fx-tint) 80%, transparent); box-shadow: none; }
 .fx-machine .ant-select { width: 100%; }
-.fx-machine-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.fx-machine-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+/* The column may shrink below its content, so a long value is cut instead of widening the card. */
+.fx-pick { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+/* The foot stays at the bottom edge, so targets and stock line up across a row of cards. */
+.fx-machine-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid var(--fx-hair);
+}
+.fx-target { color: var(--fx-muted); white-space: nowrap; }
+.fx-target strong { color: var(--fx-text); font-weight: 700; }
+.fx-stock { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; }
+/* A picked name with its code: the name is cut when space is short, the code stays whole. */
+.fx-choice { display: flex; gap: 4px; min-width: 0; }
+.fx-choice > span { flex: none; white-space: nowrap; }
+.fx-choice > .fx-choice-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* In the open list, outside the sheet: the stock sits at the right edge. */
+.fx-option { display: flex; justify-content: space-between; gap: 24px; font-variant-numeric: tabular-nums; }
 .fx-code { font-size: 18px; font-weight: 700; line-height: 1.3; }
 .fx-machine dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; margin: 0; }
 .fx-machine dt { color: var(--fx-muted); }
@@ -348,6 +372,7 @@
 .fx-line .ant-input-number { width: 100%; }
 .fx-output .ant-input-number-input, .fx-qty .ant-input-number-input { text-align: center; font-variant-numeric: tabular-nums; }
 .fx-output .ant-input-number-input { font-size: 16px; font-weight: 700; }
+.fx-from { font-size: var(--fx-small); overflow-wrap: break-word; }
 .fx-reached { font-size: 16px; font-weight: 700; }
 .fx-meter { height: 5px; overflow: hidden; border-radius: 3px; background: var(--fx-hair); }
 .fx-meter > span { display: block; height: 100%; border-radius: inherit; background: var(--fx-success); }

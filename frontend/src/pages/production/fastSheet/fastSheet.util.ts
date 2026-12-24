@@ -1,3 +1,4 @@
+import { nameCode } from '../../../components/sales/SheetGuide';
 import { formatNumber } from '../../../utils/numberFormat';
 import { checkProductionScrap, productionQtyToKg } from '../entries/ScrapEntryWarnings';
 
@@ -40,6 +41,9 @@ export interface MachineRow {
   active: boolean;
   /** The first line is the machine's main item: rejection is recorded against it. */
   lines: OutputLine[];
+  /** Source and input material picked while it is still open which item they lead to. */
+  source?: string;
+  material?: string;
   operator: string;
   rejections: RejectionLine[];
   /** The operator said there was none, as opposed to not having answered yet. */
@@ -51,6 +55,8 @@ export interface MachineRow {
 export type Rows = Record<string, MachineRow>;
 /** Materials by item id. An item without an entry has not been asked for yet. */
 export type Materials = Record<string, ItemMaterials | 'loading' | 'failed'>;
+/** The last good answer per item, so names and stores stay readable while the stock is read again. */
+export type Catalog = Record<string, ItemMaterials>;
 
 export const MAX_ITEMS = 4;
 export const MAX_REJECTIONS = 4;
@@ -119,7 +125,10 @@ export function stockState(itemId: string | undefined, materials: Materials): St
 /** Why a machine cannot be entered at all. Empty when it can. */
 export function machineBlock(machine: SheetMachine, row: MachineRow, items: SheetItem[], materials: Materials): string | null {
   const itemId = row.lines[0]?.itemId;
-  if (!itemId) return 'Select the item this machine ran.';
+  if (!itemId) {
+    return row.material ? 'Select the item made from this material.'
+      : row.source ? 'Select the input material.' : 'Select the item this machine ran.';
+  }
   if (!machine.targets[itemId]) return 'No machine target covers this item. Add one in Machine Targets or pick another item.';
   const unit = items.find((i) => i.id === itemId)?.uom;
   const targetUnit = machine.targets[itemId].uom;
@@ -133,6 +142,90 @@ export function machineBlock(machine: SheetMachine, row: MachineRow, items: Shee
     case 'none': return 'No input stock. Receive material, pick another item or set the machine to Idle.';
     default: return null;
   }
+}
+
+// ─── Input material and source store ─────────────────────────────────────────
+
+/*
+ * Posting draws the material that is mapped to the item, from the store of the
+ * department that makes it. So a source and a material are chosen by moving to
+ * the item made from them: what the card shows is always what will be posted.
+ */
+
+export interface Choice { value: string; name: string; code?: string; note?: string }
+
+const distinct = (values: string[]) => [...new Set(values)].sort();
+/** An item made from two strips needs both: together they are one choice. */
+const materialKey = (found: ItemMaterials) => distinct(found.inputs.map((i) => i.itemId)).join('|');
+const sourceKey = (found: ItemMaterials) => distinct(found.inputs.map((i) => i.store?.id ?? '')).join('|');
+
+const toChoice = (value: string, parts: Array<{ name: string; code: string }>, note?: string): Choice => (parts.length === 1
+  ? { value, ...parts[0], note } : { value, name: parts.map((p) => nameCode(p.name, p.code)).join(' + '), note });
+
+const sourceChoice = (found: ItemMaterials): Choice => {
+  const stores = new Map(found.inputs.map((i) => [i.store?.id ?? '', i.store ?? { name: 'No store linked', code: '' }]));
+  return toChoice(sourceKey(found), [...stores.values()].map(({ name, code }) => ({ name, code })));
+};
+const materialChoice = (found: ItemMaterials): Choice => toChoice(
+  materialKey(found), found.inputs.map((i) => ({ name: i.name, code: i.itemCode })),
+  found.inputs.map((i) => `${formatNumber(i.available)} ${i.uom}`).join(' + '),
+);
+
+/** What a machine draws on now: from its item, else what was picked so far. */
+export function pickedInputs(row: MachineRow, catalog: Catalog): { source?: Choice; material?: Choice } {
+  const all = Object.values(catalog).filter((f) => f.inputs.length);
+  const itemId = row.lines[0]?.itemId;
+  const found = itemId ? all.find((f) => f.itemId === itemId) : all.find((f) => materialKey(f) === row.material);
+  if (found) return { source: sourceChoice(found), material: materialChoice(found) };
+  const source = itemId ? undefined : all.find((f) => sourceKey(f) === row.source);
+  return { source: source && sourceChoice(source) };
+}
+
+/** Sources of the department's items, and the materials of one source (of every source when none is picked). */
+export function inputChoices(items: SheetItem[], catalog: Catalog, source?: string): { sources: Choice[]; materials: Choice[] } {
+  const found = items.map((i) => catalog[i.id]).filter((f) => f?.inputs.length);
+  const unique = (choices: Choice[]) => [...new Map(choices.map((c) => [c.value, c])).values()].sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    sources: unique(found.map(sourceChoice)),
+    materials: unique(found.filter((f) => !source || sourceKey(f) === source).map(materialChoice)),
+  };
+}
+
+const itemsMadeFrom = (items: SheetItem[], catalog: Catalog, material: string) =>
+  items.filter((i) => catalog[i.id]?.inputs.length && materialKey(catalog[i.id]) === material);
+
+/** The items a machine can still be set to: all of them, or while its item is open only those that fit what was picked. */
+export function itemChoices(row: MachineRow, items: SheetItem[], catalog: Catalog): SheetItem[] {
+  if (row.lines[0]?.itemId) return items;
+  if (row.material) return itemsMadeFrom(items, catalog, row.material);
+  return row.source ? items.filter((i) => catalog[i.id]?.inputs.length && sourceKey(catalog[i.id]) === row.source) : items;
+}
+
+const withItem = (row: MachineRow, itemId: string | undefined, picked: Pick<MachineRow, 'source' | 'material'> = {}): Partial<MachineRow> => ({
+  source: picked.source, material: picked.material, lines: row.lines.map((line, i) => (i === 0 ? { ...line, itemId } : line)),
+});
+
+/** Moves a machine to another material. Its item follows when only one is made from it, else it has to be picked. */
+export function pickMaterial(machine: SheetMachine, row: MachineRow, items: SheetItem[], catalog: Catalog, material: string): Partial<MachineRow> {
+  const made = itemsMadeFrom(items, catalog, material);
+  if (made.some((i) => i.id === row.lines[0].itemId)) return {};
+  const covered = made.filter((i) => machine.targets[i.id]);
+  const options = covered.length ? covered : made;
+  return options.length === 1 ? withItem(row, options[0].id) : withItem(row, undefined, { material, source: made[0] && sourceKey(catalog[made[0].id]) });
+}
+
+/** Moves a machine to another source. The material has to be picked again unless that source has only one. */
+export function pickSource(machine: SheetMachine, row: MachineRow, items: SheetItem[], catalog: Catalog, source: string): Partial<MachineRow> {
+  if (pickedInputs(row, catalog).source?.value === source) return {};
+  const { materials } = inputChoices(items, catalog, source);
+  return materials.length === 1 ? pickMaterial(machine, row, items, catalog, materials[0].value) : withItem(row, undefined, { source });
+}
+
+/** "250*17 Outer Straight · [WIP-ST-011] from ST Straightener Department" */
+export function inputText(found?: ItemMaterials): string {
+  if (!found?.inputs.length) return '';
+  const stores = [...new Set(found.inputs.map((i) => i.store?.name ?? 'no store'))];
+  return `${found.inputs.map((i) => nameCode(i.name, i.itemCode)).join(' + ')} from ${stores.join(' + ')}`;
 }
 
 // ─── The whole sheet ─────────────────────────────────────────────────────────
