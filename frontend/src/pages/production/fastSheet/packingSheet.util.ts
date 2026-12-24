@@ -16,24 +16,23 @@ import type { Choice, Hours } from './fastSheet.util';
 export const isSpokePacking = (departmentName: string) => /spoke.*pack/i.test(departmentName);
 
 export type PackingMode = 'FULL_SET' | 'INNER_ONLY' | 'OUTER_ONLY' | 'WITHOUT_NIPPLE';
-export const MODES: Array<{ value: PackingMode; label: string; title: string }> = [
-  { value: 'FULL_SET', label: 'Full Set', title: 'Inner and outer spokes with nipples' },
-  { value: 'INNER_ONLY', label: 'Only Inner Packing', title: 'Inner spokes only, with nipples' },
-  { value: 'OUTER_ONLY', label: 'Only Outer Packing', title: 'Outer spokes only, with nipples' },
-  { value: 'WITHOUT_NIPPLE', label: 'Without Nipple', title: 'Spokes now, nipples added later in Daily Packing Entry' },
+export const MODES: Array<{ value: PackingMode; label: string; title: string; packed: string }> = [
+  { value: 'FULL_SET', label: 'Full Set', title: 'Inner and outer spokes with nipples', packed: 'Inner, Outer & Nipple Complete' },
+  { value: 'INNER_ONLY', label: 'Only Inner Packing', title: 'Inner spokes only, with nipples', packed: 'Only Inner Spoke' },
+  { value: 'OUTER_ONLY', label: 'Only Outer Packing', title: 'Outer spokes only, with nipples', packed: 'Only Outer Spoke' },
+  {
+    value: 'WITHOUT_NIPPLE', label: 'Without Nipple', title: 'Spokes now, nipples added later in Daily Packing Entry',
+    packed: 'Inner & Outer (Without Nipple)',
+  },
 ];
 export const modeLabel = (mode: PackingMode) => MODES.find((m) => m.value === mode)?.label ?? mode;
 
-export const STATIONS: Choice[] = [
-  { value: 'Spoke Boxing & Nipple Station A', name: 'Spoke Boxing & Nipple Station', code: 'A' },
-  { value: 'Hand Packing Line', name: 'Hand Packing Line' },
-  { value: 'Hand Packing Line 01 (8-Worker Chain)', name: 'Hand Packing Line (8-Worker Chain)', code: '01' },
-  { value: 'Line 2 - Manual Assembly', name: 'Manual Assembly', code: 'Line 2' },
-  { value: 'Export Packing Line 3', name: 'Export Packing Line', code: '3' },
-];
+/** Every batch is recorded at this station, the default of Daily Packing Entry. The sheet does not ask for it. */
+const STATION = 'Spoke Boxing & Nipple Station A';
 
+const PLAIN_BAG = 'Plain White Poly Bag (Without Sticker)';
 const STYLES = [
-  'CS Packing', 'MH Packing', 'OEM Packing', 'White Poly Bag with Brand Sticker', 'Plain White Poly Bag (Without Sticker)',
+  'CS Packing', 'MH Packing', 'OEM Packing', 'White Poly Bag with Brand Sticker', PLAIN_BAG,
   'Transparent Poly Bag with Barcode', 'Customer Branded Printed Bag', 'Brown Export Master Carton',
 ];
 /** An old name of OEM Packing that some browsers still have saved. */
@@ -69,7 +68,6 @@ export interface PackingData {
   stores: PackStores;
   /** Codes of the units of measure by id. */
   units: Record<string, string>;
-  station?: string;
 }
 
 export type PartKind = 'INNER' | 'OUTER' | 'NIPPLE' | 'OTHER';
@@ -168,9 +166,6 @@ export function packingShifts<T extends { id: string }>(own: T[], all: T[], batc
 
 const tagOf = (row: BatchRow, name: string) => row.remarks?.match(new RegExp(`\\b${name}:\\s*([^|\\]\\r\\n]+)`, 'i'))?.[1].trim();
 
-/** The station of the newest batch: most days it stays the same. */
-export const lastStation = (rows: BatchRow[]) => rows.map((r) => tagOf(r, 'Line')).find((line) => STATIONS.some((s) => s.value === line));
-
 /** The highest number used this year. Batches split later, such as PKG-2026-0001-A, keep their number. */
 export const lastBatchNumber = (rows: BatchRow[], year: string) => rows.reduce((highest, row) => {
   const found = tagOf(row, 'Batch')?.match(/^PKG-(\d{4})-(\d+)/);
@@ -185,10 +180,9 @@ export const isSameBatch = (row: BatchRow, sent: SentBatch) =>
 
 // ─── One batch ───────────────────────────────────────────────────────────────
 
-/** One item packed one way at one station. The API posts each of these as its own packing batch. */
+/** One item packed one way. The API posts each of these as its own packing batch. */
 export interface Pack {
   key: number;
-  station?: string;
   itemId?: string;
   /** Name of the customer, or SAFETY_STOCK. */
   customer: string;
@@ -232,10 +226,9 @@ export interface PackView {
 const round = (value: number, dp: number) => Number(value.toFixed(dp));
 export const packsText = (count: number) => `${formatNumber(count)} ${count === 1 ? 'batch' : 'batches'}`;
 export const itemText = (item?: PackItem) => nameCode(item?.name, item?.itemCode);
-export const stationText = (value?: string) => {
-  const station = STATIONS.find((s) => s.value === value);
-  return station ? nameCode(station.name, station.code) : value ?? '';
-};
+/** The packing of a batch in words: its mode, then its style. Empty until the style is selected. */
+export const packingText = ({ mode, style }: Pack) => (
+  style ? `${MODES.find((m) => m.value === mode)!.packed} — ${style === PLAIN_BAG ? 'White Poly Bag Packing' : style}` : '');
 export const customerText = (customer: string) => (customer === SAFETY_STOCK ? 'Safety Stock' : customer);
 const customerOf = (order: PackingSocChoice) => order.customer.trim();
 
@@ -314,7 +307,6 @@ const MODE_NEEDS: Partial<Record<PackingMode, PartKind>> = { INNER_ONLY: 'INNER'
 
 /** Step 2: what a batch still needs before its cartons can be typed. */
 export function setupIssue({ pack, item, detail, parts, tightest, stockCartons, order, orderCartons }: PackView): string | null {
-  if (!pack.station) return 'Select the packing station.';
   if (!item) return 'Select the finished good.';
   if (!detail || detail === 'loading') return 'Stock and open orders are still being checked.';
   if (detail === 'failed') return 'Stock and open orders could not be checked. Try again.';
@@ -397,8 +389,10 @@ export function packPayload(view: PackView, run: PackRun, stores: PackStores, ba
     packingMode: mode,
   };
   const single = mode === 'OUTER_ONLY' ? ' | ONLY_OUTER' : mode === 'INNER_ONLY' ? ' | ONLY_INNER' : '';
+  // The API reads "Without Nipple" anywhere in the remarks as nipples still missing. It drops this part once they are
+  // added, so the packing in words stands inside it. A part of its own would stay behind.
   const pending = nipple && mode === 'WITHOUT_NIPPLE'
-    ? ` | Status: WITHOUT_NIPPLE | Without Nipple: ${nipple.code} (${nippleGross} GRS) | Pending Nipple: ${nipple.code} (${nippleGross} GRS / ${nipplePieces} PCS)` : '';
+    ? ` | Status: WITHOUT_NIPPLE | Without Nipple: ${nipple.code} (${nippleGross} GRS), packed as ${packingText(pack)} | Pending Nipple: ${nipple.code} (${nippleGross} GRS / ${nipplePieces} PCS)` : '';
   return {
     ...line,
     divisionId: run.division.id,
@@ -422,8 +416,8 @@ export function packPayload(view: PackView, run: PackRun, stores: PackStores, ba
     componentWarehouses: parts.filter((p) => p.share).map((p) => ({ itemId: p.id, warehouseId: p.store.id })),
     componentRejections: [],
     remarks: `[HAND PACKING] Batch: ${batchNo} | Division: ${run.division.name} | DivCode: ${run.division.divisionCode} | SOC: ${soc} | Customer: ${pack.customer}`
-      + ` | Style: ${pack.style} | Line: ${pack.station} | OT: ${run.overtimeHours}h | Cartons: ${pack.cartons} (${gross} Gross / ${pieces} PCS)`
-      + ` | Weight: ${weightKg} KG | SpokePackingMode: ${mode}${nipple ? ` | NippleCode: ${nipple.code}` : ''}${pending}${single}`,
+      + ` | Style: ${pack.style} | Line: ${STATION} | OT: ${run.overtimeHours}h | Cartons: ${pack.cartons} (${gross} Gross / ${pieces} PCS)`
+      + ` | Weight: ${weightKg} KG | SpokePackingMode: ${mode}${pending ? '' : ` | Packing: ${packingText(pack)}`}${nipple ? ` | NippleCode: ${nipple.code}` : ''}${pending}${single}`,
     items: [{
       ...line, lineNumber: 1,
       remarks: `${pack.cartons} Cartons (${gross} Gross) — Customer: ${pack.customer} (SOC: ${soc}) | OT: ${run.overtimeHours}h${single}`,

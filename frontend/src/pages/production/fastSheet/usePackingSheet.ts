@@ -5,7 +5,7 @@ import { formatApiError } from '../../../utils/apiError';
 import type { PackingSocChoice } from '../packing/HandPackingEntry';
 import type { Hours } from './fastSheet.util';
 import {
-  SAFETY_STOCK, batchName, isSameBatch, itemText, lastBatchNumber, lastStation, packIssues, packPayload, packTotals, partOf, readyStock, setupIssue,
+  SAFETY_STOCK, batchName, isSameBatch, itemText, lastBatchNumber, packIssues, packPayload, packTotals, partOf, readyStock, setupIssue,
   usableStock, viewPacks, type BalanceRow, type BatchRow, type BomLine, type Pack, type PackDetail, type PackDetails, type PackItem, type PackRun, type PackStores, type PackingData,
   type SentBatch,
 } from './packingSheet.util';
@@ -24,15 +24,10 @@ export const fetchNewestBatches = async (): Promise<BatchRow[]> => (await live<{
 /** Spoke finished goods. Nipples are finished goods too, but they have their own department. */
 export async function fetchPackingData(divisionId: string, stores: PackStores, uoms: Array<{ id: string; code: string }>): Promise<PackingData> {
   type Row = PackItem & { status?: string; isActive?: boolean; divisionId?: string | null };
-  const [items, batches] = await Promise.all([
-    live<{ data?: Row[] }>('/master-data/items', { itemType: 'FINISHED_GOOD', limit: 1000 }),
-    // Only used to preset the station.
-    fetchNewestBatches().catch(() => []),
-  ]);
+  const items = await live<{ data?: Row[] }>('/master-data/items', { itemType: 'FINISHED_GOOD', limit: 1000 });
   return {
     stores,
     units: Object.fromEntries(uoms.map((u) => [u.id, u.code])),
-    station: lastStation(batches),
     items: (items.data ?? [])
       .filter((i) => i.divisionId === divisionId && i.isActive !== false && (i.status ?? 'ACTIVE') === 'ACTIVE' && !/(^|-)NP-/i.test(i.itemCode))
       .map(({ id, itemCode, name, packagingSize }) => ({ id, itemCode, name, packagingSize: Number(packagingSize) || 0 }))
@@ -104,17 +99,15 @@ export function usePackingSheet() {
     setDetails({});
     setPacks((all) => {
       const kept = keepPosted ? all : all.filter((p) => !p.posted);
-      return kept.length ? kept : [newPack({ station: loaded.station })];
+      return kept.length ? kept : [newPack({})];
     });
   };
   const reset = () => { setPacks([]); setUnclear(undefined); };
 
-  /** The next batch comes from the same station. With `from` it is the same item and packing, for another order. */
+  /** The next batch keeps the packing style. With `from` it is the same item and packing, for another order. */
   const add = (from?: Pack) => setPacks((all) => {
     const source = from ?? all[all.length - 1];
-    const pack = newPack({
-      station: source?.station ?? data?.station, style: source?.style, ...(from && { itemId: from.itemId, mode: from.mode }),
-    });
+    const pack = newPack({ style: source?.style, ...(from && { itemId: from.itemId, mode: from.mode }) });
     const at = from ? all.findIndex((p) => p.key === from.key) + 1 : all.length;
     return [...all.slice(0, at), pack, ...all.slice(at)];
   });

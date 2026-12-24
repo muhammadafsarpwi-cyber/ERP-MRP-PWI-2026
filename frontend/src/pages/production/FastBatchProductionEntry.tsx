@@ -44,7 +44,7 @@ import './fastSheet/fastSheet.css';
 const API = '/production/batch-entries';
 const STEPS = ['Shift', 'Machines', 'Output', 'Summary'];
 const CUTTING_STEPS = ['Shift', 'Coil & Cut-Length Setup', 'Cut Quantities & Scrap', 'Summary & Post'];
-const PACKING_STEPS = ['Shift', 'Station, Item & Packing Style', 'Cartons & Weight', 'Summary & Post'];
+const PACKING_STEPS = ['Shift', 'Item & Packing Style', 'Cartons & Weight', 'Summary & Post'];
 /** Items the server reads the materials of in one request. */
 const MATERIALS_PER_REQUEST = 50;
 const LOAD_SHEDDING = 'Power Outage / Load Shedding';
@@ -608,7 +608,7 @@ const FastBatchProductionEntry: React.FC = () => {
         <QuantityInput aria-label="Overtime hours" min={leastOvertime} max={12} precision={2} disabled={!shift}
           value={overtimeHours} onChange={(value) => patchHeader({ overtimeHours: value ?? undefined })} />
       </Field>
-      <Field label={lines ? 'Stations can run' : 'Machines can run'} note={shift && isLongShift(plannedHours) ? '8 duty hours plus overtime.' : undefined}>
+      <Field label={isPacking ? 'Packing can run' : lines ? 'Stations can run' : 'Machines can run'} note={shift && isLongShift(plannedHours) ? '8 duty hours plus overtime.' : undefined}>
         <div className="fx-readout"><strong>{shift ? minutesText(hours.shift) : 'Select the shift'}</strong></div>
       </Field>
     </section>

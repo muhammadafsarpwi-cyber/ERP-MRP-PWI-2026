@@ -27,6 +27,10 @@
 .fx-recipe li > div { flex: 1 1 130px; min-width: 0; }
 .fx-recipe li[data-out] { border-left-style: dotted; color: var(--fx-muted); }
 
+/* The packing in words, below the carton it describes. */
+.fx-packing { display: grid; gap: 4px; padding-top: 14px; border-top: 1px solid var(--fx-hair); }
+.fx-packing strong { color: var(--fx-text); font-size: 15px; font-weight: 700; line-height: 1.35; text-wrap: balance; }
+
 .fx-part-stock { display: grid; justify-items: end; gap: 4px; }
 
 /* Cartons already packed, right below what can still be packed. */

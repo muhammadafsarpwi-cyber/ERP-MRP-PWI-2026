@@ -7,8 +7,8 @@ import { nameCode } from '../../../components/sales/SheetGuide';
 import { formatNumber } from '../../../utils/numberFormat';
 import { StockBadge } from '../../store/components/StoreEntrySheet';
 import {
-  MODES, SAFETY_STOCK, STATIONS, customerChoices, customerText, itemText, modeLabel, orderChoices, packingStyles, packsText, pickCustomer,
-  stationText, type PackView, type PartKind, type PartUse,
+  MODES, SAFETY_STOCK, customerChoices, customerText, itemText, orderChoices, packingStyles, packingText, packsText, pickCustomer,
+  type PackView, type PartKind, type PartUse,
 } from './packingSheet.util';
 import { ChoiceSelect, FxButton, Pills, QuantityInput, fillOf, moveInColumn } from './SheetControls';
 import type { PackingSheet } from './usePackingSheet';
@@ -28,7 +28,7 @@ const Pick: React.FC<{ label: string; filled: unknown; children: React.ReactNode
   <div className="fx-pick" data-fill={fillOf(filled)}><span className="fx-label">{label}</span>{children}</div>
 );
 
-// ─── Step 2: what is packed, where, how and for whom ─────────────────────────
+// ─── Step 2: what is packed, how and for whom ────────────────────────────────
 
 /** One carton drawn to scale: its parts by pieces, as the packing mode fills it, each with its live stock. */
 const CartonRecipe: React.FC<{ view: PackView }> = ({ view: { pack, parts, tightest, piecesPerCarton } }) => {
@@ -130,10 +130,6 @@ export const PackSetupStep: React.FC<StepProps & { loading: boolean; onRefresh: 
             )}
           </div>
         </div>
-        <Pick label="Packing station" filled={pack.station}>
-          <ChoiceSelect label={`${name} packing station`} placeholder="Select the packing station" value={pack.station} options={STATIONS}
-            onChange={(station) => sheet.patch(pack.key, { station })} />
-        </Pick>
         <Pick label="Finished good" filled={item}>
           <ChoiceSelect label={`${name} finished good`} placeholder="Select the finished good" value={item?.id} options={items}
             empty="No spoke finished goods in Products & Items" onChange={(itemId) => sheet.patch(pack.key, { itemId })} />
@@ -164,6 +160,12 @@ export const PackSetupStep: React.FC<StepProps & { loading: boolean; onRefresh: 
             onChange={(style) => sheet.patch(pack.key, { style })} />
         </Pick>
         {ready && view.parts.length > 0 && <CartonRecipe view={view} />}
+        {pack.style && (
+          <div className="fx-packing" role="status">
+            <span className="fx-label">Packing summary</span>
+            <strong>{packingText(pack)}</strong>
+          </div>
+        )}
         {item && ready && block && <p className="fx-note fx-bad" role="status">{block}</p>}
         <div className="fx-machine-foot">
           {!item ? <span className="fx-note">Live stock of the spokes and nipples shows here.</span>
@@ -230,9 +232,9 @@ export const PackQuantityStep: React.FC<StepProps & { attempted: boolean }> = ({
         data-ready={!found || undefined} data-issues={showIssues || undefined}>
         <div className="fx-cell" data-cell="items">
           <div>
-            <div className="fx-code">{name}: {modeLabel(pack.mode)}</div>
+            <div className="fx-code">{name}</div>
             <div>{itemText(item)}</div>
-            <div className="fx-note fx-from">{pack.style} at {stationText(pack.station)}</div>
+            <strong className="fx-from">{packingText(pack)}</strong>
             <div className="fx-note fx-from">
               For {orderText(view)}{order && <>: <span className={(pack.cartons ?? 0) > view.orderCartons ? 'fx-bad' : undefined}>{cartons(view.orderCartons)} remaining</span></>}
             </div>
@@ -314,7 +316,7 @@ export const PackSummaryStep: React.FC<StepProps> = ({ sheet }) => {
         <table className="fx-review">
           <thead>
             <tr>
-              {['Batch', 'Customer and SOC', 'Station and style'].map((t) => <th key={t} className="fx-label" style={{ display: 'table-cell' }}>{t}</th>)}
+              {['Batch', 'Customer and SOC', 'Packing'].map((t) => <th key={t} className="fx-label" style={{ display: 'table-cell' }}>{t}</th>)}
               {['Cartons', 'Gross', 'Pieces', 'Net weight'].map((t) => (
                 <th key={t} data-num className="fx-label" style={{ display: 'table-cell' }}>{t}</th>
               ))}
@@ -325,14 +327,14 @@ export const PackSummaryStep: React.FC<StepProps> = ({ sheet }) => {
             {views.map((v) => (
               <tr key={v.pack.key}>
                 <td data-label="Batch">
-                  <strong>Batch {numberOf(v.pack.key)}: {modeLabel(v.pack.mode)}</strong>
+                  <strong>Batch {numberOf(v.pack.key)}</strong>
                   <div>{itemText(v.item)}</div>
                 </td>
                 <td data-label="Customer and SOC">
                   {customerText(v.pack.customer)}
                   {v.pack.soc && <div className="fx-note">{v.pack.soc}</div>}
                 </td>
-                <td data-label="Station and style">{stationText(v.pack.station)}<div className="fx-note">{v.pack.style}</div></td>
+                <td data-label="Packing"><strong>{packingText(v.pack)}</strong></td>
                 <td data-label="Cartons" data-num><strong>{cartons(v.pack.cartons ?? 0)}</strong></td>
                 <td data-label="Gross" data-num>{gross(v.gross)}</td>
                 <td data-label="Pieces" data-num>{pieces(v.pieces)}</td>
