@@ -724,4 +724,36 @@ describe('buildOrderCommandOverview', () => {
     });
     expect(overview.customers[0].uomCode).toBe('M');
   });
+
+  it('counts Control Cable cuts for the order line they were made for', () => {
+    const line = (id: string, itemId: string, uom: string, ordered: number, shipped: number) => ({
+      order_id: `so-${id[0]}`, order_number: `SOC-2026-0900${id[0]}`, customer_id: 'cust', division_code: 'DIV-002-CCD', order_status: 'Processing',
+      order_item_id: id, item_id: itemId, base_uom_code: uom, uom_code: uom, ordered_qty: ordered, soi_shipped_qty: shipped,
+    }) as any;
+    const cut = (lineId: string, date: string, metres: number, pcs: number) => ({
+      sales_order_item_id: lineId, production_entry_id: 'daily-1', entry_date: date, input_item_id: 'coil', output_item_id: 'piece', net_metres: metres, output_pcs: pcs,
+    });
+    const delivery = (soc: string, itemId: string, qty: number) => ({
+      delivery_id: `dn-${itemId}`, delivery_number: 'DN-1', header_soc_number: soc, status: 'DISPATCHED', item_id: itemId, line_description: null, line_qty: qty,
+    }) as any;
+    const items = (deliveryRows: any[] = []) => buildOrderCommandOverview({
+      todayIso: '2026-12-24',
+      divisions: [],
+      orderRows: [line('1a', 'coil', 'M', 10000, 4000), line('2a', 'piece', 'PCS', 1000, 100)],
+      deliveryRows,
+      // Both orders share this daily entry. Its own quantity must not be added to the cuts.
+      packingRows: [{ id: 'daily-1', entry_number: 'PE-1', entry_date: '2026-12-20', item_id: 'piece', actual_quantity: 1400, remarks: 'SOC: SOC-2026-09002', effective_packing_mode: 'FULL_SET' }],
+      packingLogRows: [],
+      cutRows: [cut('1a', '2026-12-20', 600, 800), cut('1a', '2026-12-22', 150, 200), cut('2a', '2026-12-21', 300, 400), cut('gone', '2026-12-21', 75, 100)],
+    }).orders.reduce<Record<string, any>>((all, o) => ({ ...all, [o.items[0].id]: o.items[0] }), {});
+
+    // Coils sent from stock (4,000 M) leave the cut metres ready. Sent pieces come off the cut pieces.
+    expect(items()['1a']).toMatchObject({ dispatched: 4000, pending: 6000, readyPacked: 750, readySinceDate: '2026-12-20', readyAgeDays: 4, remainingToPack: 5250 });
+    expect(items()['2a']).toMatchObject({ dispatched: 100, pending: 900, readyPacked: 300, readySinceDate: '2026-12-21', remainingToPack: 600 });
+
+    // 900 delivered pieces are the first cut and half of the second: 675 M move from ready to dispatched.
+    expect(items([delivery('SOC-2026-09001', 'piece', 900)])['1a']).toMatchObject({
+      dispatched: 4675, pending: 5325, readyPacked: 75, readySinceDate: '2026-12-22', remainingToPack: 5250,
+    });
+  });
 });

@@ -1,3 +1,5 @@
+import { LENGTH_UOMS } from '../../production/services/cutting-packing-orders.util';
+
 export interface OrderCommandRawOrderRow {
   order_id: string;
   order_number: string;
@@ -91,6 +93,17 @@ export interface OrderCommandRawOpeningStockRow {
   reference_number: string | null;
   notes: string | null;
   base_uom_code: string | null;
+}
+
+/** One Control Cable cut made for an order line. */
+export interface OrderCommandRawCutRow {
+  sales_order_item_id: string;
+  production_entry_id: string | null;
+  entry_date: string | Date | null;
+  input_item_id: string;
+  output_item_id: string;
+  net_metres: number;
+  output_pcs: number;
 }
 
 export interface OrderCommandItem {
@@ -318,6 +331,7 @@ export function buildOrderCommandOverview(params: {
   packingRows: OrderCommandRawPackingRow[];
   packingLogRows: OrderCommandRawPackingLogRow[];
   openingStockRows?: OrderCommandRawOpeningStockRow[];
+  cutRows?: OrderCommandRawCutRow[];
   divisions: Array<{ id: string; divisionCode: string; name: string }>;
   todayIso?: string;
 }): OrderCommandOverviewResponse {
@@ -451,8 +465,16 @@ export function buildOrderCommandOverview(params: {
     return isUncompletedWithoutNippleText(pe.remarks);
   };
 
+  // Control Cable cuts name their order line, so they are read from the cuts and not from the daily entry they are summed in.
+  const cutsByOrderLine = new Map<string, OrderCommandRawCutRow[]>();
+  const cutDailyEntryIds = new Set<string>();
+  for (const cut of params.cutRows || []) {
+    cutsByOrderLine.set(cut.sales_order_item_id, [...(cutsByOrderLine.get(cut.sales_order_item_id) || []), cut]);
+    if (cut.production_entry_id) cutDailyEntryIds.add(cut.production_entry_id);
+  }
+
   for (const pe of params.packingRows) {
-    if (!pe.item_id) continue;
+    if (!pe.item_id || cutDailyEntryIds.has(pe.id)) continue;
     const rawQty = Number(pe.actual_quantity) || 0;
     if (rawQty <= 0) continue;
     const tokens = extractSocTokens(pe.remarks);
@@ -603,12 +625,43 @@ export function buildOrderCommandOverview(params: {
     let orderTaxSum = 0;
     let orderLineTotalSum = 0;
 
+    // Pieces cut from an ordered coil are delivered under their own item. A piece the order asks for itself belongs to that line.
+    const orderedItemIds = new Set(bucket.items.map((it) => it.item_id));
+    const deliveredPieces = new Map<string, number>();
+    const takeDelivered = (pieceId: string, pieces: number): number => {
+      if (orderedItemIds.has(pieceId)) return 0;
+      const left = deliveredPieces.get(pieceId) ?? dnDispatchedBySocItem.get(`${socUpper}__${pieceId}`) ?? 0;
+      const taken = Math.min(left, pieces);
+      deliveredPieces.set(pieceId, left - taken);
+      return taken;
+    };
+
     const items: OrderCommandItem[] = bucket.items.map((it) => {
       const ordered = round2(Number(it.ordered_qty) || 0);
       const itemId = it.item_id;
       const dnDisp = itemId ? dnDispatchedBySocItem.get(`${socUpper}__${itemId}`) || 0 : 0;
       const soiDisp = Number(it.soi_shipped_qty) || 0;
-      const rawDispatched = round2(Math.max(dnDisp, soiDisp));
+
+      // Cuts of an ordered piece wait for dispatch like packed goods. Cuts of an ordered coil do not:
+      // whole coils dispatched from stock say nothing about them, only a delivery of the pieces does.
+      const pieceBatches: PackedBatch[] = [];
+      const coilBatches: PackedBatch[] = [];
+      let cutDelivered = 0;
+      for (const cut of cutsByOrderLine.get(it.order_item_id || '') || []) {
+        const pieces = Number(cut.output_pcs) || 0;
+        const qty = LENGTH_UOMS.includes(String(it.uom_code || '').trim().toUpperCase()) ? Number(cut.net_metres) || 0 : pieces;
+        const date = toIsoDate(cut.entry_date) || todayIso;
+        if (pieces <= 0 || qty <= 0) continue;
+        if (cut.output_item_id === itemId) {
+          pieceBatches.push({ date, qtySalesUom: qty });
+        } else if (cut.input_item_id === itemId) {
+          const gone = (qty * takeDelivered(cut.output_item_id, pieces)) / pieces;
+          cutDelivered += gone;
+          coilBatches.push({ date, qtySalesUom: qty - gone });
+        }
+      }
+
+      const rawDispatched = round2(Math.max(dnDisp, soiDisp) + cutDelivered);
       const dispatched = isExplicitlyCompleted ? Math.max(ordered, rawDispatched) : rawDispatched;
       const pending = isCancelled || isExplicitlyCompleted ? 0 : Math.max(0, round2(ordered - dispatched));
 
@@ -622,8 +675,11 @@ export function buildOrderCommandOverview(params: {
           : 0;
 
       if (pending > 0 && itemId && !isCancelled) {
-        const batches = packedBatchesBySocItem.get(`${socUpper}__${itemId}`) || [];
-        let consume = dispatched;
+        const packed = packedBatchesBySocItem.get(`${socUpper}__${itemId}`) || [];
+        const batches = pieceBatches.length
+          ? [...packed, ...pieceBatches].sort((a, b) => a.date.localeCompare(b.date))
+          : packed;
+        let consume = round2(dispatched - cutDelivered);
         let unshippedTotal = 0;
         for (const b of batches) {
           if (consume >= b.qtySalesUom) {
@@ -636,6 +692,11 @@ export function buildOrderCommandOverview(params: {
             }
             unshippedTotal += rem;
           }
+        }
+        for (const b of coilBatches) {
+          if (b.qtySalesUom <= 0.001) continue;
+          if (!readySinceDate || b.date < readySinceDate) readySinceDate = b.date;
+          unshippedTotal += b.qtySalesUom;
         }
         readyPacked = Math.min(pending, round2(unshippedTotal));
         if (readyPacked > 0.001 && readySinceDate) {

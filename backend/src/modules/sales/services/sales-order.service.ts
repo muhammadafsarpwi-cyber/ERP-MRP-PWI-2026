@@ -1991,7 +1991,7 @@ export class SalesOrderService implements OnModuleInit {
     const companyCond = (alias: string) => (companyId ? `AND ${alias}.company_id = $1` : '');
 
     const manager = this.repo.manager;
-    const [orderRows, deliveryRows, packingRows, packingLogRows, openingStockRows, divisions] = await Promise.all([
+    const [orderRows, deliveryRows, packingRows, packingLogRows, openingStockRows, cutRows, divisions] = await Promise.all([
       manager.query(
         `SELECT
            so.id AS order_id,
@@ -2137,6 +2137,29 @@ export class SalesOrderService implements OnModuleInit {
           companyOnlyParams,
         )
         .catch(() => []),
+      // Oldest first: deliveries of cut pieces are set against the cuts in this order.
+      manager
+        .query(
+          `SELECT
+             x.sales_order_item_id,
+             x.production_entry_id,
+             TO_CHAR(x.entry_date, 'YYYY-MM-DD') AS entry_date,
+             x.input_item_id,
+             x.output_item_id,
+             COALESCE(x.net_metres, 0)::float AS net_metres,
+             COALESCE(x.output_pcs, 0)::float AS output_pcs
+           FROM public.ccd_cutting_packing_entries x
+           WHERE x.sales_order_item_id IS NOT NULL
+             ${companyCond('x')}
+             AND x.is_active = true
+             AND x.deleted_at IS NULL
+           ORDER BY x.entry_date ASC, x.created_at ASC`,
+          companyOnlyParams,
+        )
+        .catch((err: unknown) => {
+          this.logger.warn(`Control Cable cuts are missing from the order overview: ${err}`);
+          return [];
+        }),
       manager.query(
         `SELECT id, division_code AS "divisionCode", name
          FROM public.divisions
@@ -2154,6 +2177,7 @@ export class SalesOrderService implements OnModuleInit {
       packingRows,
       packingLogRows,
       openingStockRows,
+      cutRows,
       divisions,
       todayIso: todayPkt,
     });
