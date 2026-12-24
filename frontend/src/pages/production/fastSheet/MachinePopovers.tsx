@@ -5,10 +5,10 @@ import { formatNumber } from '../../../utils/numberFormat';
 import { DowntimeReasonSelect } from '../entries/DowntimeReasonSelect';
 import { fastSheetVars } from './fastSheetTheme';
 import {
-  MAX_DOWNTIMES, MAX_REJECTIONS, inUnit, ownDowntime, rejectedQuantity, rejectionCategories,
-  type DowntimeLine, type Hours, type MachineRow, type RejectionLine,
+  MAX_DOWNTIMES, MAX_REJECTIONS, kgPerMetre, ownDowntime, rejectedQuantity, rejectionCategories, weightText,
+  type DowntimeLine, type Hours, type ItemWeight, type MachineRow, type RejectionLine,
 } from './fastSheet.util';
-import { AmountInput, FxButton, QuantityInput, UnitToggle, amountText, fillOf } from './SheetControls';
+import { FxButton, QuantityInput, WeightAndMetres, fillOf } from './SheetControls';
 
 interface Props {
   code: string;
@@ -38,17 +38,17 @@ const SheetPopover: React.FC<{
 };
 
 export const RejectionPopover: React.FC<Props & {
-  unit: string; mainItem: string; processScrap: boolean;
-  /** KG per metre of the main item. With it the rejection can be typed by weight. */
-  perMetre: number;
+  unit: string; processScrap: boolean;
+  /** The main item, which the rejection is recorded against. */
+  item?: ItemWeight & { name: string };
   /** Spiral records its rejected PVC here, where other stages have process scrap. */
   pvc: boolean;
-}> = ({ code, row, unit, mainItem, processScrap, perMetre, pvc, onChange }) => {
+}> = ({ code, row, unit, item, processScrap, pvc, onChange }) => {
   const [open, setOpen] = useState(false);
   const categories = useMemo(() => rejectionCategories().map((value) => ({ value })), []);
   const total = rejectedQuantity(row);
   const pvcKg = row.pvcRejectionKg ?? 0;
-  const byWeight = perMetre > 0 && row.rejectionUnit === 'KG';
+  const perMetre = kgPerMetre(unit, item?.weightPerMeter);
   const recorded = total > 0 || pvcKg > 0 || row.noRejection;
   const summary = total > 0 ? `${formatNumber(total)} ${unit}` : pvcKg > 0 ? `PVC ${formatNumber(pvcKg)} KG` : row.noRejection ? 'None' : 'Rejection';
 
@@ -61,21 +61,19 @@ export const RejectionPopover: React.FC<Props & {
   const setLines = (rejections: RejectionLine[]) => onChange({ rejections, noRejection: false });
 
   const content = (
-    <div className="fx-pop-body" role="group" aria-label={`Rejection on ${code}`} onKeyDown={closeOnEscape(() => toggle(false))}>
-      <div className="fx-pop-head">
+    <div className="fx-pop-body" data-pair={perMetre > 0 || undefined} role="group" aria-label={`Rejection on ${code}`} onKeyDown={closeOnEscape(() => toggle(false))}>
+      <div>
         <h3 className="fx-heading">Rejection on {code}</h3>
-        {perMetre > 0 && (
-          <UnitToggle label="Unit of the rejection" value={row.rejectionUnit}
-            onChange={(rejectionUnit) => onChange({ rejectionUnit, rejections: row.rejections.map((r) => inUnit(r, rejectionUnit, perMetre)) })} />
-        )}
         <p className="fx-note">
-          Up to {MAX_REJECTIONS} categories, in {byWeight ? 'KG' : unit}.{perMetre > 0 && ` 1 M = ${perMetre} KG.`}
-          {row.lines.length > 1 && ` Recorded against ${mainItem}.`}
+          Up to {MAX_REJECTIONS} categories, in {perMetre > 0 ? `KG or M. Type one and the other fills in: 1 M = ${perMetre} KG.` : `${unit}.`}
+          {row.lines.length > 1 && ` Recorded against ${item?.name ?? 'the first item'}.`}
         </p>
       </div>
-      {row.rejections.map((line, i) => (
+      {row.rejections.map((line, i) => {
+        const weight = perMetre > 0 ? null : weightText(line.quantity, unit, item);
+        return (
         // eslint-disable-next-line react/no-array-index-key
-        <div className="fx-pop-line" key={i}>
+        <div className="fx-pop-line" data-pair={perMetre > 0 || undefined} key={i}>
           <span data-fill={fillOf(line.category.trim())}>
             <AutoComplete
               aria-label={`Rejection category ${i + 1}`} placeholder="Category" value={line.category || undefined} options={categories} maxLength={100}
@@ -83,17 +81,23 @@ export const RejectionPopover: React.FC<Props & {
               onChange={(category) => setLines(replaceAt(row.rejections, i, { category: category ?? '' }))}
             />
           </span>
-          <span className="fx-qty" data-fill={fillOf(line.quantity)}>
-            <AmountInput label={`Rejected quantity ${i + 1}`} unit={unit} perMetre={perMetre} byWeight={byWeight} value={line}
+          {perMetre > 0 ? (
+            <WeightAndMetres label={`Rejected quantity ${i + 1}`} perMetre={perMetre} value={line}
               onChange={(amount) => setLines(replaceAt(row.rejections, i, amount))} />
-          </span>
+          ) : (
+            <span className="fx-qty" data-fill={fillOf(line.quantity)}>
+              <QuantityInput aria-label={`Rejected quantity ${i + 1}`} placeholder={unit} unit={unit} value={line.quantity}
+                onChange={(quantity) => setLines(replaceAt(row.rejections, i, { quantity }))} />
+            </span>
+          )}
           <button type="button" className="fx-icon-btn" aria-label={`Remove rejection ${i + 1}`}
             onClick={() => setLines(row.rejections.filter((_, n) => n !== i))}>
             <DeleteOutlined />
           </button>
-          {amountText(line, byWeight, perMetre) && <span className="fx-note fx-pop-sum">{amountText(line, byWeight, perMetre)}</span>}
+          {weight && <span className="fx-note fx-pop-sum">{weight}</span>}
         </div>
-      ))}
+        );
+      })}
       {row.noRejection && <p className="fx-note fx-good"><CheckOutlined /> Confirmed: no rejection on this machine.</p>}
       <div>
         <FxButton size="small" tone="error" icon={<PlusOutlined />} disabled={row.rejections.length >= MAX_REJECTIONS}
@@ -119,8 +123,13 @@ export const RejectionPopover: React.FC<Props & {
           </span>
         </label>
       )}
+      <label>
+        <span className="fx-label">Rejection Remarks / Reason</span>
+        <Input maxLength={200} placeholder="Overall reason or notes, optional" value={row.rejectionReason}
+          onChange={(e) => onChange({ rejectionReason: e.target.value, noRejection: row.noRejection && !e.target.value.trim() })} />
+      </label>
       <div className="fx-pop-foot">
-        <FxButton tone="slate" onClick={() => { onChange({ rejections: [], noRejection: true, pvcRejectionKg: null }); setOpen(false); }}>No rejection</FxButton>
+        <FxButton tone="slate" onClick={() => { onChange({ rejections: [], noRejection: true, pvcRejectionKg: null, rejectionReason: '' }); setOpen(false); }}>No rejection</FxButton>
         <FxButton onClick={() => toggle(false)}>Done</FxButton>
       </div>
     </div>

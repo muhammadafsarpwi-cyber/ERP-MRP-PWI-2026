@@ -38,25 +38,23 @@ export interface DowntimeLine { reason?: string; minutes: number | null }
 /** An amount in the item's own unit, which is what gets posted. `kg` is set only while it was typed by weight. */
 export interface Amount { quantity: number | null; kg?: number | null }
 export interface RejectionLine extends Amount { category: string }
-export interface OutputLine extends Amount { itemId?: string }
-/** How amounts of an item counted in metres are typed. */
-export type EntryUnit = 'KG' | 'M';
+export interface OutputLine { itemId?: string; quantity: number | null }
 export interface MachineRow {
   active: boolean;
   /** The first line is the machine's main item: rejection is recorded against it. */
   lines: OutputLine[];
-  outputUnit: EntryUnit;
   /** Source and input material picked while it is still open which item they lead to. */
   source?: string;
   material?: string;
   operator: string;
   rejections: RejectionLine[];
-  rejectionUnit: EntryUnit;
   /** The operator said there was none, as opposed to not having answered yet. */
   noRejection: boolean;
   processScrapKg: number | null;
   /** Rejected PVC on Spiral. It travels in the remarks: the server takes no process scrap for that stage. */
   pvcRejectionKg: number | null;
+  /** Why there was rejection, in the operator's words. It travels in the remarks: the server writes the rejection text itself, from the categories. */
+  rejectionReason: string;
   downtimes: DowntimeLine[];
   remarks: string;
 }
@@ -93,15 +91,15 @@ export const newRow = (machine: SheetMachine, items: SheetItem[]): MachineRow =>
   const itemId = machine.lastItemId ?? items.find((i) => machine.targets[i.id])?.id;
   return {
     active: !machine.entries.length && !machine.underMaintenance && Boolean(itemId),
-    lines: [{ itemId, quantity: null }], outputUnit: 'KG',
-    operator: '', rejections: [], rejectionUnit: 'KG', noRejection: false, processScrapKg: null, pvcRejectionKg: null, downtimes: [], remarks: '',
+    lines: [{ itemId, quantity: null }],
+    operator: '', rejections: [], noRejection: false, processScrapKg: null, pvcRejectionKg: null, rejectionReason: '', downtimes: [], remarks: '',
   };
 };
 
 /** Something was typed that a reload would lose. */
 export const isTouched = (row: MachineRow) =>
-  row.lines.some((l) => l.quantity !== null || l.kg) || Boolean(row.operator) || row.rejections.length > 0 || row.downtimes.length > 0
-  || row.noRejection || row.pvcRejectionKg !== null || Boolean(row.remarks);
+  row.lines.some((l) => l.quantity !== null) || Boolean(row.operator) || row.rejections.length > 0 || row.downtimes.length > 0
+  || row.noRejection || row.pvcRejectionKg !== null || Boolean(row.rejectionReason) || Boolean(row.remarks);
 
 const sum = <T,>(rows: T[], value: (row: T) => number | null | undefined) => rows.reduce((total, row) => total + (value(row) || 0), 0);
 
@@ -119,36 +117,53 @@ export const kgPerMetre = (uom?: string | null, weightPerMeter?: number | string
 export const metresOf = (kg: number, perMetre: number) => Math.round((kg / perMetre) * 100) / 100;
 export const kgOf = (metres: number, perMetre: number) => Math.round(metres * perMetre * 10000) / 10000;
 
-/** The same amount after its unit was switched: from then on the weight counts as typed, or no longer. */
-export const inUnit = <T extends Amount>(amount: T, unit: EntryUnit, perMetre: number): T =>
-  ({ ...amount, kg: unit === 'KG' && perMetre > 0 && amount.quantity !== null ? kgOf(amount.quantity, perMetre) : null });
-
-/** What was weighed stays as typed when the item changes; its metres follow the new item. */
+/** Rejection that was weighed stays as typed when the main item changes; its metres follow the new item. */
 export function weighAgain(row: MachineRow, items: SheetItem[]): MachineRow {
-  const settle = <T extends Amount>(amount: T, itemId?: string): T => {
-    if (amount.kg === undefined || amount.kg === null) return amount;
-    const item = items.find((i) => i.id === itemId);
-    const perMetre = kgPerMetre(item?.uom, item?.weightPerMeter);
-    // An item without a weight per metre cannot be typed in KG, so its amount has to be entered again.
-    return perMetre > 0 ? { ...amount, quantity: metresOf(amount.kg, perMetre) } : { ...amount, quantity: null, kg: itemId ? null : amount.kg };
-  };
+  const itemId = row.lines[0]?.itemId;
+  const item = items.find((i) => i.id === itemId);
+  const perMetre = kgPerMetre(item?.uom, item?.weightPerMeter);
   return {
-    ...row, lines: row.lines.map((l) => settle(l, l.itemId)), rejections: row.rejections.map((r) => settle(r, row.lines[0]?.itemId)),
+    ...row,
+    rejections: row.rejections.map((r) => {
+      if (r.kg === undefined || r.kg === null) return r;
+      // An item without a weight per metre cannot be typed in KG, so its rejection has to be entered again.
+      return perMetre > 0 ? { ...r, quantity: metresOf(r.kg, perMetre) } : { ...r, quantity: null, kg: itemId ? null : r.kg };
+    }),
   };
 }
 
-// ─── PVC rejection on Spiral ─────────────────────────────────────────────────
+export interface ItemWeight { weightPerMeter?: number | null; weightPerPiece?: number | null; piecesPerKg?: number | null }
+
+/** "= 90.44 KG" for metres or pieces. Nothing when Item Master has no weight, or the amount is in KG already. */
+export function weightText(quantity: number | null, uom: string, item?: ItemWeight | null): string | null {
+  const kg = quantity && productionUnit(uom) !== 'KG' ? productionQtyToKg(quantity, uom, item) : null;
+  return kg === null ? null : `= ${formatNumber(kg)} KG`;
+}
+
+// ─── What the remarks carry ──────────────────────────────────────────────────
 
 export const isSpiral = (departmentName?: string | null) => /spiral/i.test(departmentName ?? '');
 
+type RemarkParts = Pick<MachineRow, 'remarks' | 'pvcRejectionKg' | 'rejectionReason'>;
 const PVC_TAG = /(?:^|\|)\s*PVC Rejection \(KG\):\s*([\d.]+)\s*(?=\||$)/i;
-/** Remarks as they are saved, with the PVC rejection as a part of its own: "Coil change | PVC Rejection (KG): 1.25". */
-export const withPvcRejection = (remarks: string, kg: number | null) =>
-  [remarks.trim(), kg ? `PVC Rejection (KG): ${kg}` : ''].filter(Boolean).join(' | ');
-/** The two parts again. Remarks without a PVC rejection come back unchanged. */
-export function splitPvcRejection(saved: string): { remarks: string; pvcRejectionKg: number | null } {
+/* Not "Rejection Remarks": the server keeps the categories under that name and drops anything else it finds there. */
+const REASON_TAG = /(?:^|\|)\s*Rejection Reason:\s*([^|]*)/i;
+
+/** Remarks as they are saved, each part on its own: "Coil change | PVC Rejection (KG): 1.25 | Rejection Reason: Strip twisted". */
+export const joinRemarks = ({ remarks, pvcRejectionKg, rejectionReason }: RemarkParts) => [
+  remarks.trim(),
+  pvcRejectionKg ? `PVC Rejection (KG): ${pvcRejectionKg}` : '',
+  rejectionReason.trim() && `Rejection Reason: ${rejectionReason.replace(/\|/g, '/').trim()}`,
+].filter(Boolean).join(' | ');
+
+/** The parts again. Remarks without any of them come back unchanged. */
+export function splitRemarks(saved: string): RemarkParts {
   const kg = Number(saved.match(PVC_TAG)?.[1]);
-  return kg > 0 ? { remarks: saved.replace(PVC_TAG, '').replace(/^\s*\|\s*/, '').trim(), pvcRejectionKg: kg } : { remarks: saved, pvcRejectionKg: null };
+  const pvcRejectionKg = kg > 0 ? kg : null;
+  const rejectionReason = saved.match(REASON_TAG)?.[1].trim() ?? '';
+  if (!pvcRejectionKg && !rejectionReason) return { remarks: saved, pvcRejectionKg, rejectionReason };
+  const own = (pvcRejectionKg ? saved.replace(PVC_TAG, '') : saved).replace(REASON_TAG, '');
+  return { remarks: own.replace(/^\s*\|\s*/, '').trim(), pvcRejectionKg, rejectionReason };
 }
 
 export interface Hours { shift: number; limit: number; common: number }
@@ -356,7 +371,7 @@ export function rowIssues(machine: SheetMachine, row: MachineRow, items: SheetIt
     issues.push('The machine is down for the whole shift but has output. Correct one of them.');
   }
 
-  if (withPvcRejection(row.remarks, row.pvcRejectionKg).length > MAX_REMARKS) issues.push('The remarks are too long. Shorten them a little.');
+  if (joinRemarks(row).length > MAX_REMARKS) issues.push('The remarks are too long. Shorten them a little.');
 
   const target = proratedTarget(machine, row, hours);
   if (target && target.quantity > 0 && row.lines.every((l) => l.quantity !== null)) {

@@ -24,9 +24,9 @@ import { operatorCount, type ShiftCrew } from './entries/overtimeHours';
 import { expectsProcessScrap } from './entries/ScrapEntryWarnings';
 import { StockBadge } from '../store/components/StoreEntrySheet';
 import {
-  MAX_ITEMS, REASON_BELOW_PCT, achievement, byUnit, defaultOvertime, downtimeLimit, inUnit, inputChoices, inputText, isLongShift, isSpiral, isTouched,
-  itemChoices, kgPerMetre, machineBlock, minutesText, newRow, outputQuantity, ownDowntime, pickMaterial, pickSource, pickedInputs, proratedTarget,
-  rejectedQuantity, sheetIssues, shiftMinutes, stockState, unitTotals, weighAgain, withPvcRejection,
+  MAX_ITEMS, REASON_BELOW_PCT, achievement, byUnit, defaultOvertime, downtimeLimit, inputChoices, inputText, isLongShift, isSpiral, isTouched,
+  itemChoices, joinRemarks, kgPerMetre, machineBlock, minutesText, newRow, outputQuantity, ownDowntime, pickMaterial, pickSource, pickedInputs, proratedTarget,
+  rejectedQuantity, sheetIssues, shiftMinutes, stockState, unitTotals, weighAgain, weightText,
   type Catalog, type DowntimeLine, type Hours, type ItemMaterials, type MachineRow, type Materials, type OutputLine, type Rows,
   type SheetContext, type SheetMachine,
 } from './fastSheet/fastSheet.util';
@@ -37,7 +37,7 @@ import { DowntimePopover, RejectionPopover } from './fastSheet/MachinePopovers';
 import { PackQuantityStep, PackSetupStep, PackSummaryStep, PacksPosted } from './fastSheet/PackingSteps';
 import { findStores, isSpokePacking, packingShifts, packsText } from './fastSheet/packingSheet.util';
 import {
-  AmountInput, ChoiceSelect, FieldLabel, FxButton, ItemSelect, Pills, QuantityInput, UnitToggle, amountText, fillOf, moveInColumn, type Fill,
+  ChoiceSelect, FieldLabel, FxButton, ItemSelect, Pills, QuantityInput, fillOf, moveInColumn, type Fill,
 } from './fastSheet/SheetControls';
 import { crewOf, crewSum, fetchCrew, saveCrew } from './fastSheet/shiftCrew.util';
 import { CrewSelect, CrewTotal } from './fastSheet/ShiftCrewFields';
@@ -489,7 +489,7 @@ const FastBatchProductionEntry: React.FC = () => {
             rejections: row.rejections.map((r) => ({ category: r.category.trim(), quantity: r.quantity })),
             processScrapKg: row.processScrapKg ?? undefined,
             downtimes: row.downtimes.map((d) => ({ ...reasonFields(d.reason!, reasons), minutes: d.minutes })),
-            remarks: withPvcRejection(row.remarks, row.pvcRejectionKg) || undefined,
+            remarks: joinRemarks(row) || undefined,
           };
         }),
       });
@@ -597,10 +597,6 @@ const FastBatchProductionEntry: React.FC = () => {
   ), [navigate, token, isCutting, isPacking, can]);
 
   const unitOf = (itemId?: string) => items.find((i) => i.id === itemId)?.uom ?? '';
-  const perMetreOf = (itemId?: string) => {
-    const item = items.find((i) => i.id === itemId);
-    return kgPerMetre(item?.uom, item?.weightPerMeter);
-  };
 
   const shiftNote = !department || !departmentShifts?.rows ? undefined
     : header.shiftId && !shift ? `${tidy(department.name)} does not run the shift you picked before. Select one of these.`
@@ -787,7 +783,6 @@ const FastBatchProductionEntry: React.FC = () => {
     const row = rows[machine.id];
     const found = issues[machine.id];
     const unit = unitOf(row.lines[0].itemId);
-    const mainPerMetre = perMetreOf(row.lines[0].itemId);
     const target = proratedTarget(machine, row, hours);
     const filled = row.lines.every((l) => l.quantity !== null);
     const reached = filled && target ? achievement(outputQuantity(row), target.quantity) : null;
@@ -805,24 +800,22 @@ const FastBatchProductionEntry: React.FC = () => {
         <div className="fx-cell" data-cell="items">
           <span className="fx-label">Item and output</span>
           {row.lines.map((line, i) => {
-            const perMetre = perMetreOf(line.itemId);
-            // A line whose item is still open follows the machine's main item.
-            const byWeight = row.outputUnit === 'KG' && (line.itemId ? perMetre : mainPerMetre) > 0;
-            const converted = amountText(line, byWeight, perMetre);
+            const item = items.find((x) => x.id === line.itemId);
+            const perMetre = kgPerMetre(item?.uom, item?.weightPerMeter);
             return (
             // eslint-disable-next-line react/no-array-index-key
             <React.Fragment key={i}>
               <div className="fx-line">
                 <div className="fx-item" data-fill={fillOf(line.itemId)}>
                   <ItemSelect label={`${machine.machineCode} item ${i + 1}`} value={line.itemId}
-                    items={i === 0 ? itemChoices(row, items, catalog) : items.filter((item) => item.uom === unit)}
+                    items={i === 0 ? itemChoices(row, items, catalog) : items.filter((x) => x.uom === unit)}
                     onChange={(itemId) => setLine(machine.id, i, { itemId })} />
                 </div>
                 <span className="fx-output" data-fill={fillOf(line.quantity !== null)}>
-                  <AmountInput label={`${machine.machineCode} output ${i + 1}`} placeholder="Output" unit={unit} perMetre={perMetre} byWeight={byWeight}
-                    value={line} onChange={(amount) => setLine(machine.id, i, amount)} onKeyDown={moveInColumn} />
+                  <QuantityInput aria-label={`${machine.machineCode} output ${i + 1}`} placeholder="Output" unit={unit}
+                    value={line.quantity} onChange={(quantity) => setLine(machine.id, i, { quantity })} onKeyDown={moveInColumn} />
                 </span>
-                <span className="fx-note">{byWeight ? 'KG' : unit}</span>
+                <span className="fx-note">{unit}</span>
                 {i === 0
                   ? row.lines.length < MAX_ITEMS && (
                       <button type="button" className="fx-icon-btn" title="Add another item" aria-label={`Add another item on ${machine.machineCode}`}
@@ -838,13 +831,9 @@ const FastBatchProductionEntry: React.FC = () => {
                   )}
               </div>
               {perMetre > 0 && (
-                <div className="fx-weigh">
-                  <span className="fx-note">{converted && <strong className="fx-converted">{converted}</strong>} 1 M = {perMetre} KG</span>
-                  {i === 0 && (
-                    <UnitToggle label={`Unit of the output on ${machine.machineCode}`} value={row.outputUnit}
-                      onChange={(outputUnit) => patchRow(machine.id, { outputUnit, lines: row.lines.map((l) => inUnit(l, outputUnit, perMetreOf(l.itemId))) })} />
-                  )}
-                </div>
+                <p className="fx-note">
+                  {line.quantity ? <strong className="fx-converted">{weightText(line.quantity, unit, item)}</strong> : null} 1 M = {perMetre} KG
+                </p>
               )}
               {line.itemId && catalog[line.itemId]?.inputs.length > 0 && <p className="fx-note fx-from">Input: {inputText(catalog[line.itemId])}</p>}
             </React.Fragment>
@@ -861,8 +850,8 @@ const FastBatchProductionEntry: React.FC = () => {
         </div>
         <div className="fx-cell">
           <span className="fx-label">Rejection</span>
-          <RejectionPopover code={machine.machineCode} row={row} unit={unit} processScrap={processScrap} perMetre={mainPerMetre} pvc={pvc}
-            mainItem={items.find((i) => i.id === row.lines[0].itemId)?.name ?? 'the first item'}
+          <RejectionPopover code={machine.machineCode} row={row} unit={unit} processScrap={processScrap} pvc={pvc}
+            item={items.find((i) => i.id === row.lines[0].itemId)}
             onChange={(patch) => patchRow(machine.id, patch)} />
           {rejectedQuantity(row) > 0 && Boolean(row.pvcRejectionKg) && <span className="fx-note">PVC {formatNumber(row.pvcRejectionKg)} KG</span>}
         </div>
@@ -882,7 +871,8 @@ const FastBatchProductionEntry: React.FC = () => {
     );
   };
 
-  const withoutRejection = active.filter((m) => !rows[m.id].noRejection && !rows[m.id].rejections.length && !rows[m.id].pvcRejectionKg);
+  const withoutRejection = active.filter(({ id }) =>
+    !rows[id].noRejection && !rows[id].rejections.length && !rows[id].pvcRejectionKg && !rows[id].rejectionReason.trim());
   const withoutOperator = active.filter((m) => !rows[m.id].operator.trim() && (m.lastOperator?.trim().length ?? 0) > 2);
   const patchMany = (list: SheetMachine[], patch: (m: SheetMachine) => Partial<MachineRow>) =>
     setRows((all) => ({ ...all, ...Object.fromEntries(list.map((m) => [m.id, { ...all[m.id], ...patch(m) }])) }));
@@ -967,6 +957,7 @@ const FastBatchProductionEntry: React.FC = () => {
                   <td data-label="Rejection" data-num>
                     {formatNumber(rejectedQuantity(row))} {unit}
                     {Boolean(row.pvcRejectionKg) && <div className="fx-note">PVC {formatNumber(row.pvcRejectionKg)} KG</div>}
+                    {row.rejectionReason.trim() && <div className="fx-note">{row.rejectionReason}</div>}
                   </td>
                   <td data-label="Downtime" data-num>{minutesText(ownDowntime(row) + hours.common)}</td>
                 </tr>
