@@ -41,7 +41,7 @@ import { JobCardWorkflowModal, WorkflowModalMode } from './JobCardWorkflowModal'
 import { EditJobCardModal } from './EditJobCardModal';
 import { JobCardCreate } from './JobCardCreate';
 import { maintenanceCache } from './maintenanceCache';
-import { BOARD_COLUMNS, JobCardBoard, JobCardBoardStyles, JobCardViewSwitch, type BoardAction, type BoardColumnKey, type JobCardViewMode } from './JobCardBoard';
+import { JobCardBoard, JobCardBoardStyles, JobCardViewSwitch, type BoardAction, type JobCardViewMode } from './JobCardBoard';
 import './maintTheme.css';
 
 const { Text } = Typography;
@@ -1089,8 +1089,8 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
     );
   };
 
-  const buildExportRows = async () => {
-    const params: Record<string, any> = { limit: 10000 };
+  const filteredParams = useMemo(() => {
+    const params: Record<string, any> = {};
     if (filters.statuses && filters.statuses.length) params.statuses = filters.statuses.join(',');
     for (const key of ['companyId', 'divisionId', 'sectionId', 'assignedDepartmentId', 'machineId'] as const) {
       const value = filters[key];
@@ -1101,7 +1101,11 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
     if (filters.dateFrom) params.dateFrom = filters.dateFrom;
     if (filters.dateTo) params.dateTo = filters.dateTo;
     if (filters.search) params.search = filters.search;
-    const result = await apiService.get<{ data: JobCard[] }>(JOB_CARD_BASE, params);
+    return params;
+  }, [filters]);
+
+  const buildExportRows = async () => {
+    const result = await apiService.get<{ data: JobCard[] }>(JOB_CARD_BASE, { ...filteredParams, limit: 10000 });
     return result.data || [];
   };
 
@@ -1460,35 +1464,29 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
   const canComplete = can(USER_PERMISSIONS.complete);
   const canVerify = can(USER_PERMISSIONS.verify) || can(USER_PERMISSIONS.approve);
 
-  // Board column totals use the same filters as the list, so they cover every page and match the tiles.
-  const [boardCounts, setBoardCounts] = useState<Record<BoardColumnKey, number>>({ open: 0, progress: 0, review: 0, done: 0 });
+  // One filtered snapshot keeps counts, costs and department load on the same scope.
+  const [boardRows, setBoardRows] = useState<JobCard[] | null>();
   useEffect(() => {
     if (viewMode !== 'board') return;
+    if (rows.length === total) { setBoardRows(rows); return; }
     let current = true;
-    const base: Record<string, any> = { page: 1, limit: 1 };
-    for (const key of ['companyId', 'divisionId', 'sectionId', 'assignedDepartmentId', 'machineId'] as const) {
-      const value = filters[key];
-      if (value && UUID_RE.test(String(value))) base[key] = value;
-    }
-    if (filters.priority) base.priority = filters.priority;
-    if (filters.maintenanceType) base.maintenanceType = filters.maintenanceType;
-    if (filters.dateFrom) base.dateFrom = filters.dateFrom;
-    if (filters.dateTo) base.dateTo = filters.dateTo;
-    if (filters.search) base.search = filters.search;
-    const chosen = filters.statuses || [];
-    Promise.all(BOARD_COLUMNS.map(async col => {
-      const statuses = chosen.length ? col.statuses.filter(st => chosen.includes(st)) : [...col.statuses];
-      if (!statuses.length) return [col.key, 0] as const;
-      try {
-        const res: any = await apiService.get<any>(JOB_CARD_BASE, { ...base, statuses: statuses.join(',') });
-        return [col.key, Number(res?.total ?? res?.data?.total) || 0] as const;
-      } catch {
-        return [col.key, 0] as const;
+    setBoardRows(undefined);
+    const collect = async () => {
+      const cards = new Map<string, JobCard>();
+      for (let pageNumber = 1; current; pageNumber++) {
+        const result = await apiService.get<{ data: JobCard[]; total: number }>(
+          JOB_CARD_BASE, { ...filteredParams, page: pageNumber, limit: 500 },
+        );
+        if (!current) return;
+        const before = cards.size;
+        result.data.forEach(card => cards.set(card.id, card));
+        if (cards.size >= result.total) { setBoardRows([...cards.values()]); return; }
+        if (cards.size === before) throw new Error('Incomplete job card list');
       }
-    })).then(entries => { if (current) setBoardCounts(Object.fromEntries(entries) as Record<BoardColumnKey, number>); });
+    };
+    void collect().catch(() => { if (current) setBoardRows(null); });
     return () => { current = false; };
-    // `rows` refreshes the totals after every reload, including after a workflow action.
-  }, [viewMode, filters, rows]);
+  }, [viewMode, filteredParams, rows, total]);
 
   /** The one next step shown on a board tile; the same workflow windows as the list. */
   const boardActionFor = (r: JobCard): BoardAction | null => {
@@ -2391,7 +2389,7 @@ export const JobCardList: React.FC<JobCardListProps> = ({ initialCreateOpen = fa
       ) : (
         <>
           {viewMode === 'board' ? (
-            <JobCardBoard rows={displayRows} counts={boardCounts} actionFor={boardActionFor} onView={openViewModal} machineOf={machineDisplay} />
+            <JobCardBoard rows={displayRows} summaryRows={boardRows} actionFor={boardActionFor} onView={openViewModal} machineOf={machineDisplay} />
           ) : viewMode === 'cards' ? (
             renderCardGrid()
           ) : (

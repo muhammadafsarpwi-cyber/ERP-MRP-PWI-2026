@@ -9,16 +9,17 @@ import { label } from './jobCards.types';
 import { isExternalTechnicianRow, jobCardTechnicianName } from './jobCardFrame';
 import { formatHoursMinutes, ShiftPlanHint } from './machineShiftPlan';
 import { downtimeEndMs } from './jobCardDowntime';
+import { formatPkr, partsCostOf } from './jobCardCost';
 import { AwaitedPartsBadge } from './awaitedParts';
 
 export type JobCardViewMode = 'table' | 'cards' | 'board';
 
 /** Board columns, in workflow order. Cancelled job cards are not shown on the board. */
 export const BOARD_COLUMNS = [
-  { key: 'open', title: 'Reported / Open', hint: 'Newly reported breakdowns waiting to start', statuses: ['OPEN', 'ASSIGNED'], icon: <ClockCircleOutlined /> },
-  { key: 'progress', title: 'In Progress', hint: 'Started with technicians or external mechanics on the job', statuses: ['IN_PROGRESS', 'ON_HOLD', 'WAITING_FOR_PARTS', 'REJECTED'], icon: <ToolOutlined /> },
-  { key: 'review', title: 'Pending Review', hint: 'Completed repairs awaiting supervisor sign-off', statuses: ['PENDING_VERIFICATION', 'VERIFIED', 'COMPLETED'], icon: <AuditOutlined /> },
-  { key: 'done', title: 'Closed / Done', hint: 'Closed and approved job cards', statuses: ['CLOSED', 'APPROVED'], icon: <CheckCircleOutlined /> },
+  { key: 'open', title: 'Open / Reported', hint: 'Newly reported breakdowns waiting to start', statuses: ['OPEN', 'ASSIGNED'], icon: <ClockCircleOutlined /> },
+  { key: 'waiting', title: 'Waiting for Parts', hint: 'Repairs paused for spare parts', statuses: ['WAITING_FOR_PARTS'], icon: <ClockCircleOutlined /> },
+  { key: 'progress', title: 'In Repair', hint: 'Active, paused and returned repairs', statuses: ['IN_PROGRESS', 'ON_HOLD', 'REJECTED'], icon: <ToolOutlined /> },
+  { key: 'done', title: 'Completed', hint: 'Finished repairs, including those awaiting review', statuses: ['PENDING_VERIFICATION', 'VERIFIED', 'COMPLETED', 'CLOSED', 'APPROVED'], icon: <CheckCircleOutlined /> },
 ] as const;
 export type BoardColumnKey = typeof BOARD_COLUMNS[number]['key'];
 
@@ -132,35 +133,78 @@ export function JobCardBoardStyles() {
 }
 
 /** Four-column job card board. Counts are the live queue totals; tiles are the job cards on the current page. */
-export function JobCardBoard({ rows, counts, actionFor, onView, machineOf }: {
+export function JobCardBoard({ rows, summaryRows, actionFor, onView, machineOf }: {
   rows: JobCard[];
-  counts: Record<BoardColumnKey, number>;
+  summaryRows: JobCard[] | null | undefined;
   actionFor: (card: JobCard) => BoardAction | null;
   onView: (card: JobCard) => void;
   machineOf: (card: JobCard) => { name: string; code: string };
 }) {
   const { token: t } = theme.useToken();
   const accent: Record<BoardColumnKey, string> = {
-    open: t.colorError, progress: t.colorError, review: t.colorWarning, done: t.colorSuccess,
+    open: t.colorTextSecondary, waiting: t.colorTextSecondary, progress: t.colorPrimary, done: t.colorTextSecondary,
   };
   const actionColor: Record<BoardAction['mode'], string> = {
     start: t.colorPrimary, complete: t.colorSuccess, review: t.colorWarning, rework: t.colorError, other: t.colorPrimary,
   };
   const actionIcon = { start: <PlayCircleOutlined />, complete: <CheckCircleOutlined />, review: <AuditOutlined />, rework: <ToolOutlined />, other: undefined };
   const now = Date.now();
+  const departments = new Map<string, { id: string; name: string; count: number }>();
+  const columns = BOARD_COLUMNS.map(col => {
+    const matches = (card: JobCard) => (col.statuses as readonly string[]).includes(card.currentStatus);
+    const stage = (summaryRows ?? rows).filter(matches);
+    if (col.key !== 'done') {
+      for (const card of stage) {
+        if (card.maintenanceType !== 'BREAKDOWN') continue;
+        const department = card.assignedDepartment ?? card.machine?.department;
+        const name = [department?.name, department?.departmentCode].filter(Boolean).join(' · ') || 'Unassigned';
+        const id = department?.id ?? card.assignedDepartmentId ?? name;
+        departments.set(id, { id, name, count: (departments.get(id)?.count ?? 0) + 1 });
+      }
+    }
+    return { col, cards: rows.filter(matches), total: stage.length,
+      cost: stage.reduce((sum, card) => sum + partsCostOf(card.parts), 0) };
+  });
+  const load = [...departments.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const active = load.reduce((sum, { count }) => sum + count, 0);
 
   return (
+    <>
+    <section aria-label="Department Maintenance Load" style={{ marginBottom: t.marginLG, padding: t.paddingLG,
+      border: '1px solid ' + t.colorBorderSecondary, borderRadius: t.borderRadiusLG, background: t.colorBgContainer,
+      fontVariantNumeric: 'tabular-nums' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: t.marginSM }}>
+        <strong>Department Maintenance Load</strong>
+        <span style={{ color: t.colorTextSecondary }}>
+          {active} active {active === 1 ? 'breakdown' : 'breakdowns'}
+          {!summaryRows && (summaryRows === null ? ' · Page totals only. Full totals unavailable.' : ' · Page totals while loading')}
+        </span>
+      </div>
+      {active > 0 && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))',
+        gap: t.marginLG, marginTop: t.marginMD }}>
+        {load.map(({ id, name, count }) => (
+          <div key={id}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: t.marginXS, marginBottom: t.marginXS }}>
+              <span style={{ color: t.colorTextSecondary, fontSize: t.fontSizeSM, fontWeight: 600, textTransform: 'uppercase', overflowWrap: 'anywhere' }}>{name}</span>
+              <strong>{count}</strong>
+            </div>
+            <div style={{ height: 6, background: t.colorFillSecondary, borderRadius: t.borderRadiusSM }}>
+              <div style={{ height: '100%', width: (100 * count / active) + '%', background: t.colorPrimary, borderRadius: 'inherit' }} />
+            </div>
+          </div>
+        ))}
+      </div>}
+    </section>
     <section className="jcb-board" aria-label="Job card board">
-      {BOARD_COLUMNS.map(col => {
-        const cards = rows.filter(r => (col.statuses as readonly string[]).includes(r.currentStatus));
-        const total = Math.max(counts[col.key] ?? 0, cards.length);
+      {columns.map(({ col, cards, total, cost }) => {
         return (
           <div key={col.key} className="jcb-col" style={{ '--jcb-accent': accent[col.key] } as React.CSSProperties} aria-label={col.title}>
             <header className="jcb-col-head">
               <span className="jcb-col-icon" aria-hidden>{col.icon}</span>
               <div style={{ minWidth: 0 }}>
-                <div className="jcb-col-title">{col.title}</div>
-                <Tooltip title={col.hint}><span className="jcb-col-hint">{col.hint}</span></Tooltip>
+                <Tooltip title={col.hint}><div className="jcb-col-title">{col.title}</div></Tooltip>
+                <span className="jcb-col-hint" style={{ fontWeight: 600, textTransform: 'uppercase' }}>Parts Cost</span>
+                <strong style={{ overflowWrap: 'anywhere' }}>{formatPkr(cost)}</strong>
               </div>
               <Tooltip title={total > cards.length ? `${total.toLocaleString('en-US')} in total · ${cards.length} on this page` : `${total.toLocaleString('en-US')} job cards`}>
                 <span className="jcb-count">{total.toLocaleString('en-US')}</span>
@@ -238,5 +282,6 @@ export function JobCardBoard({ rows, counts, actionFor, onView, machineOf }: {
         );
       })}
     </section>
+    </>
   );
 }

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert, App as AntApp, Button, Card, Col, Dropdown, Input, Row, Select, Space, Table, Tag, Tooltip, Typography,
+  Alert, App as AntApp, Button, Card, Col, Dropdown, Input, Row, Select, Space, Switch, Table, Tag, Tooltip, Typography, theme,
 } from 'antd';
 import {
   BarChartOutlined,
@@ -20,6 +20,7 @@ import {
   ToolOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from 'recharts';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
 import { useNavigate } from 'react-router-dom';
@@ -31,7 +32,7 @@ import { formatPkr } from './jobCardCost';
 import { exportSheets, type Cell, type Mode, type Sheet } from '../../components/maintenanceDashboard/report';
 import { useHeaderActions } from '../../components/layout/headerActionsStore';
 import { useMaintenanceHierarchy, divisionLabel, sectionLabel, departmentLabel } from './useMaintenanceHierarchy';
-import { panelCard, shadowSm, tint, TYPE_COLORS } from './maintTheme';
+import { panelCard, shadowSm, TYPE_COLORS } from './maintTheme';
 import './maintTheme.css';
 
 const { Text } = Typography;
@@ -79,9 +80,9 @@ const KpiCard: React.FC<{ label: string; value: React.ReactNode; icon: React.Rea
     border: `1px solid var(--theme-border)`, borderLeft: `3px solid ${color}`,
     background: 'var(--theme-surface)', borderRadius: 4, height: '100%',
   }}>
-    <div style={{ width: 34, height: 34, borderRadius: 4, background: tint(color), color, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontSize: 16 }}>{icon}</div>
+    <div style={{ width: 34, height: 34, borderRadius: 4, background: 'color-mix(in srgb, ' + color + ' 12%, transparent)', color, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontSize: 16 }}>{icon}</div>
     <div style={{ lineHeight: 1.15, minWidth: 0 }}>
-      <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--theme-text)', whiteSpace: 'nowrap' }}>{value}</div>
+      <div style={{ fontSize: 20, fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: 'var(--theme-text)', whiteSpace: 'nowrap' }}>{value}</div>
       <div style={{ fontSize: 11, color: 'var(--theme-text-muted)', textTransform: 'uppercase', letterSpacing: '.03em', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>
         {kpiLabel}
         {hint ? <Tooltip title={hint}><InfoCircleOutlined style={{ fontSize: 11, cursor: 'help' }} /></Tooltip> : null}
@@ -102,7 +103,85 @@ const PanelSection: React.FC<{ title: string; extra?: React.ReactNode; children:
   </Card>
 );
 
+type MonthlyRecord = {
+  month: string;
+  opened: number;
+  closed: number;
+  plannedDowntimeMinutes: number;
+  unplannedDowntimeMinutes: number;
+  cost: number | null;
+};
+
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+type Metric = 'downtime' | 'cost';
+
+function MonthlyPerformance({ records, compare, setCompare, metric, setMetric }: {
+  records: MonthlyRecord[];
+  compare: boolean;
+  setCompare: (value: boolean) => void;
+  metric: Metric;
+  setMetric: (value: Metric) => void;
+}) {
+  const { token } = theme.useToken();
+  const year = Number(new Intl.DateTimeFormat('en-GB', { year: 'numeric', timeZone: 'Asia/Karachi' }).format(new Date()));
+  const byMonth = new Map(records.map(record => [record.month, record]));
+  const value = (key: string) => {
+    const record = byMonth.get(key);
+    if (!record) return null;
+    if (metric === 'cost') return record.cost;
+    const minutes = record.plannedDowntimeMinutes + record.unplannedDowntimeMinutes;
+    // Empty buckets are zero-filled by the trends service.
+    return record.opened || record.closed || minutes ? minutes : null;
+  };
+  const data = months.map((month, i) => {
+    const suffix = '-' + String(i + 1).padStart(2, '0');
+    return { month, current: value(year + suffix), previous: value((year - 1) + suffix) };
+  });
+  const best = data.filter(row => row.current != null).sort((a, b) => a.current! - b.current!)[0];
+  const format = (v: number) => metric === 'cost' ? formatPkr(v) : formatHoursMinutes(v);
+  const hasPrevious = data.some(row => row.previous != null);
+  const series = [{ key: 'current', label: 'This Year · ' + year, color: token.colorPrimary },
+    ...(compare ? [{ key: 'previous', label: 'Last Year · ' + (year - 1), color: token.colorTextTertiary }] : [])];
+  return (
+    <Card style={{ ...panelCard, marginBottom: token.marginLG, fontVariantNumeric: 'tabular-nums' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: token.marginLG }}>
+        <strong style={{ fontSize: token.fontSizeLG, marginInlineEnd: 'auto' }}>Monthly Maintenance</strong>
+        {best && <span style={{ background: token.colorPrimaryBg, color: token.colorPrimaryText,
+          padding: '6px 12px', borderRadius: token.borderRadiusLG }}>
+          Best Month · <strong>{best.month} {year} · {format(best.current!)}</strong>
+        </span>}
+        <Select aria-label="Monthly metric" value={metric} onChange={setMetric} style={{ width: 168 }}
+          options={[{ value: 'downtime', label: 'Downtime (min)' }, { value: 'cost', label: 'Parts Cost (PKR)' }]} />
+        <Space><Switch checked={compare} onChange={setCompare} aria-label="Compare Last Year" />Compare Last Year</Space>
+      </div>
+      <Space wrap size={token.marginLG} style={{ marginBlock: token.marginMD, color: token.colorTextSecondary }}>
+        {series.map(item => <span key={item.key}><span aria-hidden style={{ display: 'inline-block',
+          background: item.color, width: 10, height: 10, borderRadius: 3, marginInlineEnd: 6 }} />{item.label}</span>)}
+        {compare && !hasPrevious && <span>No records for last year</span>}
+        {!best && hasPrevious && compare && <span>No records for this year</span>}
+      </Space>
+      {best || (compare && hasPrevious) ? (
+        <ResponsiveContainer width="100%" height={232}>
+          <BarChart data={data} barGap={3} margin={{ top: 8, right: 8 }}>
+            <CartesianGrid vertical={false} stroke={token.colorBorderSecondary} />
+            <XAxis dataKey="month" tickLine={false} axisLine={false} tick={{ fill: token.colorTextSecondary, fontSize: token.fontSizeSM }} />
+            <YAxis tickLine={false} axisLine={false} allowDecimals={false} tick={{ fill: token.colorTextSecondary, fontSize: token.fontSizeSM }}
+              tickFormatter={n => Number(n).toLocaleString('en-US', { notation: 'compact' })} />
+            <ChartTooltip cursor={{ fill: token.colorFillAlter }} formatter={v => format(Number(v))}
+              contentStyle={{ background: token.colorBgElevated, borderColor: token.colorBorderSecondary, borderRadius: token.borderRadiusLG }}
+              itemStyle={{ color: token.colorText }} />
+            {series.map(item => <Bar key={item.key} dataKey={item.key} name={item.label} fill={item.color}
+              radius={[4, 4, 0, 0]} maxBarSize={40} isAnimationActive={false} />)}
+          </BarChart>
+        </ResponsiveContainer>
+      ) : <div>No monthly records for this year.</div>}
+    </Card>
+  );
+}
+
 export const MaintenanceReports: React.FC = () => {
+  const { token } = theme.useToken();
   const { message } = AntApp.useApp();
   const { user, can } = usePermission();
   const navigate = useNavigate();
@@ -114,7 +193,12 @@ export const MaintenanceReports: React.FC = () => {
   const [departmentId, setDepartmentId] = useState<string | undefined>(undefined);
   const [machineId, setMachineId] = useState<string | undefined>(undefined);
   const [searchInput, setSearchInput] = useState('');
-  const [search, setSearch] = useState('');
+  const [applied, setApplied] = useState<Record<string, string | undefined>>({});
+  const [scope, setScope] = useState('All Machines');
+  const [records, setRecords] = useState<MonthlyRecord[] | null>(null);
+  const [compare, setCompare] = useState(false);
+  const [metric, setMetric] = useState<Metric>('downtime');
+  const [kpiLoading, setKpiLoading] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
 
   const [reports, setReports] = useState<Any | null>(null);
@@ -147,32 +231,23 @@ export const MaintenanceReports: React.FC = () => {
   const onMachineChange = (value?: string) => { setMachineId(value || undefined); };
   const clearAllFilters = () => { setDivisionId(undefined); setSectionId(undefined); setDepartmentId(undefined); setMachineId(undefined); };
 
-  const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const onSearchChange = (value: string) => {
-    setSearchInput(value);
-    if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    debounceTimer.current = setTimeout(() => { setSearch(value); }, 400);
-  };
-
   const loadReq = useRef(0);
   const load = useCallback(async () => {
     if (!defaultCompanyId) { setError('No default company is assigned to your account. Contact your administrator to set a default company.'); setLoading(false); return; }
     const reqId = ++loadReq.current;
     setLoading(true); setError('');
-    const query: Record<string, string | undefined> = { companyId: defaultCompanyId };
-    if (machineId) query.machineId = machineId;
-    if (divisionId) query.divisionId = divisionId;
-    if (sectionId) query.sectionId = sectionId;
-    if (departmentId) query.departmentId = departmentId;
-    if (search) query.search = search;
+    const query = { companyId: defaultCompanyId, ...applied };
+    setKpi(null);
+    setKpiLoading(false);
     try {
-      const jobs: Array<Promise<Any>> = [];
-      if (canReports) jobs.push(apiService.get<Any>(JOB_CARDS_BASE + '/reports', query));
-      if (canView) jobs.push(apiService.get<Any>(JOB_CARDS_BASE + '/chart-data', query));
-      const [reportsRes, kpiRes] = await Promise.all(jobs);
+      const [reportsRes, trends] = await Promise.all([
+        canReports ? apiService.get<Any>(JOB_CARDS_BASE + '/reports', query) : null,
+        canView ? apiService.get<{ months: MonthlyRecord[] }>(JOB_CARDS_BASE + '/kpi-trends', { ...query, months: 24 })
+          .catch(() => null) : null,
+      ]);
       if (loadReq.current !== reqId) return;
-      setReports((reportsRes as Any | undefined) || null);
-      setKpi((kpiRes as Any | undefined) || null);
+      setReports(reportsRes);
+      setRecords(trends?.months ?? null);
     } catch (e) {
       if (loadReq.current !== reqId) return;
       const response = (e as { response?: { data?: { message?: string | string[] } } })?.response;
@@ -181,11 +256,24 @@ export const MaintenanceReports: React.FC = () => {
     } finally {
       if (loadReq.current === reqId) setLoading(false);
     }
-  }, [defaultCompanyId, machineId, divisionId, sectionId, departmentId, search, canView, canReports]);
+  }, [defaultCompanyId, applied, canView, canReports]);
 
   useEffect(() => { void load(); }, [load]);
 
-  const hasActiveFilters = !!(divisionId || sectionId || departmentId || machineId || search);
+  const loadKpis = async () => {
+    const request = loadReq.current;
+    setKpiLoading(true);
+    try {
+      const result = await apiService.get<Any>(JOB_CARDS_BASE + '/chart-data', { companyId: defaultCompanyId, ...applied });
+      if (request === loadReq.current) setKpi(result);
+    } catch {
+      if (request === loadReq.current) message.error('Unable to load maintenance KPIs.');
+    } finally {
+      if (request === loadReq.current) setKpiLoading(false);
+    }
+  };
+
+  const hasActiveFilters = !!(divisionId || sectionId || departmentId || machineId || searchInput);
 
   const topProblemColumns: ColumnsType<Any> = [
     { title: 'Machine', key: 'machine', render: (_: any, r: Any) => <Space size={4}><Typography.Text strong>{r.machineCode || '—'}</Typography.Text><Text type="secondary">{r.machineName || ''}</Text></Space> },
@@ -213,6 +301,18 @@ export const MaintenanceReports: React.FC = () => {
   ];
   const costTotal = (reports?.costByMachine || []).reduce((sum: number, r: Any) => sum + Number(r.partsCost || 0), 0);
 
+  const applyFilters = () => {
+    const search = searchInput.trim() || undefined;
+    const picked = (list: OrgOption[], id: string | undefined, text: (o: OrgOption) => string) => {
+      const option = list.find(x => x.id === id);
+      return option ? text(option) : '';
+    };
+    setScope([picked(divisions, divisionId, divisionLabel), picked(sections, sectionId, sectionLabel),
+      picked(departments, departmentId, departmentLabel), picked(machines, machineId, machineOptionLabel),
+      search && 'Search: ' + search].filter(Boolean).join(' · ') || 'All Machines');
+    setApplied({ divisionId, sectionId, departmentId, machineId, search });
+  };
+
   const exportReport = async (mode: Mode) => {
     const total = (rows: Cell[][], i: number) => rows.reduce((sum, r) => sum + Number(r[i] || 0), 0);
     const n = (v: unknown) => Number(Number(v || 0).toFixed(2));
@@ -225,9 +325,13 @@ export const MaintenanceReports: React.FC = () => {
       { name: 'Top Problem Machines', columns: ['Machine Code', 'Machine', 'Total Jobs', 'Approved', 'Total Downtime (h)'], rows: problem, totals: [['Total', '', total(problem, 2), total(problem, 3), n(total(problem, 4))]] },
       { name: 'Downtime by Type', columns: ['Maintenance Type', 'Count', 'Avg Duration (h)', 'Total Downtime (h)'], rows: types, totals: [['Total', total(types, 1), '', n(total(types, 3))]] },
     ];
+    if (records?.length) {
+      const monthly: Cell[][] = records.filter(r => r.opened || r.closed || r.plannedDowntimeMinutes || r.unplannedDowntimeMinutes || r.cost != null)
+        .map(r => [r.month, r.plannedDowntimeMinutes + r.unplannedDowntimeMinutes, r.cost ?? '']);
+      sheets.push({ name: 'Monthly Maintenance', columns: ['Month', 'Downtime (min)', 'Parts Cost (PKR)'],
+        rows: monthly, totals: [['Total', total(monthly, 1), n(total(monthly, 2))]] });
+    }
     const generated = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date()).replace(',', '');
-    const picked = (list: OrgOption[], id: string | undefined, text: (o: any) => string) => { const o = list.find(x => x.id === id); return o ? text(o) : ''; };
-    const scope = [picked(divisions as any, divisionId, divisionLabel), picked(sections as any, sectionId, sectionLabel), picked(departments as any, departmentId, departmentLabel), picked(machines, machineId, machineOptionLabel), search && `Search: ${search}`].filter(Boolean).join(' · ') || 'All Machines';
     try {
       await exportSheets(mode, sheets, `${scope} · Generated ${generated} PKT`, 'Maintenance Reports', 'maintenance-reports');
     } catch {
@@ -236,15 +340,15 @@ export const MaintenanceReports: React.FC = () => {
   };
 
   const kpiCards = useMemo(() => kpi ? [
-    <KpiCard key="mttr" label="MTTR" value={metricValue(kpi.mttrMinutes)} icon={<ToolOutlined />} color="#1890ff" hint="Mean Time To Repair — average active repair duration for completed repair jobs." />,
-    <KpiCard key="mtbf" label="MTBF" value={metricValue(kpi.mtbfMinutes)} icon={<ClockCircleOutlined />} color="#722ed1" hint="Mean Time Between Failures — average interval between consecutive breakdown occurrences per machine." />,
-    <KpiCard key="mpbf" label="MPBF" value={metricValue(kpi.mpbfMinutes)} icon={<ThunderboltOutlined />} color="#13c2c2" hint="Mean Period Between Failures — average interval between consecutive breakdown completions per machine." />,
-    <KpiCard key="avail" label="Availability %" value={formatPct(kpi.availabilityPercent)} icon={<RiseOutlined />} color="#52c41a" hint="Availability = (observed window − unplanned downtime) ÷ observed window × 100." />,
-    <KpiCard key="downtime" label="Total Downtime" value={metricValue(kpi.totalDowntimeMinutes)} icon={<WarningOutlined />} color="#fa541c" hint={`Planned: ${metricValue(kpi.plannedDowntimeMinutes)} | Unplanned: ${metricValue(kpi.unplannedDowntimeMinutes)}`} />,
-    <KpiCard key="breakdown" label="Breakdown Count" value={kpiNumber(kpi.breakdownJobs)} icon={<BuildOutlined />} color="#cf1322" hint="Breakdown / emergency / corrective events in scope." />,
-    <KpiCard key="pm" label="PM Compliance %" value={formatPct(kpi.pmCompliancePercent)} icon={<ScheduleOutlined />} color="#faad14" hint="Completed on-time PMs ÷ total scheduled PMs × 100." />,
-    <KpiCard key="cost" label="Maintenance Cost" value={formatMoney(kpi.maintenanceCost)} icon={<DollarCircleOutlined />} color="#2f9e44" hint="Total cost of the parts recorded on job cards (PKR). Labour is not costed." />,
-  ] : null, [kpi]);
+    <KpiCard key="mttr" label="MTTR" value={metricValue(kpi.mttrMinutes)} icon={<ToolOutlined />} color={token.colorPrimary} hint="Mean Time To Repair — average active repair duration for completed repair jobs." />,
+    <KpiCard key="mtbf" label="MTBF" value={metricValue(kpi.mtbfMinutes)} icon={<ClockCircleOutlined />} color={token.colorPrimary} hint="Mean Time Between Failures — average interval between consecutive breakdown occurrences per machine." />,
+    <KpiCard key="mpbf" label="MPBF" value={metricValue(kpi.mpbfMinutes)} icon={<ThunderboltOutlined />} color={token.colorPrimary} hint="Mean Period Between Failures — average interval between consecutive breakdown completions per machine." />,
+    <KpiCard key="avail" label="Availability %" value={formatPct(kpi.availabilityPercent)} icon={<RiseOutlined />} color={token.colorPrimary} hint="Availability = (observed window − unplanned downtime) ÷ observed window × 100." />,
+    <KpiCard key="downtime" label="Total Downtime" value={metricValue(kpi.totalDowntimeMinutes)} icon={<WarningOutlined />} color={token.colorPrimary} hint={`Planned: ${metricValue(kpi.plannedDowntimeMinutes)} | Unplanned: ${metricValue(kpi.unplannedDowntimeMinutes)}`} />,
+    <KpiCard key="breakdown" label="Breakdown Count" value={kpiNumber(kpi.breakdownJobs)} icon={<BuildOutlined />} color={token.colorPrimary} hint="Breakdown / emergency / corrective events in scope." />,
+    <KpiCard key="pm" label="PM Compliance %" value={formatPct(kpi.pmCompliancePercent)} icon={<ScheduleOutlined />} color={token.colorPrimary} hint="Completed on-time PMs ÷ total scheduled PMs × 100." />,
+    <KpiCard key="cost" label="Maintenance Cost" value={formatMoney(kpi.maintenanceCost)} icon={<DollarCircleOutlined />} color={token.colorPrimary} hint="Total cost of the parts recorded on job cards (PKR). Labour is not costed." />,
+  ] : null, [kpi, token.colorPrimary]);
 
   const { setHeaderActions, clearHeaderActions } = useHeaderActions.getState();
   useEffect(() => {
@@ -284,7 +388,7 @@ export const MaintenanceReports: React.FC = () => {
     ]);
     return () => clearHeaderActions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setHeaderActions, clearHeaderActions, load, loading, error, navigate, canReports, reports]);
+  }, [setHeaderActions, clearHeaderActions, load, loading, error, navigate, canReports, reports, scope, records]);
 
   const hasReportData = !!(reports?.topProblemMachines?.length || reports?.downtimeByType?.length || reports?.mtbfByMachine?.length || reports?.costByMachine?.length);
 
@@ -304,11 +408,12 @@ export const MaintenanceReports: React.FC = () => {
               prefix={<SearchOutlined style={{ color: 'var(--theme-text-muted)' }} />}
               placeholder="Search machines, codes, complaints..."
               value={searchInput}
-              onChange={e => onSearchChange(e.target.value)}
+              onChange={e => setSearchInput(e.target.value)}
               style={{ width: '100%' }}
             />
           </Col>
-          {hasActiveFilters && <Col><Button type="text" icon={<ClearOutlined />} onClick={() => { clearAllFilters(); setSearchInput(''); setSearch(''); }}>Clear</Button></Col>}
+          {hasActiveFilters && <Col><Button type="text" icon={<ClearOutlined />} onClick={() => { clearAllFilters(); setSearchInput(''); }}>Clear</Button></Col>}
+          <Col><Button type="primary" onClick={applyFilters} loading={loading}>Apply Filters</Button></Col>
         </Row>
         {showFilters && (
           <div style={{ marginTop: 12, borderTop: '1px solid var(--theme-border)', paddingTop: 16 }}>
@@ -359,13 +464,20 @@ export const MaintenanceReports: React.FC = () => {
 
 {!error && (
         <>
+          {!loading && canView && (
+            <>
+              {records ? <MonthlyPerformance records={records} compare={compare} setCompare={setCompare} metric={metric} setMetric={setMetric} /> :
+                <Alert type="warning" message="Monthly maintenance trends are unavailable." style={{ marginBottom: token.marginLG }} />}
+              {!kpiCards && <Button onClick={loadKpis} loading={kpiLoading} style={{ marginBottom: token.marginLG }}>Show All-Time KPIs</Button>}
+            </>
+          )}
           {!loading && kpiCards && (
             <div className="maint-kpi-grid" style={{ marginBottom: 12 }}>
               {kpiCards}
             </div>
           )}
 
-          <Row gutter={[12, 12]}>
+          <Row gutter={[24, 24]}>
             <Col xs={24} lg={12}>
               <PanelSection title="Top Problem Machines">
                 {loading ? <Text type="secondary">Loading…</Text> : (reports?.topProblemMachines?.length ? (
@@ -411,7 +523,7 @@ export const MaintenanceReports: React.FC = () => {
             </PanelSection>
           </div>
 
-          {!loading && !hasReportData && !kpi && (
+          {!loading && !hasReportData && !kpi && !records?.length && (
             <Card style={{ ...panelCard, marginTop: 12 }}>
               <Text type="secondary">Create and complete job cards to generate maintenance reports.</Text>
             </Card>
