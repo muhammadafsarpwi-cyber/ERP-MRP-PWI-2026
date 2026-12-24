@@ -18,6 +18,13 @@ interface Props {
 
 const replaceAt = <T,>(rows: T[], index: number, patch: Partial<T>) => rows.map((r, i) => (i === index ? { ...r, ...patch } : r));
 
+/** Escape leaves the popover only. Without this it would also reach the dialog the sheet is in. */
+const closeOnEscape = (close: () => void) => (event: React.KeyboardEvent) => {
+  if (event.key !== 'Escape') return;
+  event.stopPropagation();
+  close();
+};
+
 const SheetPopover: React.FC<{
   open: boolean; onOpenChange: (open: boolean) => void; content: React.ReactNode; children: React.ReactNode;
 }> = ({ children, ...props }) => {
@@ -47,7 +54,7 @@ export const RejectionPopover: React.FC<Props & { unit: string; mainItem: string
   const setLines = (rejections: RejectionLine[]) => onChange({ rejections, noRejection: false });
 
   const content = (
-    <div className="fx-pop-body" role="group" aria-label={`Rejection on ${code}`}>
+    <div className="fx-pop-body" role="group" aria-label={`Rejection on ${code}`} onKeyDown={closeOnEscape(() => toggle(false))}>
       <div>
         <h3 className="fx-heading">Rejection on {code}</h3>
         <p className="fx-note">Up to {MAX_REJECTIONS} categories, in {unit}.{row.lines.length > 1 && ` Recorded against ${mainItem}.`}</p>
@@ -107,11 +114,13 @@ export const RejectionPopover: React.FC<Props & { unit: string; mainItem: string
 
 export const DowntimePopover: React.FC<Props & {
   hours: Hours; commonReason?: string; reasons: Array<{ id: string; name: string; code?: string }>;
-}> = ({ code, row, hours, commonReason, reasons, onChange }) => {
+  /** False where the remarks have their own field, or are not for typing. */
+  withRemarks?: boolean;
+}> = ({ code, row, hours, commonReason, reasons, withRemarks = true, onChange }) => {
   const [open, setOpen] = useState(false);
   const own = ownDowntime(row);
   const total = own + hours.common;
-  const summary = total > 0 ? `${formatNumber(total)} min` : row.remarks.trim() ? 'Reason noted' : 'Downtime';
+  const summary = total > 0 ? `${formatNumber(total)} min` : withRemarks && row.remarks.trim() ? 'Reason noted' : 'Downtime';
 
   const toggle = (next: boolean) => {
     setOpen(next);
@@ -128,7 +137,7 @@ export const DowntimePopover: React.FC<Props & {
   };
 
   const content = (
-    <div className="fx-pop-body" role="group" aria-label={`Downtime on ${code}`}>
+    <div className="fx-pop-body" role="group" aria-label={`Downtime on ${code}`} onKeyDown={closeOnEscape(() => toggle(false))}>
       <div>
         <h3 className="fx-heading">Downtime on {code}</h3>
         <p className="fx-note">In minutes. The target is reduced for the time the machine was stopped.</p>
@@ -163,10 +172,12 @@ export const DowntimePopover: React.FC<Props & {
         </FxButton>
         <FxButton size="small" tone="slate" onClick={fillShift}>Down for the rest of the shift</FxButton>
       </div>
-      <label>
-        <span className="fx-label">Reason for low output or other remarks</span>
-        <Input.TextArea rows={2} maxLength={500} value={row.remarks} onChange={(e) => onChange({ remarks: e.target.value })} />
-      </label>
+      {withRemarks && (
+        <label>
+          <span className="fx-label">Reason for low output or other remarks</span>
+          <Input.TextArea rows={2} maxLength={500} value={row.remarks} onChange={(e) => onChange({ remarks: e.target.value })} />
+        </label>
+      )}
       <div className="fx-pop-foot">
         <strong style={{ marginRight: 'auto', alignSelf: 'center' }}>Total {formatNumber(total)} min</strong>
         <FxButton onClick={() => toggle(false)}>Done</FxButton>

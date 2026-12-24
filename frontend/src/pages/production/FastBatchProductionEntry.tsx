@@ -36,8 +36,10 @@ import { DowntimePopover, RejectionPopover } from './fastSheet/MachinePopovers';
 import { PackQuantityStep, PackSetupStep, PackSummaryStep, PacksPosted } from './fastSheet/PackingSteps';
 import { findStores, isSpokePacking, packingShifts, packsText } from './fastSheet/packingSheet.util';
 import { ChoiceSelect, FxButton, ItemSelect, Pills, QuantityInput, fillOf, moveInColumn, type Fill } from './fastSheet/SheetControls';
+import { cutDrafts, machineDrafts, packDrafts, type DraftRun } from './fastSheet/shiftSummary.util';
 import { useCuttingSheet } from './fastSheet/useCuttingSheet';
 import { PACKING_SCREEN, fetchNewestBatches, fetchPackingData, usePackingSheet } from './fastSheet/usePackingSheet';
+import { WhatsAppSummaryButton } from './fastSheet/WhatsAppSummary';
 import { CUTTING_URL, fetchCuttingFormData } from './cutting/cutData';
 import './fastSheet/fastSheet.css';
 
@@ -890,11 +892,32 @@ const FastBatchProductionEntry: React.FC = () => {
     </>
   );
 
+  /** What step 4 shows but the register does not hold yet. */
+  const drafts = () => {
+    if (!shift || !department) return [];
+    const run: DraftRun = {
+      date: header.date.format('YYYY-MM-DD'), division: lookups.divisions.find((d) => d.id === divisionId), department, shift, overtimeHours, hours,
+      commonReason: header.common.reason,
+    };
+    return isCutting ? cutDrafts(run, cutting.openViews)
+      : isPacking ? packDrafts(run, packing.openViews, userName || supervisor.trim())
+        : machineDrafts(run, active, rows, items);
+  };
+  const whatsApp = (
+    <WhatsAppSummaryButton
+      lookups={lookups} drafts={finished ? undefined : drafts} disabled={saving || Boolean(lines?.unclear)}
+      scope={divisionId && department && shift ? { divisionId, departmentId: department.id, shiftId: shift.id, date: header.date.format('YYYY-MM-DD') } : null}
+    />
+  );
+
   const postedView = posted && (
     <section className="fx-glass fx-panel" aria-label="Posted" style={{ display: 'grid', gap: token.marginLG }}>
-      <h2 className="fx-heading" role="status">
-        <CheckOutlined className="fx-good" /> {posted.length} {posted.length === 1 ? 'machine' : 'machines'} posted
-      </h2>
+      <div className="fx-bar">
+        <h2 className="fx-heading" role="status">
+          <CheckOutlined className="fx-good" /> {posted.length} {posted.length === 1 ? 'machine' : 'machines'} posted
+        </h2>
+        {whatsApp}
+      </div>
       <ul className="fx-posted">
         {posted.map((e) => <li key={e.id}><strong>{e.machineNo}</strong><span>{e.entryNumber}</span></li>)}
       </ul>
@@ -942,10 +965,10 @@ const FastBatchProductionEntry: React.FC = () => {
     store: `Output goes to ${context.outputStore?.name ?? 'no store: link one to this department'}`,
   };
   const machineView = !context ? null : step === 1 ? machinesStep : step === 2 ? outputStep : summaryStep;
-  const cuttingView = finished ? <CutsPosted sheet={cutting} />
+  const cuttingView = finished ? <CutsPosted sheet={cutting} action={whatsApp} />
     : step === 1 ? <CutSetupStep sheet={cutting} loading={loading} onRefresh={() => void loadLines()} />
       : step === 2 ? <CutQuantityStep sheet={cutting} attempted={attempted} /> : <CutSummaryStep sheet={cutting} />;
-  const packingView = finished ? <PacksPosted sheet={packing} />
+  const packingView = finished ? <PacksPosted sheet={packing} action={whatsApp} />
     : step === 1 ? <PackSetupStep sheet={packing} loading={loading} onRefresh={() => void loadLines()} />
       : step === 2 ? <PackQuantityStep sheet={packing} attempted={attempted} /> : <PackSummaryStep sheet={packing} />;
 
@@ -1008,6 +1031,7 @@ const FastBatchProductionEntry: React.FC = () => {
                   Back
                 </FxButton>
               )}
+              {step === 3 && whatsApp}
               {step < 3
                 ? <FxButton main icon={<ArrowRightOutlined />} busy={loading} disabled={step === 1 && !lines && checkingStock} onClick={() => void goNext()}>Next</FxButton>
                 : lines ? (

@@ -1,0 +1,66 @@
+/* A saved entry on the sheet of Production Entry 2028. It adds to fastSheet.css and uses the same --fx-* theme colors. */
+
+/* The dialog. Its class opts out of the shared window controls, which would also put it below the entry wizard. */
+.erp-draggable-modal-wrap.fx-saved-wrap { z-index: var(--fx-saved-layer) !important; pointer-events: auto; }
+.fx-saved-dialog.ant-modal { max-width: min(1240px, calc(100vw - 24px)); padding-bottom: 0; }
+.fx-saved-dialog .ant-modal-body { max-height: 94dvh; overflow-y: auto; overscroll-behavior: contain; }
+
+/* What the sheet opens lies above it: the message of the shift, its close question, and notices. */
+body:has(.fx-saved-wrap) .engineering-sheet-window.erp-draggable-modal-wrap { z-index: 65100 !important; }
+body:has(.fx-saved-wrap) .ant-modal-root:has(> .engineering-sheet-window) > .ant-modal-mask { z-index: 65090 !important; }
+body:has(.fx-saved-wrap) .ant-modal-root > .sheet-close-guard.ant-modal-wrap { z-index: 65200 !important; }
+body:has(.fx-saved-wrap) .ant-modal-root:has(> .sheet-close-guard) > .ant-modal-mask { z-index: 65190 !important; }
+body:has(.fx-saved-wrap) .ant-message { z-index: 70010 !important; }
+
+/* No page around it: the sheet is as tall as its content, and the dock needs no room for the assistant button. */
+.fx-sheet.fx-saved { min-height: 0; gap: 20px; padding: 20px 20px 0; }
+.fx-saved .fx-dock { flex-wrap: wrap; margin-inline: -20px; padding: 14px 20px calc(14px + env(safe-area-inset-bottom)); border-radius: 18px 18px 0 0; }
+.fx-saved .fx-dock-status { flex: 1 1 180px; }
+
+.fx-saved-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.fx-saved-close { margin-left: auto; }
+.fx-saved-close:hover { background: var(--fx-tint); color: var(--fx-text); }
+.fx-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 1fr)); gap: 16px 24px; }
+.fx-facts .fx-field { gap: 4px; }
+.fx-facts strong { font-weight: 600; overflow-wrap: anywhere; }
+.fx-saved .fx-field .ant-input-number, .fx-saved .fx-field .ant-select { width: 100%; }
+.fx-remarks { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+
+/* Target, output and achievement, above the wire that is drawn towards the target. */
+.fx-reach { display: grid; gap: 16px; }
+.fx-figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 24px; }
+.fx-figures > div { display: grid; align-content: start; gap: 4px; --tone-text: var(--fx-text); }
+.fx-figures > [data-tone='success'] { --tone-text: var(--fx-success-text); }
+.fx-figures > [data-tone='warning'] { --tone-text: var(--fx-warning-text); }
+.fx-drawn { position: relative; height: 10px; border-radius: 999px; background: var(--fx-hair); }
+.fx-drawn > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--fx-gleam) 45%, transparent), transparent 55%), var(--fx-success);
+}
+.fx-drawn[data-low] > span { background: linear-gradient(180deg, color-mix(in srgb, var(--fx-gleam) 45%, transparent), transparent 55%), var(--fx-warning); }
+.fx-drawn > i { position: absolute; top: -4px; bottom: -4px; width: 3px; border-radius: 2px; background: var(--fx-text); }
+
+.fx-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.fx-list li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--fx-hair); }
+.fx-list li:last-child { border-bottom: 0; }
+.fx-list li > strong { flex: none; font-weight: 700; }
+.fx-losses { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.fx-losses > div { display: grid; align-content: start; gap: 8px; }
+.fx-losses > div + div { padding-left: 24px; border-left: 1px solid var(--fx-hair); }
+.fx-cut + .fx-cut { padding-top: 20px; border-top: 1px solid var(--fx-hair); }
+
+@container fx (max-width: 760px) {
+  .fx-losses { grid-template-columns: minmax(0, 1fr); }
+  .fx-losses > div + div { padding: 24px 0 0; border-top: 1px solid var(--fx-hair); border-left: 0; }
+  .fx-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fx-figures > div:nth-child(2) { grid-column: 1 / -1; grid-row: 1; }
+}
+
+@media (max-width: 768px) {
+  .fx-saved-dialog .ant-modal-content { border-radius: 0 !important; }
+  .fx-saved-dialog .ant-modal-body { height: 100dvh; max-height: 100dvh; }
+  .fx-sheet.fx-saved { min-height: 100%; padding: 12px 12px 0; }
+  .fx-saved .fx-dock { margin-inline: -12px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
+}

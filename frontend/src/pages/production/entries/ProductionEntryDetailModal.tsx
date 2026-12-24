@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Modal, theme } from 'antd';
+import { SavedEntrySheet } from '../fastSheet/SavedEntrySheet';
 import EntryDetail from './EntryDetail';
 
 export interface ProductionEntryDetailModalProps {
@@ -10,10 +11,12 @@ export interface ProductionEntryDetailModalProps {
   onDeleted?: () => void;
 }
 
+/** Above the entry wizard, which opens it too. */
+const LAYER = 65000;
+
 /**
- * Enterprise Production Entry Detail Modal
- * Opens full shift production entry breakdown in a classic, professional,
- * high-fidelity popup modal responsive on both laptop and mobile viewports.
+ * View of one production entry: the 2028 sheet first, and from there the full
+ * record with route, stock movements, coil QR and Delete.
  */
 export const ProductionEntryDetailModal: React.FC<ProductionEntryDetailModalProps> = ({
   open,
@@ -23,7 +26,12 @@ export const ProductionEntryDetailModal: React.FC<ProductionEntryDetailModalProp
   onDeleted,
 }) => {
   const { token } = theme.useToken();
+  const [full, setFull] = useState(false);
+  useEffect(() => setFull(false), [open, entryId]);
   if (!open || !entryId) return null;
+  if (!full) {
+    return <SavedEntrySheet key={entryId} mode="view" entryId={entryId} zIndex={LAYER} onClose={onClose} onEdit={onEdit} onFull={() => setFull(true)} />;
+  }
 
   return (
     <Modal
@@ -31,7 +39,7 @@ export const ProductionEntryDetailModal: React.FC<ProductionEntryDetailModalProp
       onCancel={onClose}
       footer={null}
       width="96vw"
-      zIndex={65000}
+      zIndex={LAYER}
       wrapClassName="erp-draggable-modal-wrap erp-production-detail-wrap"
       closable={false}
       style={{ maxWidth: 1520, paddingBottom: 0 }}

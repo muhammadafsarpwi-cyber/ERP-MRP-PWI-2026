@@ -343,9 +343,12 @@ export const CutSummaryStep: React.FC<StepProps> = ({ sheet }) => {
   );
 };
 
-export const CutsPosted: React.FC<StepProps> = ({ sheet: { views } }) => (
+export const CutsPosted: React.FC<StepProps & { action: React.ReactNode }> = ({ sheet: { views }, action }) => (
   <section className="fx-glass fx-panel fx-stack" aria-label="Posted">
-    <h2 className="fx-heading" role="status"><CheckOutlined className="fx-good" /> {cutsText(views.length)} posted</h2>
+    <div className="fx-bar">
+      <h2 className="fx-heading" role="status"><CheckOutlined className="fx-good" /> {cutsText(views.length)} posted</h2>
+      {action}
+    </div>
     <ul className="fx-posted">
       {views.map(({ cut, order }) => (
         <li key={cut.key}>

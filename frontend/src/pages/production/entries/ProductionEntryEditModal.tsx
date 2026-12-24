@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Modal, Grid, theme } from 'antd';
+import { SavedEntrySheet } from '../fastSheet/SavedEntrySheet';
 import EntryForm from './EntryForm';
 import { entrySheetVars } from './entrySheet';
 import type { EntryContextParams } from './entryDockStore';
@@ -11,11 +12,16 @@ export interface ProductionEntryEditModalProps {
   modalParams?: EntryContextParams | null;
   onClose: () => void;
   onSuccess?: () => void;
+  /** Layer of the edit sheet, for a caller that is a high window itself. */
+  zIndex?: number;
+  /** Opens the full entry form elsewhere. By default it opens here, in place of the sheet. */
+  onFullForm?: (entryId: string) => void;
 }
 
 /**
  * Enterprise In-Modal Dual-Pane Dialog for Daily Production Entries.
- * - Mode 'edit': Loads existing entry, allows changing manufactured item, quantities, downtime, warehouses.
+ * - Mode 'edit': The 2028 sheet with the figures of the shift. Its "Full entry form" opens the form below,
+ *   which also changes the manufactured item, machine, date, shift and warehouses.
  * - Mode 'create': Pre-populates selected machine, date, shift, division/department and opens dual-pane entry form.
  * - Left Pane: Operational inputs (Item, Wire Size, Warehouses IN/OUT, Quantities, Scrap KG, Running Hours, Downtime).
  * - Right Pane: Live production, target analysis, and inventory reconciliation impacts.
@@ -29,13 +35,26 @@ export const ProductionEntryEditModal: React.FC<ProductionEntryEditModalProps> =
   modalParams,
   onClose,
   onSuccess,
+  zIndex = 2400,
+  onFullForm,
 }) => {
   const { token } = theme.useToken();
+  const [full, setFull] = useState(false);
+  useEffect(() => setFull(false), [open, entryId]);
   const screens = Grid.useBreakpoint();
   const isMobile = !screens.md;
 
   if (!open) return null;
   if (mode === 'edit' && !entryId) return null;
+  if (mode === 'edit' && !full) {
+    return (
+      <SavedEntrySheet
+        key={entryId!} mode="edit" entryId={entryId!} zIndex={zIndex} onClose={onClose}
+        onFull={() => (onFullForm ? onFullForm(entryId!) : setFull(true))}
+        onSaved={() => { onClose(); onSuccess?.(); }}
+      />
+    );
+  }
 
   const effectiveModalParams: EntryContextParams = modalParams || (entryId ? { entryId } : ({} as EntryContextParams));
 
@@ -43,7 +62,7 @@ export const ProductionEntryEditModal: React.FC<ProductionEntryEditModalProps> =
     <Modal
       open={open}
       className="entry-sheet-dialog"
-      zIndex={2400}
+      zIndex={zIndex}
       centered={!isMobile}
       width={isMobile ? '100vw' : '96vw'}
       style={

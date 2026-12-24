@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Button, Input, Switch, message, theme } from 'antd';
+import { Alert, Button, Input, Switch, message, theme } from 'antd';
 import { CopyOutlined, WhatsAppOutlined } from '@ant-design/icons';
 import DirectorWhatsAppPreview from '../../../components/dashboard/DirectorWhatsAppPreview';
 import { EngineeringSheetModal } from '../../../components/procurement/EngineeringSheetForm';
@@ -14,11 +14,15 @@ export interface DirectorSummaryWhatsAppModalProps {
   open: boolean;
   onClose: () => void;
   reportModel: DailyProductionReport | null;
+  /** Opened for one shift: the message names the shift and lists its machines too. */
+  shift?: boolean;
+  /** Shown above the sections, e.g. that some figures are not posted yet. */
+  note?: string;
 }
 
 const sections = [
-  { key: 'output', name: 'Production Output', help: 'Division and department totals' },
-  { key: 'items', name: 'Item Breakdown', help: 'Output by finished good or item' },
+  { key: 'output', name: 'Production Totals', help: 'Target, output and achievement' },
+  { key: 'items', name: 'Item/Machine Breakdown', help: 'Output by item, and by machine for a single shift' },
   { key: 'rejection', name: 'Rejection & Scrap', help: 'Part rejection and process scrap' },
   { key: 'hours', name: 'Downtime & Overtime', help: 'Reported hours by department' },
 ] as const;
@@ -28,7 +32,7 @@ const allSections: Record<Section, boolean> = { output: true, items: true, rejec
 const noSections: Record<Section, boolean> = { output: false, items: false, rejection: false, hours: false };
 
 export const DirectorSummaryWhatsAppModal: React.FC<DirectorSummaryWhatsAppModalProps> = ({
-  open, onClose, reportModel,
+  open, onClose, reportModel, shift = false, note,
 }) => {
   const { token } = theme.useToken();
   const settingsVersion = useWhatsAppSettingsVersion();
@@ -50,8 +54,9 @@ export const DirectorSummaryWhatsAppModal: React.FC<DirectorSummaryWhatsAppModal
       includeItems: selected.items,
       includeRejection: selected.rejection,
       includeHours: selected.hours,
+      includeMachines: shift,
     });
-  }, [reportModel, open, selected, settingsVersion]);
+  }, [reportModel, open, selected, shift, settingsVersion]);
 
   const handleCopy = async () => {
     if (!formattedText) return;
@@ -89,15 +94,17 @@ export const DirectorSummaryWhatsAppModal: React.FC<DirectorSummaryWhatsAppModal
       width={980}
       height={740}
       destroyOnHidden
-      minimizedTitle="Director WhatsApp Summary"
+      minimizedTitle={shift ? 'WhatsApp Summary' : 'Director WhatsApp Summary'}
       footer={null}
       title={
         <div className="sheet-title" style={{ lineHeight: 1.4, fontVariantNumeric: 'tabular-nums' }}>
           <div style={{ fontSize: token.fontSizeLG, fontWeight: 700, color: token.colorTextHeading }}>
-            Director WhatsApp Summary Preview
+            {shift ? 'WhatsApp Summary' : 'Director WhatsApp Summary Preview'}
           </div>
           <div style={{ fontSize: token.fontSizeSM, fontWeight: 400, color: token.colorTextSecondary }}>
-            {reportModel.divisionName} · {reportModel.dateLabel.replace(/^Date:\s*/, '')} · {departments} department{departments === 1 ? '' : 's'}
+            {reportModel.divisionName} · {reportModel.dateLabel.replace(/^Date:\s*/, '')} · {shift
+              ? [reportModel.sections[0]?.name, reportModel.shiftLabel?.replace(/^Shift:\s*/, '')].filter(Boolean).join(' · ')
+              : `${departments} department${departments === 1 ? '' : 's'}`}
           </div>
         </div>
       }
@@ -106,6 +113,7 @@ export const DirectorSummaryWhatsAppModal: React.FC<DirectorSummaryWhatsAppModal
         <section aria-label="Message options" style={{
           flex: '1 1 340px', minWidth: 0, display: 'grid', gap: token.marginLG, fontVariantNumeric: 'tabular-nums',
         }}>
+          {note && <Alert type="warning" showIcon message={note} />}
           <div>
             <div style={{ ...row, flexWrap: 'wrap', marginBottom: token.marginXS }}>
               <span style={label}>Sections · {count} of {sections.length}</span>
@@ -133,7 +141,7 @@ export const DirectorSummaryWhatsAppModal: React.FC<DirectorSummaryWhatsAppModal
               ))}
             </div>
             <div style={{ marginTop: token.marginXS, color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
-              Every message includes production output. Turning it off clears all sections.
+              Every message includes the production totals. Turning them off clears all sections.
             </div>
           </div>
           <div>

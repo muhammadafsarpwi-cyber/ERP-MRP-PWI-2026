@@ -2829,6 +2829,26 @@ export interface DirectorSummaryOptions {
   includeItems?: boolean;
   includeRejection?: boolean;
   includeHours?: boolean;
+  /** Lists the output of each machine below the items. For one shift: over a longer period the list would be too long to read. */
+  includeMachines?: boolean;
+}
+
+/** `  ▪ SPK-01: *12,960 PCS* (▲ 95.0%)`, one line per machine and unit. Hand packing has no machines. */
+function machineLines(lines: ReportLine[]): string[] {
+  const machines = new Map<string, { name: string; uom: string; actual: number; target: number }>();
+  for (const line of lines) {
+    if (line.cartons != null) continue;
+    const key = `${line.machine}|${line.uom}`;
+    const machine = machines.get(key) ?? { name: line.machine, uom: line.uom, actual: 0, target: 0 };
+    machine.actual += line.actual;
+    machine.target += line.configuredTarget ?? line.target ?? 0;
+    machines.set(key, machine);
+  }
+  return [...machines.values()].sort((a, b) => compareMachineNo(a.name, b.name)).map(({ name, uom, actual, target }) => {
+    const reached = target > 0 ? (actual / target) * 100 : null;
+    const share = reached === null ? '' : ` (${TONE_GLYPH[reached >= ACHIEVEMENT_THRESHOLD ? 'up' : 'down']} ${reached.toFixed(1)}%)`;
+    return `  ▪ ${name}: *${quantityText(actual, uom)}*${share}`;
+  });
 }
 
 /** `Downtime: 1.5h (Wire jam)` and `Overtime: 2h`; hours that are zero are left out. */
@@ -2934,6 +2954,8 @@ export function buildDirectorSummaryWhatsApp(
       const packed = itemCartons.get(item.code);
       itemRowLines.push(`  ▪ ${name}: *${packed != null ? `${quantityText(packed, 'CTN')} · ` : ''}${item.actualPcs} ${itemUom}*`);
     }
+    const machines = includeItems && options?.includeMachines ? machineLines(section.lines) : [];
+    if (machines.length > 0) itemRowLines.push('*Machine Breakdown:*', ...machines);
 
     let tpl = directorDeptTemplate(deptTemplate, includeHours ? hoursLines(section.lines) : [], itemRowLines.length > 0);
     if (!achText) tpl = tpl.replace(/\s*\(\s*\{achievement\}\s*\)/g, '');
@@ -2984,7 +3006,7 @@ export function buildDirectorSummaryWhatsApp(
   return renderWhatsAppTemplate(plainMainTemplate, {
     company: getCompanyName(),
     division: model.divisionName,
-    date: formatDirectorSummaryDate(model.dateLabel),
+    date: [formatDirectorSummaryDate(model.dateLabel), options?.includeMachines && model.shiftLabel].filter(Boolean).join('\n'),
     department_blocks: deptBlocks.join('\n\n'),
   });
 }

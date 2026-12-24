@@ -19,6 +19,7 @@ import { shiftLabelParts } from '../shiftLabel';
 import { GlobalLoading } from '../../../components/shared';
 import { useEntryDockStore, type EntryContextParams } from './entryDockStore';
 import ProductionEntryDetailModal from './ProductionEntryDetailModal';
+import ProductionEntryEditModal from './ProductionEntryEditModal';
 import {
   buildDepartmentFleetWhatsAppText,
   isFleetMachine,
@@ -295,6 +296,7 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
 
   // In-Modal Production Entry Detail Dialog State
   const [detailModalEntryId, setDetailModalEntryId] = useState<string | null>(null);
+  const [editEntryId, setEditEntryId] = useState<string | null>(null);
 
   // ── section & division-scoped target shifts (Loads all 5+ shifts configured for the active Section) ──
   const [scopedShifts, setScopedShifts] = useState<ShiftLk[] | null>(null);
@@ -504,7 +506,8 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
     useEntryDockStore.getState().openEntry(params);
   };
 
-  const handleEditEntry = (entryId: string) => {
+  /** The full entry form, which also changes the item, machine, date and shift. */
+  const openFullForm = (entryId: string) => {
     useEntryDockStore.getState().openEntry({
       from: 'select',
       entryId,
@@ -1719,7 +1722,7 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
                     onSelect={() => {
                       openNewEntry(m);
                     }}
-                    onEdit={(entryId) => handleEditEntry(entryId)}
+                    onEdit={(entryId) => setEditEntryId(entryId)}
                     onView={(entryId) => setDetailModalEntryId(entryId)}
                     onDelete={(entryId) => deleteEntry(entryId)}
                   />
@@ -1813,11 +1816,27 @@ const EntryMachineSelect: React.FC<EntryMachineSelectProps> = ({
         onClose={() => setDetailModalEntryId(null)}
         onEdit={(entryId) => {
           setDetailModalEntryId(null);
-          handleEditEntry(entryId);
+          setEditEntryId(entryId);
         }}
         onDeleted={() => {
           setDetailModalEntryId(null);
           setRefreshTick((t) => t + 1);
+        }}
+      />
+
+      <ProductionEntryEditModal
+        open={Boolean(editEntryId)}
+        entryId={editEntryId}
+        zIndex={65000}
+        onClose={() => setEditEntryId(null)}
+        onFullForm={(entryId) => {
+          setEditEntryId(null);
+          openFullForm(entryId);
+        }}
+        onSuccess={() => {
+          machineStatusCache.clear();
+          setRefreshTick((t) => t + 1);
+          onEntryCreated?.();
         }}
       />
 

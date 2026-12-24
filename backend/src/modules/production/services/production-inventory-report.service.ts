@@ -19,6 +19,9 @@ const RAW_WORD = /\braw\b/i;
 const N = (v: unknown): number => Number(v) || 0;
 const R4 = (v: number): number => Math.round(v * 10000) / 10000;
 
+/** Only a live BOM counts as demand. Draft, obsolete and switched-off BOMs keep their lines. */
+const LIVE_BOM_SQL = `b.deleted_at IS NULL AND b.is_active = true AND b.status = 'ACTIVE'`;
+
 /**
  * Production Inventory Report — built exclusively from REAL inventory data:
  *
@@ -461,7 +464,7 @@ export class ProductionInventoryReportService {
               END as component_factor
             FROM bill_of_materials b
             JOIN bom_lines bl ON bl.bom_id = b.id AND bl.is_active = true
-            WHERE b.deleted_at IS NULL
+            WHERE ${LIVE_BOM_SQL}
             ORDER BY b.product_id, bl.item_id, b.created_at DESC
           )
           SELECT 
@@ -541,7 +544,7 @@ export class ProductionInventoryReportService {
             AND so.status NOT IN ('Cancelled', 'Completed', 'Closed')
             AND (soi.quantity - COALESCE(soi.shipped_quantity, 0)) > 0
             AND soi.item_id = ANY($2)
-            AND soi.item_id NOT IN (SELECT product_id FROM bill_of_materials WHERE deleted_at IS NULL)
+            AND soi.item_id NOT IN (SELECT b.product_id FROM bill_of_materials b WHERE ${LIVE_BOM_SQL})
           GROUP BY soi.item_id`,
           [companyId, itemIds],
         );
