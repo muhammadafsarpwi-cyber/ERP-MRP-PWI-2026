@@ -59,6 +59,11 @@ export class ProductionBatchDowntimeDto {
 }
 
 export class ProductionBatchRejectionDto {
+  /** The machine's item that was rejected: its own material is drawn. Without it, the machine's first item. */
+  @IsOptional()
+  @IsUUID('loose')
+  itemId?: string | null;
+
   @IsString()
   @IsNotEmpty()
   @MaxLength(100)
@@ -98,7 +103,7 @@ export class ProductionBatchMachineDto {
 
   @IsOptional()
   @IsArray()
-  @ArrayMaxSize(4, { message: 'A maximum of 4 rejection categories per machine is allowed' })
+  @ArrayMaxSize(16, { message: 'A maximum of 4 rejection categories per production item is allowed' })
   @ValidateNested({ each: true })
   @Type(() => ProductionBatchRejectionDto)
   rejections?: ProductionBatchRejectionDto[];

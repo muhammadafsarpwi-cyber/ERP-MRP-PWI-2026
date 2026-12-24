@@ -6,7 +6,7 @@ import { MachineTargetService } from '../../machine-target/services/machine-targ
 import { pickTarget } from '../../machine-target/services/target-in-force.util';
 import {
   CreateProductionBatchDto, ProductionBatchContextQueryDto, ProductionBatchDowntimeDto, ProductionBatchMachineDto,
-  ProductionBatchMaterialsQueryDto,
+  ProductionBatchMaterialsQueryDto, ProductionBatchRejectionDto,
 } from '../dto';
 import type { CreateProductionEntryDto } from '../dto';
 import type { ProductionEntry } from '../entities';
@@ -17,6 +17,8 @@ import { ShiftCrewService } from './shift-crew.service';
 const PARALLEL_LOOKUPS = 4;
 /** Below this achievement an entry needs a reason, as on the Daily Production Entry form. */
 const REASON_BELOW_PCT = 70;
+/** Different categories on one machine; each may be entered for every item it made. */
+const MAX_REJECTION_CATEGORIES = 4;
 const LONG_SHIFT_HOURS = 12;
 /** A 12-hour shift is 8 duty hours plus overtime, 4 hours unless stated. */
 const LONG_SHIFT_DUTY_HOURS = 8;
@@ -88,6 +90,7 @@ interface ItemRow {
 }
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
+const round4 = (n: number): number => Math.round(n * 10000) / 10000;
 const toStore = (s: StoreRow | undefined): BatchStore | null => (s ? { id: s.id, code: s.warehouse_code, name: s.name } : null);
 const hasOwnScreen = (departmentName: string): boolean => /spoke\s*packing|cutting/i.test(departmentName);
 
@@ -321,7 +324,14 @@ export class ProductionBatchEntryService {
     const runningHours = round2(available - downtimeHours);
     const actualQuantity = line.items.reduce((sum, l) => sum + l.actualQuantity, 0);
     const rejections = line.rejections ?? [];
-    const scrapQuantity = Math.round(rejections.reduce((sum, r) => sum + r.quantity, 0) * 10000) / 10000;
+    const scrapQuantity = round4(rejections.reduce((sum, r) => sum + r.quantity, 0));
+    if (rejections.some((r) => r.itemId && !line.items.some((l) => l.itemId === r.itemId))) {
+      throw new BadRequestException('rejection is entered for an item that is not on this machine.');
+    }
+    const categories = this.byCategory(rejections);
+    if (categories.length > MAX_REJECTION_CATEGORIES) {
+      throw new BadRequestException(`use up to ${MAX_REJECTION_CATEGORIES} different rejection categories.`);
+    }
     if (runningHours <= 0 && (actualQuantity > 0 || scrapQuantity > 0)) {
       throw new BadRequestException('has output but is down for the whole shift. Correct the downtime or the output.');
     }
@@ -347,10 +357,10 @@ export class ProductionBatchEntryService {
       itemId: lineItems[0].id,
       // Quantities are typed in the item's unit: the engine refuses a target in another one.
       uomId: lineItems[0].base_uom_id,
-      actualQuantity: Math.round(actualQuantity * 10000) / 10000,
+      actualQuantity: round4(actualQuantity),
       scrapQuantity,
       processScrapKg: line.processScrapKg ?? 0,
-      rejectionRemarks: this.rejectionText(rejections, lineItems[0].uom ?? '') || undefined,
+      rejectionRemarks: this.rejectionText(categories, lineItems[0].uom ?? '') || undefined,
       runningHours,
       overtimeHours,
       downtimeHours,
@@ -359,10 +369,10 @@ export class ProductionBatchEntryService {
       warehouseId: outputStore?.id ?? null,
       rawMaterialWarehouseId: sourceStoreId,
       componentWarehouses,
-      // The engine consumes the entry's rejection with its first item, so the
-      // other lines carry none; otherwise that material would be issued twice.
+      // Each item carries its own rejection, so the engine issues that item's material for it.
       items: line.items.map((l, i) => ({
-        lineNumber: i + 1, itemId: l.itemId, actualQuantity: l.actualQuantity, scrapQuantity: i === 0 ? scrapQuantity : 0,
+        lineNumber: i + 1, itemId: l.itemId, actualQuantity: l.actualQuantity,
+        scrapQuantity: round4(rejections.reduce((sum, r) => sum + ((r.itemId ?? line.items[0].itemId) === l.itemId ? r.quantity : 0), 0)),
       })),
       downtimes,
     };
@@ -383,11 +393,21 @@ export class ProductionBatchEntryService {
     });
   }
 
+  /** One row per category: the same one on two items counts once. */
+  private byCategory(rows: ProductionBatchRejectionDto[]): Array<{ category: string; quantity: number }> {
+    const totals = new Map<string, { category: string; quantity: number }>();
+    for (const row of rows) {
+      const category = row.category.replace(/\|/g, '/').trim();
+      const known = totals.get(category.toLowerCase()) ?? { category, quantity: 0 };
+      totals.set(category.toLowerCase(), { ...known, quantity: round4(known.quantity + row.quantity) });
+    }
+    return [...totals.values()];
+  }
+
   /** "Head Crack" for one category, "Head Crack (12 PCS), Bent Wire (8 PCS)" for several. */
   private rejectionText(rows: Array<{ category: string; quantity: number }>, uom: string): string {
-    const clean = rows.map((r) => ({ ...r, category: r.category.replace(/\|/g, '/').trim() }));
-    if (clean.length <= 1) return clean[0]?.category ?? '';
-    return clean.map((r) => `${r.category} (${round2(r.quantity)} ${uom})`).join(', ');
+    if (rows.length <= 1) return rows[0]?.category ?? '';
+    return rows.map((r) => `${r.category} (${round2(r.quantity)} ${uom})`).join(', ');
   }
 
   /**

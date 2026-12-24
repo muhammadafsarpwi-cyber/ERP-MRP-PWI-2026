@@ -27,6 +27,38 @@ export function calcActualKg(
   return null;
 }
 
+type Weights = { weightPerPiece?: number | string | null; weightPerMeter?: number | string | null };
+/** An entry as the list API returns it, with the lines of its items. */
+export interface RejectedEntry {
+  uom?: { code?: string } | null;
+  scrapQuantity?: number | string | null;
+  item?: Weights | null;
+  nestedItems?: ReadonlyArray<Weights & { uomCode?: string | null; scrapQuantity?: number | string | null }> | null;
+}
+
+/**
+ * Part rejection of an entry in KG. `scrapQuantity` is the total of all its
+ * items and is weighed as the main one; what a line records for an item of
+ * another weight is then corrected to that weight. Entries that hold their
+ * rejection on the entry only, or on the main item, are not affected.
+ */
+export function entryRejectionKg({ uom, scrapQuantity, item, nestedItems }: RejectedEntry): number | null {
+  const code = uom?.code ?? '';
+  const weigh = (quantity: number, of?: Weights | null) => {
+    const [piece, meter] = [of?.weightPerPiece, of?.weightPerMeter].map((w) => (w == null ? null : Number(w)));
+    return calcActualKg(code, quantity, piece, meter);
+  };
+  const total = Number(scrapQuantity) || 0;
+  const kg = weigh(total, item);
+  if (kg == null || total <= 0) return kg;
+  const corrected = (nestedItems ?? []).reduce((sum, line) => {
+    const quantity = Number(line.scrapQuantity) || 0;
+    const own = quantity > 0 && (line.uomCode ?? code) === code ? weigh(quantity, line) : null;
+    return own ? sum + own - weigh(quantity, item)! : sum;
+  }, kg);
+  return Math.round(corrected * 10000) / 10000;
+}
+
 export function calcScrapPct(scrapQuantity: number, actualKg?: number | null): number | null {
   if (actualKg == null || actualKg <= 0) return null;
   return Math.round((scrapQuantity / actualKg) * 10000) / 100;

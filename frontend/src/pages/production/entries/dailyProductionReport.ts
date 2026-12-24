@@ -3,6 +3,7 @@ import { getCompanyName } from '../../../utils/companyProfile';
 import { formatNumber, toNum } from '../../../utils/numberFormat';
 import {
   calcActualKg,
+  entryRejectionKg,
   parsePartRejectionKgFromRemarks,
   parseWeightKgFromRemarks,
   perUnitWeightLabel,
@@ -1146,12 +1147,12 @@ export function buildDailyProductionReport(
      * its children — which is also what makes the printed parent row and the
      * flat Excel rows sum to exactly the same figure.
      *
-     * SCRAP deliberately does NOT roll up: the database records it at ENTRY
-     * level and does not allocate it to the child lines (one live entry holds
-     * 12.87 KG while all of its children report 0). Taking scrap from the
-     * children would delete real rejected stock from the audit copy, so the
-     * parent keeps the entry figure and Excel carries it on the block's first
-     * row — see `csvSubLineRow`. */
+     * SCRAP deliberately does NOT roll up: older entries record it at ENTRY
+     * level only (one live entry holds 12.87 KG while all of its children
+     * report 0). Taking scrap from the children would delete real rejected
+     * stock from the audit copy, so the parent keeps the entry figure, with
+     * what the lines do record weighed as their own part. Excel carries the
+     * rest on the block's first row — see `csvSubLineRow`. */
     const rolledUp = nested.length >= MULTI_ITEM_THRESHOLD;
     const actualKg =
       (rolledUp
@@ -1159,7 +1160,7 @@ export function buildDailyProductionReport(
         : calcActualKg(uom, actual, row.item?.weightPerPiece, row.item?.weightPerMeter)) ??
       parseWeightKgFromRemarks(row.remarks);
     const rejectionKg =
-      calcActualKg(uom, rejection, row.item?.weightPerPiece, row.item?.weightPerMeter) ??
+      entryRejectionKg({ ...row, uom: { code: uom }, scrapQuantity: rejection }) ??
       parsePartRejectionKgFromRemarks(row.remarks);
     const itemCode = blank(row.item?.itemCode);
     const itemName = blank(row.item?.name);
@@ -2180,8 +2181,8 @@ export function sectionItemTotals(section: ReportSection): ItemTotal[] {
       subs.forEach((sub) => {
         add(sub.itemCode || sub.item, sub.productName || sub.item, sub.actual, sub.actualKg ?? 0, sub.rejection, sub.rejectionKg ?? 0);
       });
-      /* …but the document's own scrap is NOT allocated to those child lines in
-       * the database (an entry can hold 12.87 KG while every child reports 0).
+      /* …but the document's own scrap may NOT be allocated to those child lines
+       * (an older entry can hold 12.87 KG while every child reports 0).
        * Attribute the UNALLOCATED REMAINDER to the first part so the card's
        * Σ Scrap still equals Σ entry scrap. In the common case the remainder
        * is 0 and nothing is added, so nothing is ever double counted. */
@@ -2399,8 +2400,8 @@ function csvLineCell(line: ReportLine, key: ReportColumnKey): string {
  *    row only. Carrying them on all N rows would multiply Σ Target by N the
  *    moment the column is summed, which is precisely the reconciliation the
  *    printed report depends on.
- *  · SCRAP leads with the ENTRY figure on row 1, because the database records
- *    scrap at entry level and does not allocate it to the child lines —
+ *  · SCRAP leads with the ENTRY figure on row 1, less what the other rows
+ *    show as their own: older entries record scrap at entry level only, and
  *    taking it from the children would silently drop real rejected stock.
  */
 function csvSubLineRow(
@@ -2409,6 +2410,9 @@ function csvSubLineRow(
   sub: ReportNestedLine,
   isBlockLead: boolean,
 ): string {
+  const others = nestedLinesOf(line).reduce((sum, other) => sum + (other === sub ? 0 : other.rejectionKg ?? 0), 0);
+  const leadKg = others > 0 ? round4(Math.max(0, (line.rejectionKg ?? 0) - others)) : line.rejectionKg;
+  const leadPct = others > 0 ? rejectionPercent(leadKg, sub.actualKg) : line.rejectionPct;
   return [
     ...model.columns.map((c) => {
       switch (c.key) {
@@ -2427,7 +2431,7 @@ function csvSubLineRow(
         case 'weight': return csvStacked(sub.perUnitWeight, csvStackNum(sub.actualKg));
         case 'rejectionScrap':
           return isBlockLead
-            ? csvStacked(csvStackNum(line.rejectionKg), rejectionPctLabel(line.rejectionPct))
+            ? csvStacked(csvStackNum(leadKg), rejectionPctLabel(leadPct))
             : csvStacked(csvStackNum(sub.rejectionKg), rejectionPctLabel(sub.rejectionPct));
         /* ---- document-level: first row of the block only ---- */
         case 'target': return isBlockLead ? csvNum(line.target) : '';

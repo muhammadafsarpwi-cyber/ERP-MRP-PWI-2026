@@ -13,7 +13,7 @@ import {
 import dayjs from 'dayjs';
 import apiService from '../../../services/api';
 import { formatNumber, formatDimension, toNum } from '../../../utils/numberFormat';
-import { calcActualKg, perUnitWeightLabel } from '../../../utils/productionWeight';
+import { calcActualKg, entryRejectionKg, perUnitWeightLabel } from '../../../utils/productionWeight';
 import { ITEM_TYPES } from '../../master-data/items/itemTypes';
 import KpiPercentage from '../../../components/kpi/KpiPercentage';
 import { GlobalLoading, DeleteConfirmModal } from '../../../components/shared';
@@ -913,6 +913,9 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
     .reduce((s, m) => s + toNum(m.quantity), 0);
 
   const outputItemLines = splitEntryItemLines(entry.items).outputs;
+  const rejectedKg = entryRejectionKg({
+    ...entry, nestedItems: outputItemLines.map((l) => ({ ...l.item, uomCode: l.uom?.code, scrapQuantity: l.scrapQuantity })),
+  });
   const hasInputMaterial = resolvedInputComponents.length > 0;
   const rawItem = productionInItem;
   // Resolve the actual UOM of the primary input material (ledger, store balance, or item base UOM)
@@ -1416,7 +1419,7 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
         </Text>
         {(entry.uom?.code === 'PCS' || entry.item?.baseUom?.code === 'PCS') && toNum(entry.item?.weightPerPiece) > 0 && toNum(entry.scrapQuantity) > 0 && (
           <Text type="secondary" style={{ marginLeft: 6 }}>
-            ({formatNumber(toNum(entry.scrapQuantity) * toNum(entry.item?.weightPerPiece), 3)} KG)
+            ({formatNumber(rejectedKg ?? toNum(entry.scrapQuantity) * toNum(entry.item?.weightPerPiece), 3)} KG)
           </Text>
         )}
       </Descriptions.Item>
@@ -2031,7 +2034,7 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
             const sUom = isPcs ? 'PCS' : (isM ? 'M' : (entry.uom?.code || 'KG'));
             const wpp = toNum(entry.item?.weightPerPiece);
             if (isPcs && wpp > 0 && toNum(entry.scrapQuantity) > 0) {
-              return `${sUom} (${formatNumber(toNum(entry.scrapQuantity) * wpp, 3)} KG)`;
+              return `${sUom} (${formatNumber(rejectedKg ?? toNum(entry.scrapQuantity) * wpp, 3)} KG)`;
             }
             return sUom;
           })()}

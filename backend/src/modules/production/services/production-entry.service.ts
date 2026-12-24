@@ -299,6 +299,22 @@ const sqlQtyToKg = (col: string): string =>
   `WHEN ${SQL_IS_GRS} THEN COALESCE(${col}, 0) * 144 * COALESCE(item.weight_per_piece, 0) ` +
   `WHEN ${SQL_IS_CNT} THEN COALESCE(${col}, 0) * COALESCE(item.weight_per_piece, 0) ` +
   `ELSE 0 END`;
+/**
+ * Rejection of an entry in KG. `scrap_quantity` is the total of all its items
+ * and is weighed as the main one; what a line records for another item is then
+ * corrected to that item's own weight. Entries that hold their rejection on
+ * the entry only, or on the main item, keep their figure.
+ */
+const REJECT_WEIGHT_GAP_SQL =
+  `CASE WHEN ${SQL_IS_KG} OR COALESCE(pe.scrap_quantity, 0) <= 0 THEN 0 ELSE COALESCE((` +
+  `SELECT SUM(line.scrap_quantity * CASE ` +
+  `WHEN ${SQL_IS_LEN} THEN COALESCE(NULLIF(made.weight_per_meter, 0) - COALESCE(item.weight_per_meter, 0), 0) ` +
+  `WHEN ${SQL_IS_GRS} THEN COALESCE(NULLIF(made.weight_per_piece, 0) - COALESCE(item.weight_per_piece, 0), 0) * 144 ` +
+  `WHEN ${SQL_IS_CNT} THEN COALESCE(NULLIF(made.weight_per_piece, 0) - COALESCE(item.weight_per_piece, 0), 0) ELSE 0 END) ` +
+  `FROM production_entry_items line JOIN items made ON made.id = line.item_id ` +
+  `WHERE line.production_entry_id = pe.id AND line.entry_kind = 'OUTPUT' AND line.deleted_at IS NULL ` +
+  `AND line.scrap_quantity > 0 AND line.item_id <> pe.item_id AND COALESCE(line.uom_id, pe.uom_id) = pe.uom_id), 0) END`;
+const REJECT_KG_SQL = `((${sqlQtyToKg('pe.scrap_quantity')}) + ${REJECT_WEIGHT_GAP_SQL})`;
 const sqlQtyToPcs = (col: string): string =>
   `CASE WHEN ${SQL_IS_KG} THEN (CASE WHEN COALESCE(item.weight_per_piece, 0) > 0 THEN COALESCE(${col}, 0) / item.weight_per_piece ELSE 0 END) ` +
   `WHEN ${SQL_IS_LEN} THEN 0 ` +
@@ -687,7 +703,7 @@ export class ProductionEntryService {
         // Unit-aware conversions (see sqlQtyToKg / sqlQtyToPcs above).
         `COALESCE(SUM(${ACTUAL_KG_SQL}), 0)::float AS "totalActualKg"`,
         `COALESCE(SUM(${ACTUAL_PCS_SQL}), 0)::float AS "totalActualPcs"`,
-        `COALESCE(SUM(${sqlQtyToKg('pe.scrap_quantity')}), 0)::float AS "totalRejectKg"`,
+        `COALESCE(SUM(${REJECT_KG_SQL}), 0)::float AS "totalRejectKg"`,
         `COALESCE(SUM(${sqlQtyToPcs('pe.scrap_quantity')}), 0)::float AS "totalRejectPcs"`,
         `COALESCE(SUM(${OVERTIME_SUM_SQL}), 0)::float AS "totalOvertime"`,
         'COALESCE(SUM(pe.downtime_hours), 0)::float AS "totalDowntime"',
@@ -1468,8 +1484,9 @@ export class ProductionEntryService {
     // shift add up to the single daily target.
     const agg = await this.itemRepo.manager.query(
       `WITH scoped AS (
-         SELECT pe.item_id, pe.uom_id, u.code AS uom_code,
+         SELECT pe.item_id, pe.uom_id, uom.code AS uom_code,
                 pe.target_quantity, pe.actual_quantity, pe.scrap_quantity,
+                ${REJECT_WEIGHT_GAP_SQL} AS reject_weight_gap,
                 COALESCE(pe.process_scrap_kg, 0) AS process_scrap_kg,
                 CASE WHEN ${SPOKE_PACKING_BATCH_SQL} THEN GREATEST(8 + ${OVERTIME_SUM_SQL} - COALESCE(pe.downtime_hours, 0), 0)
                      ELSE pe.running_hours END AS running_hours,
@@ -1481,7 +1498,8 @@ export class ProductionEntryService {
                 ${PACKING_DOCUMENT_KEY_SQL} AS document_key
            FROM production_entries pe
            LEFT JOIN shifts sh ON sh.id = pe.shift_id
-           LEFT JOIN uoms u ON u.id = pe.uom_id
+           LEFT JOIN uoms uom ON uom.id = pe.uom_id
+           LEFT JOIN items item ON item.id = pe.item_id
           WHERE ${aggWhere.join(' AND ')}
        ), shared AS (
          SELECT s.*,
@@ -1498,6 +1516,7 @@ export class ProductionEntryService {
               SUM(shift_target * share) AS target_quantity,
               SUM(actual_quantity) AS actual_quantity,
               SUM(scrap_quantity) AS scrap_quantity,
+              SUM(reject_weight_gap) AS reject_weight_gap,
               SUM(process_scrap_kg) AS process_scrap_kg,
               CASE WHEN COUNT(cut_kg) = COUNT(*) THEN SUM(cut_kg) END AS cut_kg,
               SUM(shift_running * share) AS running_hours,
@@ -1543,6 +1562,8 @@ export class ProductionEntryService {
       targetQuantity: number;
       actualQuantity: number;
       scrapQuantity: number;
+      /** KG to add to the rejection weighed as this item: part of it was other items of the same entries. */
+      rejectWeightGapKg?: number;
       processScrapKg: number;
       /** KG recorded by CCD Cutting & Packing, when every entry of this row came from there. */
       cutKg?: number | null;
@@ -1621,6 +1642,7 @@ addToDept(org, {
             targetQuantity: Number(r.target_quantity),
             actualQuantity: Number(r.actual_quantity),
             scrapQuantity: Number(r.scrap_quantity),
+            rejectWeightGapKg: Number(r.reject_weight_gap || 0),
             processScrapKg: Number(r.process_scrap_kg || 0),
             cutKg: r.cut_kg === null || r.cut_kg === undefined ? null : Number(r.cut_kg),
             runningHours: Number(r.running_hours),
@@ -1676,6 +1698,7 @@ addToDept(org, {
         actualKg,
         scrapPct: calcScrapPct(g.scrapQuantity, actualKg),
         scrapQuantity: this.round4(g.scrapQuantity),
+        rejectWeightGapKg: this.round4(g.rejectWeightGapKg || 0),
         processScrapKg: this.round4(g.processScrapKg || 0),
         runningHours: this.round2(g.runningHours),
         downtimeHours: this.round2(g.downtimeHours),
@@ -2335,7 +2358,7 @@ addToDept(org, {
     // Cut-to-length rows sit in a packing department but do lose material to cutting.
     const NO_CUTTING_SQL = `((COALESCE(department.name, '') ILIKE '%pack%' OR COALESCE(department.name, '') ILIKE '%plat%') AND NOT ${CUT_TO_LENGTH_SQL})`;
     const PART_REJECT_KG_SQL =
-      `(${sqlQtyToKg('pe.scrap_quantity')}) + CASE WHEN ${NO_CUTTING_SQL} THEN COALESCE(pe.process_scrap_kg, 0) ELSE 0 END`;
+      `${REJECT_KG_SQL} + CASE WHEN ${NO_CUTTING_SQL} THEN COALESCE(pe.process_scrap_kg, 0) ELSE 0 END`;
     const PROCESS_SCRAP_KG_SQL = `CASE WHEN ${NO_CUTTING_SQL} THEN 0 ELSE COALESCE(pe.process_scrap_kg, 0) END`;
     const HAS_SCRAP_SQL = '(COALESCE(pe.scrap_quantity, 0) > 0 OR COALESCE(pe.process_scrap_kg, 0) > 0)';
     const MACHINE_CODE_SQL = "COALESCE(machine.machine_code, pe.machine_no, 'Unassigned')";
@@ -4830,15 +4853,12 @@ addToDept(org, {
         // part's output: 40,000 posted where that part made 10,000. Across the
         // live data that inflated 18 of 41 items by ~494K phantom pieces.
         //
-        // Entry-level scrap still rides on the parent: the document records
-        // scrap once at entry level and children usually carry 0, and scrap is
-        // an audit trail with no balance impact either way.
-        const isMain = line.itemId === entry.itemId;
+        // Scrap is shared out below, once every line is known.
         outputs.set(line.itemId, {
           itemId: line.itemId,
           uomId: line.uomId ?? entry.uomId,
           actualQuantity: Number(line.actualQuantity ?? 0),
-          scrapQuantity: isMain ? Number(entry.scrapQuantity) : Number(line.scrapQuantity ?? 0),
+          scrapQuantity: Number(line.scrapQuantity ?? 0),
         });
       }
     }
@@ -4854,6 +4874,17 @@ addToDept(org, {
         scrapQuantity: Number(entry.scrapQuantity),
       });
     }
+    // `entry.scrapQuantity` is the DOCUMENT TOTAL as well. The other items keep
+    // what their own line records and the parent takes the rest, so the material
+    // of every rejected piece is issued once and from its own item. Most entries
+    // hold their scrap at entry level only: there the parent carries all of it.
+    let unassigned = Number(entry.scrapQuantity) || 0;
+    for (const output of outputs.values()) {
+      if (output.itemId === entry.itemId || output.uomId !== entry.uomId) continue;
+      output.scrapQuantity = Math.min(output.scrapQuantity, unassigned);
+      unassigned = this.round4(unassigned - output.scrapQuantity);
+    }
+    outputs.get(entry.itemId)!.scrapQuantity = unassigned;
     const result = [...outputs.values()];
     // Only genuine Hand Packing entries (recognised by machine number or
     // remarks, the same test used everywhere else) may exceed 4 items. A

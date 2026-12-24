@@ -12,7 +12,7 @@ import { checkProductionScrap, expectsProcessScrap, productionQtyToKg } from '..
 import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
 import { crewSum } from './shiftCrew.util';
 import {
-  downtimeLimit, joinRemarks, minutesText, outputQuantity, ownDowntime, readSplit, rejectedQuantity, rejectionLimitIssues, rejectionLineIssues, rejectionSplit,
+  downtimeLimit, joinRemarks, minutesText, outputQuantity, ownDowntime, readSplit, rejectedOf, rejectedQuantity, rejectionLimitIssues, rejectionLineIssues, rejectionSplit,
   rejectionTotals, shiftMinutes, splitRemarks,
   type Hours, type MachineRow, type RejectionLine,
 } from './fastSheet.util';
@@ -275,7 +275,8 @@ export function changesOf(entry: SavedEntry, draft: EntryDraft) {
   const { row } = draft;
   const changes = {
     quantity: !same(row.lines, saved.row.lines) || draft.cartons !== saved.cartons,
-    rejected: Math.abs(rejectedQuantity(row) - rejectedQuantity(saved.row)) > 0.00005,
+    // Moving rejection to another item changes the material it takes, also when the total stays.
+    rejected: row.lines.some((_, i) => Math.abs(rejectedOf(row, i) - rejectedOf(saved.row, i)) > 0.00005),
     rejection: !same(tidyRejections(row), tidyRejections(saved.row)),
     process: (row.processScrapKg ?? 0) !== (saved.row.processScrapKg ?? 0),
     pvc: (row.pvcRejectionKg ?? 0) !== (saved.row.pvcRejectionKg ?? 0),
@@ -302,7 +303,7 @@ export function draftIssues(entry: SavedEntry, draft: EntryDraft, materialRead: 
   if (packing && changed.quantity && !(Number(draft.cartons) > 0)) issues.push('Enter the cartons. To remove the batch, delete the entry.');
 
   if (changed.rejection) issues.push(...rejectionLineIssues(row));
-  if (changed.quantity || changed.rejected) issues.push(...rejectionLimitIssues(row, 0, outputLines(entry).map((l) => l.item?.name)));
+  if (changed.quantity || changed.rejected) issues.push(...rejectionLimitIssues(row, outputLines(entry).map((l) => l.item?.name)));
   if (row.processScrapKg && (changed.process || changed.quantity)) {
     const items = outputLines(entry);
     const { error } = checkProductionScrap(row.lines.map((l, i) => ({
@@ -351,14 +352,13 @@ export function updatePayload(entry: SavedEntry, draft: EntryDraft, posted: Post
     const rejected = changed.rejected ? Number(rejectedQuantity(row).toFixed(4)) : toNum(entry.scrapQuantity);
     const lines = outputLines(entry);
     // Stock follows the lines, and many older entries hold their rejection on the entry only, or in KG on the line.
-    const spread = !changed.rejected && Math.abs(lines.reduce((sum, l) => sum + toNum(l.scrapQuantity), 0) - rejected) < 0.0001;
+    const spread = Math.abs(lines.reduce((sum, l) => sum + toNum(l.scrapQuantity), 0) - rejected) < 0.0001;
     const quantities = packed ? [piecesFor(entry, draft.cartons!)] : row.lines.map((l) => l.quantity ?? 0);
     body.actualQuantity = Number(quantities.reduce((sum, q) => sum + q, 0).toFixed(4));
     body.scrapQuantity = rejected;
     body.items = lines.map((l, i) => ({
       lineNumber: i + 1, id: l.id, itemId: l.itemId, uomId: l.uomId, targetQuantity: toNum(l.targetQuantity), actualQuantity: quantities[i],
-      // Rejection belongs to the first item: on every line it would draw its material more than once.
-      scrapQuantity: spread ? toNum(l.scrapQuantity) : i === 0 ? rejected : 0,
+      scrapQuantity: changed.rejected ? Number(rejectedOf(row, i).toFixed(4)) : spread ? toNum(l.scrapQuantity) : i === 0 ? rejected : 0,
       runningHours: toNum(l.runningHours), routingCode: l.routingCode ?? undefined, remarks: packed?.line ?? l.remarks ?? undefined,
     }));
     if (entry.warehouseId) body.warehouseId = entry.warehouseId;

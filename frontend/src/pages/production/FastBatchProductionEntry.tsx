@@ -25,8 +25,8 @@ import { expectsProcessScrap } from './entries/ScrapEntryWarnings';
 import { StockBadge } from '../store/components/StoreEntrySheet';
 import {
   MAX_ITEMS, REASON_BELOW_PCT, achievement, byUnit, defaultOvertime, downtimeLimit, inputChoices, inputText, isLongShift, isSpiral, isTouched,
-  itemChoices, joinRemarks, kgPerMetre, lineItems, machineBlock, mainLine, minutesText, newRow, outputQuantity, ownDowntime, pickMaterial, pickSource, pickedInputs,
-  postedLines, proratedTarget, rejectedOf, rejectedQuantity, rejectionSplit, rejectionTotals, sheetIssues, shiftMinutes, stockState, unitTotals, weighAgain,
+  itemChoices, joinRemarks, kgPerMetre, lineItems, machineBlock, minutesText, newRow, outputQuantity, ownDowntime, pickMaterial, pickSource, pickedInputs,
+  postedRejections, proratedTarget, rejectedOf, rejectedQuantity, rejectionSplit, sheetIssues, shiftMinutes, stockState, unitTotals, weighAgain,
   weightText, withoutLine,
   type Catalog, type DowntimeLine, type Hours, type ItemMaterials, type MachineRow, type Materials, type OutputLine, type Rows,
   type SheetContext, type SheetMachine,
@@ -486,8 +486,8 @@ const FastBatchProductionEntry: React.FC = () => {
           return {
             machineId: m.id,
             operatorName: row.operator.trim(),
-            items: postedLines(row, mainLine(m, row)).map((l) => ({ itemId: l.itemId, actualQuantity: l.quantity ?? 0 })),
-            rejections: rejectionTotals(row.rejections),
+            items: row.lines.map((l) => ({ itemId: l.itemId, actualQuantity: l.quantity ?? 0 })),
+            rejections: postedRejections(row),
             processScrapKg: row.processScrapKg ?? undefined,
             downtimes: row.downtimes.map((d) => ({ ...reasonFields(d.reason!, reasons), minutes: d.minutes })),
             remarks: joinRemarks(row, rejectionSplit(row, lineItems(row, items).map((i) => i?.itemCode), unitOf(row.lines[0].itemId))) || undefined,
@@ -852,7 +852,7 @@ const FastBatchProductionEntry: React.FC = () => {
         <div className="fx-cell">
           <span className="fx-label">Rejection</span>
           <RejectionPopover code={machine.machineCode} row={row} unit={unit} processScrap={processScrap} pvc={pvc}
-            items={lineItems(row, items)} main={mainLine(machine, row)}
+            items={lineItems(row, items)}
             onChange={(patch) => patchRow(machine.id, patch)} />
           {rejectedQuantity(row) > 0 && Boolean(row.pvcRejectionKg) && <span className="fx-note">PVC {formatNumber(row.pvcRejectionKg)} KG</span>}
         </div>
@@ -938,7 +938,6 @@ const FastBatchProductionEntry: React.FC = () => {
               const target = proratedTarget(m, row, hours);
               const reached = target ? achievement(outputQuantity(row), target.quantity) : null;
               const made = lineItems(row, items);
-              const main = mainLine(m, row);
               return (
                 <tr key={m.id}>
                   <td data-label="Machine"><strong>{m.machineCode}</strong></td>
@@ -962,7 +961,6 @@ const FastBatchProductionEntry: React.FC = () => {
                     {made.length > 1 && made.map((item, i) => rejectedOf(row, i) > 0 && (
                       <div key={item?.id ?? i} className="fx-note">[{item?.itemCode}] {formatNumber(rejectedOf(row, i))} {unit} {weightText(rejectedOf(row, i), unit, item)}</div>
                     ))}
-                    {row.rejections.some((r) => (r.output ?? 0) !== main) && <div className="fx-note">Material used: that of [{made[main]?.itemCode}]</div>}
                     {Boolean(row.pvcRejectionKg) && <div className="fx-note">PVC {formatNumber(row.pvcRejectionKg)} KG</div>}
                     {row.rejectionReason.trim() && <div className="fx-note">{row.rejectionReason}</div>}
                   </td>

@@ -80,6 +80,7 @@ import { diagonalExpandIcon } from '../../sales/salesAnalyticsUi';
 import {
   calcActualKg,
   KG_UOMS,
+  entryRejectionKg,
   formatStandardUnitWeight,
   parsePartRejectionKgFromRemarks,
   parseWeightKgFromRemarks,
@@ -2772,7 +2773,7 @@ const EntryList: React.FC = () => {
           calcActualKg(uom, toNum(r.actualQuantity), r.item?.weightPerPiece, r.item?.weightPerMeter) ??
           parseWeightKgFromRemarks(r.remarks);
         const scrapKg =
-          calcActualKg(uom, scrap, r.item?.weightPerPiece, r.item?.weightPerMeter) ??
+          entryRejectionKg({ ...r, uom: { code: uom }, scrapQuantity: scrap }) ??
           parsePartRejectionKgFromRemarks(r.remarks);
         const producedKg = Number(actualKg || 0) + Number(scrapKg || 0);
         const rejPct = producedKg > 0 ? (Number(scrapKg || 0) / producedKg) * 100 : 0;
@@ -3957,7 +3958,7 @@ const EntryList: React.FC = () => {
                               const kg = calcActualKg(uom, actual, r.item?.weightPerPiece, r.item?.weightPerMeter)
                                 ?? parseWeightKgFromRemarks(r.remarks);
                               const scrap = toNum(r.scrapQuantity);
-                              const partKg = calcActualKg(uom, scrap, r.item?.weightPerPiece, r.item?.weightPerMeter)
+                              const partKg = entryRejectionKg(r)
                                 ?? parsePartRejectionKgFromRemarks(r.remarks);
                               const processKg = toNum(r.processScrapKg);
                               const scrapText = partKg == null && scrap > 0

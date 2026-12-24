@@ -193,14 +193,19 @@ export function splitRemarks(saved: string): RemarkParts {
 // ─── Rejection of several items ──────────────────────────────────────────────
 
 /*
- * The server records the rejection of a machine as a whole, on the item it gets
- * first, and draws that item's material for it. Which item each part belongs to
- * is kept in the remarks: "[WIP-CS-002] Head Crack (104.17 M), [WIP-CS-004] Bent Wire (3 M)".
+ * Every rejection line is posted with its item, which draws that item's material.
+ * The entry keeps the quantity per item; the category of each is kept in the
+ * remarks: "[WIP-CS-002] Head Crack (104.17 M), [WIP-CS-004] Bent Wire (3 M)".
  */
 
 const tidyCategory = (category: string) => category.replace(/\|/g, '/').trim();
 
-/** One line per category: the same one on two items is a single line for the server. */
+/** The rejection lines as they are posted, each with its item. */
+export const postedRejections = ({ lines, rejections }: MachineRow) => rejections.map((r) => ({
+  itemId: lines[r.output ?? 0].itemId, category: tidyCategory(r.category), quantity: r.quantity ?? 0,
+}));
+
+/** One line per category, as the server writes them in the remarks: the same one on two items counts once. */
 export function rejectionTotals(rejections: RejectionLine[]): Array<{ category: string; quantity: number }> {
   const totals = new Map<string, { category: string; quantity: number }>();
   for (const r of rejections) {
@@ -224,19 +229,6 @@ export function readSplit(saved: string, codes: Array<string | undefined>): Reje
   return lines.some((l) => l.output < 0) ? [] : lines;
 }
 
-/**
- * The output line that is posted first. When only another item was rejected it is that one, so its own material is drawn. The server
- * reads the machine's target from the first item too, so the order stays when the two targets differ.
- */
-export function mainLine(machine: SheetMachine, row: MachineRow): number {
-  const rejected = [...new Set(row.rejections.map((r) => r.output ?? 0))];
-  if (rejected.length !== 1 || !row.lines[rejected[0]]) return 0;
-  const [first, other] = [0, rejected[0]].map((i) => machine.targets[row.lines[i].itemId ?? '']);
-  return first && other && first.targetQuantity === other.targetQuantity && first.standardHours === other.standardHours && first.uom === other.uom
-    ? rejected[0] : 0;
-}
-export const postedLines = (row: MachineRow, main: number) => [row.lines[main], ...row.lines.filter((_, i) => i !== main)];
-
 /** What is wrong with the rejection lines themselves. */
 export function rejectionLineIssues(row: MachineRow): string[] {
   const issues: string[] = [];
@@ -249,16 +241,10 @@ export function rejectionLineIssues(row: MachineRow): string[] {
   return issues;
 }
 
-/** Rejection stays within the output of its item, and all of it within that of the item the server records it on. */
-export function rejectionLimitIssues(row: MachineRow, main: number, names: Array<string | undefined>): string[] {
-  const issues = row.lines.flatMap(({ quantity }, i) => (quantity !== null && rejectedOf(row, i) > quantity
+/** Rejection stays within the output of its item. */
+export const rejectionLimitIssues = (row: MachineRow, names: Array<string | undefined>): string[] =>
+  row.lines.flatMap(({ quantity }, i) => (quantity !== null && rejectedOf(row, i) > quantity
     ? [`Rejection of ${names[i] ?? 'the item'} cannot be more than its output.`] : []));
-  const most = row.lines[main].quantity;
-  if (!issues.length && most !== null && rejectedQuantity(row) > most) {
-    issues.push(`Rejection of all items together cannot be more than the output of ${names[main] ?? 'the first item'}.`);
-  }
-  return issues;
-}
 
 export interface Hours { shift: number; limit: number; common: number }
 
@@ -396,13 +382,11 @@ interface Need { input: MaterialInput; quantity: number; machineIds: string[] }
 /** Material the active machines need together, per material and store. */
 export function materialNeeds(machines: SheetMachine[], rows: Rows, materials: Materials): Need[] {
   const needs = new Map<string, Need>();
-  for (const machine of machines) {
-    const { id } = machine;
+  for (const { id } of machines) {
     const row = rows[id];
-    const main = mainLine(machine, row);
     row.lines.forEach((line, index) => {
       const found = line.itemId ? materials[line.itemId] : undefined;
-      const quantity = (line.quantity ?? 0) + (index === main ? rejectedQuantity(row) : 0);
+      const quantity = (line.quantity ?? 0) + rejectedOf(row, index);
       if (!found || typeof found === 'string' || quantity <= 0) return;
       for (const input of found.inputs) {
         const key = `${input.itemId}|${input.store?.id ?? ''}`;
@@ -443,7 +427,7 @@ export function rowIssues(machine: SheetMachine, row: MachineRow, items: SheetIt
 
   const made = lineItems(row, items);
   if (!idleAllShift && !row.rejections.length && !row.noRejection && !row.pvcRejectionKg) issues.push('Record the rejection or confirm there was none.');
-  issues.push(...rejectionLineIssues(row), ...rejectionLimitIssues(row, mainLine(machine, row), made.map((i) => i?.name)));
+  issues.push(...rejectionLineIssues(row), ...rejectionLimitIssues(row, made.map((i) => i?.name)));
   if (rejectionTotals(row.rejections).length > MAX_REJECTIONS) issues.push(`Use up to ${MAX_REJECTIONS} different rejection categories on one machine.`);
 
   if (row.processScrapKg) {

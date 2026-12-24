@@ -29,7 +29,7 @@
  * ──────────────────────────────────────────────────────────────────────────── */
 
 import { formatNumber, toNum } from '../../../utils/numberFormat';
-import { calcActualKg, KG_UOMS } from '../../../utils/productionWeight';
+import { calcActualKg, entryRejectionKg, KG_UOMS } from '../../../utils/productionWeight';
 import { round2 } from './downtimeHours';
 import { entryOvertimeHours } from './overtimeHours';
 import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
@@ -1072,7 +1072,7 @@ export function entryPartRejectKg(row: ProductionEntryRow): number {
 
   let kg = 0;
   if (sq > 0) {
-    kg = kgOf(row, sq);
+    kg = entryRejectionKg(row) ?? 0;
     if (kg <= 0) {
       const uomCode = (row.uom?.code || '').toUpperCase().trim();
       if (KG_UOMS.has(uomCode)) {

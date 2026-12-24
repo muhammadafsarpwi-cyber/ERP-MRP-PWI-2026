@@ -41,11 +41,9 @@ export const RejectionPopover: React.FC<Props & {
   unit: string; processScrap: boolean;
   /** The items of the output lines, in their order. */
   items: Array<(ItemWeight & { name: string; itemCode: string }) | null | undefined>;
-  /** The output line whose material is drawn for all rejection on the machine. */
-  main?: number;
   /** Spiral records its rejected PVC here, where other stages have process scrap. */
   pvc: boolean;
-}> = ({ code, row, unit, items, main = 0, processScrap, pvc, onChange }) => {
+}> = ({ code, row, unit, items, processScrap, pvc, onChange }) => {
   const [open, setOpen] = useState(false);
   /** Rejection is mostly weighed, so KG comes first. It only changes how the amounts are shown and typed. */
   const [entry, setEntry] = useState<'KG' | 'UNIT'>('KG');
@@ -90,7 +88,7 @@ export const RejectionPopover: React.FC<Props & {
         </div>
         <p className="fx-note">
           Up to {MAX_REJECTIONS} categories{canWeigh ? '' : `, in ${unit}`}.
-          {several && ` Select the item of each one${canWeigh ? ': its own weight is used' : ''}.`}
+          {several && ` Select the item of each one: its own ${canWeigh ? 'weight and material are' : 'material is'} used.`}
         </p>
       </div>
       {row.rejections.map((line, i) => {
@@ -136,11 +134,6 @@ export const RejectionPopover: React.FC<Props & {
           Add category
         </FxButton>
       </div>
-      {several && row.rejections.some((r) => r.output !== undefined && r.output !== main) && (
-        <p className="fx-note">
-          Stock: the material of {items[main]?.name ?? 'the first item'} is used for all rejection on {code}. The items you select are saved in the remarks.
-        </p>
-      )}
       {processScrap && (
         <label className="fx-pop-line">
           <span>Process scrap (KG), optional</span>

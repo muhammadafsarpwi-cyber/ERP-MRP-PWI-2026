@@ -20,7 +20,7 @@ import apiService from '../../services/api';
 import dashboardService, { FilterOption } from '../../services/dashboardService';
 import { PageHeader, PageToolbar, ERPTable, TabKeepAlive, GlobalLoading } from '../../components/shared';
 import { ITEM_TYPES } from '../master-data/items/itemTypes';
-import { calcActualKg, perUnitWeightLabel, COUNT_UOMS } from '../../utils/productionWeight';
+import { calcActualKg, entryRejectionKg, perUnitWeightLabel, COUNT_UOMS, type RejectedEntry } from '../../utils/productionWeight';
 import { matchesTabRefresh, tabSessionCache, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import './productionReports.css';
 
@@ -78,6 +78,8 @@ interface ReportItem {
   uomCode: string;
   baseWeight?: number | null; weightPerPiece?: number | null; weightPerMeter?: number | null; weightUomCode?: string | null;
   actualKg?: number | null; scrapPct?: number | null; processScrapKg?: number;
+  /** KG to add to the rejection weighed as this item: part of it was other items of the same entries. */
+  rejectWeightGapKg?: number;
   targetQuantity: number; actualQuantity: number; scrapQuantity: number;
   runningHours: number; downtimeHours: number; plannedHours: number; entryCount: number;
   achievementPercentage: number | null; efficiencyPercentage: number | null;
@@ -99,6 +101,7 @@ interface ProdEntryRow {
   item?: { itemCode?: string; name?: string; weightPerPiece?: number | null; weightPerMeter?: number | null } | null;
   uom?: { code?: string } | null; shift?: ShiftLike | null;
   department?: { name?: string } | null;
+  nestedItems?: RejectedEntry['nestedItems'];
 }
 interface ProdOrderRow {
   id: string; orderNumber: string; status: string; priority: string;
@@ -213,7 +216,7 @@ const pctOf = (num: number, den: number): number | null => (den > 0 ? (num / den
    Total Scrap (KG) = Part Rejection (KG) + Process Scrap (KG) — never mixes PCS with KG. */
 const rejFields = (i: {
   uomCode: string; scrapQuantity: number; actualQuantity: number; actualKg?: number | null;
-  processScrapKg?: number; weightPerPiece?: number | null; weightPerMeter?: number | null;
+  processScrapKg?: number; rejectWeightGapKg?: number; weightPerPiece?: number | null; weightPerMeter?: number | null;
 }) => {
   const count = isCountUom(i.uomCode);
   const raw = n(i.scrapQuantity);
@@ -221,7 +224,7 @@ const rejFields = (i: {
   const actualKg = n(i.actualKg);
   const processScrapKg = n(i.processScrapKg);
   const partRejectPcs = count ? raw : 0;
-  const partRejectKg = calcActualKg(i.uomCode, raw, i.weightPerPiece, i.weightPerMeter) ?? (count ? 0 : raw);
+  const partRejectKg = (calcActualKg(i.uomCode, raw, i.weightPerPiece, i.weightPerMeter) ?? (count ? 0 : raw)) + n(i.rejectWeightGapKg);
   const totalScrapKg = partRejectKg + processScrapKg;
   const totalScrapPct = pctOf(totalScrapKg, actualKg);
   return {
@@ -627,9 +630,7 @@ const ProductionReports: React.FC = () => {
         const processScrapKg = Number(i.processScrapKg || 0);
 
         const partRejectPcs = isCountUom ? rawScrap : 0;
-        const partRejectKg = isCountUom
-          ? (calcActualKg(i.uomCode, rawScrap, i.weightPerPiece, i.weightPerMeter) ?? 0)
-          : rawScrap;
+        const { partRejectKg } = rejFields(i);
 
         const totalScrapKg = Math.round((partRejectKg + processScrapKg) * 1000) / 1000;
 
@@ -1116,7 +1117,10 @@ const ProductionReports: React.FC = () => {
       const kg = calcActualKg(r.uom?.code ?? '', n(r.actualQuantity), r.item?.weightPerPiece, r.item?.weightPerMeter);
       return <Text style={{ fontVariantNumeric: 'tabular-nums' }}>{kg == null ? '—' : fmt2(kg)}</Text>;
     } },
-    { title: 'Rejection (KG)', dataIndex: 'scrapQuantity', key: 'scrap', align: 'right', width: 85, render: (v: number) => (v > 0 ? <Text style={{ color: '#dc2626' }}>{fmt2(v)}</Text> : fmt(v)) },
+    { title: 'Rejection (KG)', key: 'scrap', align: 'right', width: 85, render: (_, r) => {
+      const kg = entryRejectionKg(r);
+      return kg == null ? '—' : <Text type={kg > 0 ? 'danger' : undefined} style={{ fontVariantNumeric: 'tabular-nums' }}>{fmt2(kg)}</Text>;
+    } },
     { title: 'Run Hrs', dataIndex: 'runningHours', key: 'run', align: 'right', width: 80, render: (v: number) => fmt2(v) },
     { title: 'Operator', dataIndex: 'operatorName', key: 'op', width: 120, render: (v) => v || '–' },
   ];
@@ -1180,7 +1184,7 @@ const ProductionReports: React.FC = () => {
         break;
       case 'entries':
         downloadCsv('production-entries', ['Date', 'Shift', 'Machine', 'Item', 'UOM', 'Per Unit Weight', 'Target', 'Actual', 'Actual KG', 'Rejection (KG)', 'Run Hrs', 'Operator'],
-          entries.map((r) => [dt(r.entryDate), rowShiftLabel(r, shifts), r.machineNo ?? '', r.item?.name ?? '', r.uom?.code ?? '', perUnitWeightLabel(r.uom?.code ?? '', r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '—', r.targetQuantity, r.actualQuantity, calcActualKg(r.uom?.code ?? '', n(r.actualQuantity), r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '', r.scrapQuantity, r.runningHours, r.operatorName ?? '']));
+          entries.map((r) => [dt(r.entryDate), rowShiftLabel(r, shifts), r.machineNo ?? '', r.item?.name ?? '', r.uom?.code ?? '', perUnitWeightLabel(r.uom?.code ?? '', r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '—', r.targetQuantity, r.actualQuantity, calcActualKg(r.uom?.code ?? '', n(r.actualQuantity), r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '', entryRejectionKg(r)?.toFixed(2) ?? '', r.runningHours, r.operatorName ?? '']));
         break;
       case 'orders':
         downloadCsv('production-orders', ['Order #', 'Product', 'UOM', 'Per Unit Weight', 'Planned', 'Produced', 'Actual KG', 'Scrap', 'Status', 'Priority', 'Due'],
@@ -1215,7 +1219,7 @@ const ProductionReports: React.FC = () => {
         tables = [{ head: ['Production Family', 'UOMs', 'Target', 'Actual', 'Actual KG', 'Rejection (KG)', 'Achievement %'], body: familyRows.map((r) => [FAMILY_LABELS[r.family] ?? r.family, r.uomCodes, r.target, r.actual, r.actualKg, r.scrap, r.achievement == null ? '' : r.achievement.toFixed(1)]) }];
         break;
       case 'entries':
-        tables = [{ head: ['Date', 'Shift', 'Machine', 'Item', 'UOM', 'Per Unit Weight', 'Target', 'Actual', 'Actual KG', 'Rejection (KG)'], body: entries.map((r) => [dt(r.entryDate), rowShiftLabel(r, shifts), r.machineNo ?? '', r.item?.name ?? '', r.uom?.code ?? '', perUnitWeightLabel(r.uom?.code ?? '', r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '—', r.targetQuantity, r.actualQuantity, calcActualKg(r.uom?.code ?? '', n(r.actualQuantity), r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '', r.scrapQuantity]) }];
+        tables = [{ head: ['Date', 'Shift', 'Machine', 'Item', 'UOM', 'Per Unit Weight', 'Target', 'Actual', 'Actual KG', 'Rejection (KG)'], body: entries.map((r) => [dt(r.entryDate), rowShiftLabel(r, shifts), r.machineNo ?? '', r.item?.name ?? '', r.uom?.code ?? '', perUnitWeightLabel(r.uom?.code ?? '', r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '—', r.targetQuantity, r.actualQuantity, calcActualKg(r.uom?.code ?? '', n(r.actualQuantity), r.item?.weightPerPiece, r.item?.weightPerMeter) ?? '', entryRejectionKg(r)?.toFixed(2) ?? '']) }];
         break;
       case 'orders':
         tables = [{ head: ['Order #', 'Product', 'UOM', 'Per Unit Weight', 'Planned', 'Produced', 'Actual KG', 'Scrap', 'Status', 'Priority'], body: orders.map((r) => {
