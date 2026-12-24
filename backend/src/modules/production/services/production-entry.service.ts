@@ -200,15 +200,20 @@ const OVERTIME_SUM_SQL =
 /* ── TARGET GRID — the SQL twin of the frontend target engine ─────────────
    `displayRunningHours` (frontend/.../downtimeHours.ts → effectiveRunning):
 
-       planned > 0 → clamp(planned + max(0, OT) − downtime, 0, planned + max(0, OT))
-       planned = 0 → the persisted running_hours column (legacy fallback)
+       planned ≥ 12 → available = max(planned, 8 + OT): the 12 hours already hold the overtime
+       planned > 0  → available = planned + OT
+       both         → clamp(available − downtime, 0, available)
+       planned = 0  → the persisted running_hours column (legacy fallback)
 
    Aliases required: `pe` = production_entries, `sh` = shifts.
    MUST stay equivalent to that helper or the KPI totals and the grid's
    TARGET column would disagree on the same rows. */
 const DISPLAY_RUN_HOURS_SQL =
   (() => {
-    const avail = `(COALESCE(sh.planned_hours, 0) + GREATEST(${OVERTIME_SUM_SQL}, 0))`;
+    const overtime = `GREATEST(${OVERTIME_SUM_SQL}, 0)`;
+    const avail =
+      `(CASE WHEN sh.planned_hours >= 12 THEN GREATEST(sh.planned_hours, 8 + ${overtime}) ` +
+      `ELSE COALESCE(sh.planned_hours, 0) + ${overtime} END)`;
     return (
       `CASE WHEN COALESCE(sh.planned_hours, 0) > 0 ` +
       `THEN GREATEST(0, LEAST(${avail}, ${avail} - COALESCE(pe.downtime_hours, 0))) ` +
