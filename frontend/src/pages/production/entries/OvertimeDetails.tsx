@@ -2,12 +2,17 @@ import React from 'react';
 import { isHandPackingRow } from '../shiftLabel';
 import ExecutiveAnalytics from './ExecutiveAnalytics';
 import { aggregateOperatorOvertime, entryOvertimeHours, manpowerOvertime } from './overtimeHours';
-import { breakdown, dateLabel, day, departments, groups, machine, org, point, type AnalyticsProps, type Entry, type Line, type Report } from './analyticsReport';
+import { breakdown, dateLabel, day, departments, groups, machine, org, point, sum, type AnalyticsProps, type Entry, type Line, type Report } from './analyticsReport';
 
 export type OvertimeDetailsProps = AnalyticsProps;
 
 const hasOT = (row: Entry): boolean => entryOvertimeHours(row) > 0 || (row.shiftCrew?.overtimeHours ?? 0) > 0
   || !!row.packingBatches?.some(hasOT);
+
+// Always listed in this order, so each duration keeps its chart color. Exactly 2 hours counts as 1–2 hrs.
+const durations: [string, number, number][] = [
+  ['Up to 1 hr', 0, 1], ['1–2 hrs', 1, 2], ['2–4 hrs', 2, 4], ['Over 4 hrs', 4, Infinity],
+];
 
 function overtime(entries: Entry[]): Report {
   const rows = entries.filter(hasOT);
@@ -38,9 +43,8 @@ function overtime(entries: Entry[]): Report {
     trendTitle: 'Daily manpower overtime', unit: 'man-hours',
     daily: new Map(groups(rows, day).map(scope => [day(scope[0]), manpowerOvertime(scope).manHours])),
     barsTitle: 'Overtime by operator', bars: breakdown(people, p => p.operatorName, p => p.totalOtHours),
-    donutTitle: 'Overtime by daily duration', donut: breakdown(people,
-      p => p.totalOtHours <= 1 ? 'Up to 1 hour' : p.totalOtHours <= 2 ? 'Over 1 to 2 hours'
-        : p.totalOtHours <= 4 ? 'Over 2 to 4 hours' : 'Over 4 hours', p => p.totalOtHours),
+    donutTitle: 'Overtime by daily duration', donut: durations.map(([name, over, upTo]) =>
+      point(name, sum(people.filter(p => p.totalOtHours > over && p.totalOtHours <= upTo), p => p.totalOtHours))),
     headers: ['Date', 'Division / Department', 'Manpower Overtime (Man-Hours)', 'Crew Count', 'Machine Extra Run Hours', 'Machine Count',
       'Operators (Hours)', 'Machines', 'Shifts'],
     numeric: [2, 3, 4, 5], lines,

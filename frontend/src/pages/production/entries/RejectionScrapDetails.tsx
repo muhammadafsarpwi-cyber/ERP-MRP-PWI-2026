@@ -60,7 +60,7 @@ function scrap(rows: Entry[]): Report {
     trendTitle: 'Daily recorded losses', unit: 'KG',
     daily: new Map(breakdown(records, r => day(r.row), r => r.known).map(p => [p.name, p.value])),
     barsTitle: 'Losses by reason', bars: breakdown(records, r => r.reason, r => r.known),
-    donutTitle: 'Loss categories', donut: categories.filter(p => p.value > 0),
+    donutTitle: 'Loss categories', donut: categories,
     headers: ['Date', 'Division / Department', 'Machine · [Code]', 'Item', 'UOM', 'Category Rejection', 'Category Rejection (KG)',
       'PVC Rejection (KG)', 'Process Scrap (KG)', 'Rejection Reason'],
     numeric: [5, 6, 7, 8], lines,
