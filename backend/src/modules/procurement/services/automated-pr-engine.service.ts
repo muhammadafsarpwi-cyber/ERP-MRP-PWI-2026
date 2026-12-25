@@ -8,6 +8,7 @@ import { StockLedger } from '../../inventory/entities/stock-ledger.entity';
 import { Warehouse } from '../../organization/entities/warehouse.entity';
 import { generateDivisionPoNumber, resolvePoDivisionId } from '../utils/po-number.util';
 import { closeSupersededInterDivisionPos } from '../utils/inter-division-po.util';
+import { insertRequisition } from '../utils/requisition-number.util';
 
 export interface DeficitItemReport {
   itemId: string;
@@ -357,7 +358,7 @@ export class AutomatedPrEngineService {
           createdBy: options.userId || null,
           updatedBy: options.userId || null,
         });
-        pr = await this.prRepo.save(pr);
+        pr = await insertRequisition(this.prRepo, pr, () => this.generateAutoRequisitionCode(companyId));
         createdCount++;
         this.logger.log(`Created new System-Generated PR ${pr.requisitionCode} for ${group.familyName}`);
       } else {

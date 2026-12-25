@@ -4,6 +4,7 @@ import { EntityManager, Repository } from 'typeorm';
 import { PurchaseRequisition, PurchaseRequisitionLine } from '../entities';
 import { CreatePurchaseRequisitionDto, PurchaseRequisitionFilterDto } from '../dto';
 import { requisitionWarehouseId } from '../utils/requisition-warehouse.util';
+import { insertRequisition, nextRequisitionCode, normalizeRequisitionCode, requisitionCodeStem } from '../utils/requisition-number.util';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
 
 /** Statuses a regular user may edit / cancel. Administrators may act on any status. */
@@ -37,21 +38,27 @@ export class PurchaseRequisitionService {
   }
 
   async create(dto: CreatePurchaseRequisitionDto, userId?: string): Promise<PurchaseRequisition> {
-    const existing = await this.repo.findOne({
-      where: { requisitionCode: dto.requisitionCode, companyId: dto.companyId },
-    });
-    if (existing) {
-      throw new ConflictException(`Requisition code '${dto.requisitionCode}' already exists`);
-    }
-
     const { divisionId, warehouseId, purchaseType, purchaseOrigin, lines } = dto;
     const origin = (purchaseOrigin || purchaseType || 'LOCAL').toUpperCase();
     if (origin === 'IMPORT' && !dto.currencyCode) {
       throw new BadRequestException('Select the currency for an import requisition.');
     }
+    const entered = normalizeRequisitionCode(dto.requisitionCode);
+    if (!entered) throw new BadRequestException('Enter a requisition code.');
+    // Running numbers move on to the next free one when taken. Any other code must be changed by the user.
+    const stem = requisitionCodeStem(entered);
+    const nextCode = async () => {
+      if (!stem) throw new ConflictException(`Requisition code '${entered}' already exists`);
+      return nextRequisitionCode(this.repo.manager, dto.companyId, stem);
+    };
+    const taken = await this.repo
+      .createQueryBuilder('pr')
+      .where('pr.companyId = :companyId', { companyId: dto.companyId })
+      .andWhere('UPPER(TRIM(pr.requisitionCode)) = UPPER(:code)', { code: entered })
+      .getExists();
     const requisition = this.repo.create({
       companyId: dto.companyId,
-      requisitionCode: dto.requisitionCode,
+      requisitionCode: taken ? await nextCode() : entered,
       title: dto.title || null,
       description: dto.description || null,
       requestType: dto.requestType || 'STANDARD',
@@ -72,7 +79,7 @@ export class PurchaseRequisitionService {
       createdBy: userId || null,
       updatedBy: userId || null,
     });
-    const saved = await this.repo.save(requisition);
+    const saved = await insertRequisition(this.repo, requisition, nextCode);
 
     if (lines && lines.length > 0) {
       for (let idx = 0; idx < lines.length; idx++) {
