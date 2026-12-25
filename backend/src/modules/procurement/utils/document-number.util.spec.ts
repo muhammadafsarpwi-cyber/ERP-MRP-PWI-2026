@@ -31,6 +31,11 @@ describe('document-number.util', () => {
     await expect(assignDocumentNumber(fakeManager({ last: 7, sequenceUsed: true }), RFQ, 'RFQ-CCD-20261224-0007')).resolves.toBe('RFQ-CCD-20261224-0008');
   });
 
+  it('never restarts at 0001 once numbers exist', async () => {
+    await expect(assignDocumentNumber(fakeManager({ last: 6 }), RFQ, 'RFQ-20261225-0001')).resolves.toBe('RFQ-SPD-20261225-0007');
+    await expect(assignDocumentNumber(fakeManager({}), RFQ, 'RFQ-SPD-20261225-0001')).resolves.toBe('RFQ-SPD-20261225-0001');
+  });
+
   it('refuses any other code that is in use', async () => {
     await expect(assignDocumentNumber(fakeManager({ codeUsed: true }), RFQ, 'RFQ-SPECIAL')).rejects.toThrow(/already in use/);
   });

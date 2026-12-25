@@ -88,7 +88,8 @@ export async function previewDocumentNumber(db: PoNumberQueryable, input: Docume
  * inserts the document: the lock is held until commit, so two users can never
  * get the same running number, not even in different divisions.
  *
- * A running number from the form that is already in use moves on to the next one.
+ * A running number from the form that is already in use, or that restarts at 0001,
+ * moves on to the next one.
  * Any other code in use is refused.
  */
 export async function assignDocumentNumber(
@@ -104,6 +105,8 @@ export async function assignDocumentNumber(
   const running = new RegExp(numberPattern(input.type)).test(code);
   const division = divisionOf(code);
   const usage = await readUsage(manager, input.type, input.companyId, division, code);
+  // A form shows 0001 when it could not load the next number. The sequence never restarts.
+  if (running && sequenceOf(code) === 1 && usage.last > 0) return previewDocumentNumber(manager, input);
   if (!usage.codeUsed && !(running && usage.sequenceUsed)) return typed;
   if (!running) throw new ConflictException(`Number '${typed}' is already in use. Enter a different number.`);
   // Keep the division and date shown in the form. Older YYYY numbers continue in the current format.
