@@ -32,7 +32,7 @@ function plannerText(text: string, peLiner?: boolean): string {
     .replace(/Without Nipple(?: Stock| FGR)?|WITHOUT NIPPLE/g, 'Without PE Liner')
     .replace(/Spoke Sets?|SPOKE SETS?/g, 'Parent Finished Goods')
     .replace(/Nipple|NIPPLE/g, 'PE Liner')
-    .replace(/Packed ?\(w\/ PE Liner\)|Packed w\/ PE Liner/g, 'Packed / Produced')
+    .replace(/Packed ?\(w\/ PE Liner\)|Packed w\/ PE Liner/g, 'Ready to Dispatch')
     .replace(/Balance to Pack/g, 'Balance to Produce')
     .replace(/Remaining to Pack|REMAINING TO PACK/g, 'Remaining to Produce')
     .replace(/\bGRS\b/g, 'M');
@@ -88,11 +88,11 @@ const PE_WEIGHT_HEADERS = [
   'Item Code',
   'Grams per Meter',
   'Pending (KG)',
-  'Produced FG (KG)',
+  'Ready to Dispatch (KG)',
   'Remaining After Finished Goods (KG)',
-  'Spiral WIP (KG)',
+  'Spiral Production WIP (KG)',
   'Net Raw Req (KG)',
-  'Raw PE Liner Stock (KG)',
+  'PE Liner Inventory (KG)',
   'Incoming (KG)',
   'Order Today (KG)',
 ];
@@ -452,7 +452,7 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         title: isPe ? 'BALANCE TO PRODUCE' : 'REMAINING TO PACK',
         value: `${formatDecimal(totals.remainingToPack, 0)} GRS`,
         sub: isPe
-          ? `Produced FG: ${formatDecimal(totals.packedFgr, 0)}  |  Spiral WIP: ${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)}  |  Net Raw Req: ${formatDecimal(totals.netRawLinerRequired ?? rows.reduce((s, r) => s + Number(r.netRawLinerRequired ?? r.remainingToPack ?? 0), 0), 0)}`
+          ? `Ready to Dispatch: ${formatDecimal(totals.packedFgr, 0)}  |  Spiral Production WIP: ${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)}  |  Net Raw Req: ${formatDecimal(totals.netRawLinerRequired ?? rows.reduce((s, r) => s + Number(r.netRawLinerRequired ?? r.remainingToPack ?? 0), 0), 0)}`
           : `Packed (w/ Nipple): ${formatDecimal(totals.packedFgr, 0)}${
               totals.withoutNippleCartonsFgr > 0 ? `  |  Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''
             }`,
@@ -462,10 +462,10 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
         valColor: [185, 28, 28] as [number, number, number],
       },
       {
-        title: isPe ? 'RAW PE LINER STOCK' : 'UNPACKED NIPPLE STOCK (WH-002)',
+        title: isPe ? 'PE Liner Inventory' : 'UNPACKED NIPPLE STOCK (WH-002)',
         value: `${formatDecimal(totals.currentFg, 0)} GRS`,
         sub: isPe
-          ? `Spiral WIP (With Liner): ${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)}  |  Surplus: +${formatDecimal(totals.stockSurplus, 0)} M`
+          ? `Spiral Production WIP: ${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)}  |  Surplus: +${formatDecimal(totals.stockSurplus, 0)} M`
           : `Packable Now: ${formatDecimal(totals.packableFromStockGrs, 0)}  |  Surplus: +${formatDecimal(totals.stockSurplus, 0)} GRS`,
         bg: [240, 253, 244] as [number, number, number],
         border: [134, 239, 172] as [number, number, number],
@@ -526,10 +526,10 @@ export async function exportNippleMrpPdf(options: NippleMrpExportOptions): Promi
       'Total\nOrder',
       'Disp.',
       'Pending\nOrder',
-      'Packed\n(w/ Nipple)',
-      isPe ? 'Spiral WIP\n(With Liner)' : 'Without\nNipple',
+      isPe ? 'Ready to\nDispatch' : 'Packed\n(w/ Nipple)',
+      isPe ? 'Spiral\nProduction\nWIP' : 'Without\nNipple',
       isPe ? 'Balance\nto Produce' : 'Balance\nto Pack',
-      ...(isPe ? ['Raw PE\nLiner Stock'] : ['Unpacked\nWH-002', 'Packable\nNow']),
+      ...(isPe ? ['PE Liner\nInventory'] : ['Unpacked\nWH-002', 'Packable\nNow']),
       'Deficit /\nSurplus',
       'Mo. Usage\n(Auto/Man)',
       'Lead+\nBuf',
@@ -1405,10 +1405,10 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
       'Dispatched (GRS)',
       'Pending Order (GRS)',
       'Packed w/ Nipple (GRS)',
-      isPe ? 'Spiral WIP (With Liner) (M)' : 'Without Nipple Stock (GRS)',
+      isPe ? 'Spiral Production WIP (M)' : 'Without Nipple Stock (GRS)',
       isPe ? 'Balance to Produce (M)' : 'Balance to Pack (GRS)',
       ...(isPe
-        ? ['Raw PE Liner Stock (M)']
+        ? ['PE Liner Inventory (M)']
         : ['Unpacked Stock WH-002 (GRS)', 'Packable Now (GRS)']),
       'Net Deficit (GRS)',
       'Stock Surplus (GRS)',
@@ -1518,8 +1518,8 @@ export async function exportNippleMrpExcel(options: NippleMrpExportOptions): Pro
         { value: roundQuantity(totals.netPendingOrder || 0), style: 12 },
         { value: isPe ? 'KPI: Balance to Produce' : 'KPI: Remaining to Pack', style: 11 },
         { value: roundQuantity(totals.remainingToPack || 0), style: 12 },
-        ...(isPe ? [{ value: 'KPI: Spiral WIP (With Liner)', style: 11 }, { value: totalSpiralWipXlsx, style: 12 }] : []),
-        { value: isPe ? 'KPI: Raw PE Liner Stock' : 'KPI: Unpacked Stock (WH-002)', style: 11 },
+        ...(isPe ? [{ value: 'KPI: Spiral Production WIP', style: 11 }, { value: totalSpiralWipXlsx, style: 12 }] : []),
+        { value: isPe ? 'KPI: PE Liner Inventory' : 'KPI: Unpacked Stock (WH-002)', style: 11 },
         { value: roundQuantity(totals.currentFg || 0), style: 12 },
         { value: 'KPI: Net Deficit / In-Transit POs', style: 11 },
         { value: roundQuantity(totals.netDeficitRequired || 0), style: 12 },
@@ -2191,16 +2191,16 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
         <div class="kpi-val red">${formatDecimal(totals.remainingToPack || 0, 0)} GRS</div>
         <div class="kpi-sub">${
           isPe
-            ? `Produced FG: ${formatDecimal(totals.packedFgr || 0, 0)} · Spiral WIP: ${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)} · Net Raw Req: ${formatDecimal(totals.netRawLinerRequired ?? rows.reduce((s, r) => s + Number(r.netRawLinerRequired ?? r.remainingToPack ?? 0), 0), 0)} M`
+            ? `Ready to Dispatch: ${formatDecimal(totals.packedFgr || 0, 0)} · Spiral Production WIP: ${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)} · Net Raw Req: ${formatDecimal(totals.netRawLinerRequired ?? rows.reduce((s, r) => s + Number(r.netRawLinerRequired ?? r.remainingToPack ?? 0), 0), 0)} M`
             : `Packed w/ Nipple: ${formatDecimal(totals.packedFgr || 0, 0)}${totals.withoutNippleCartonsFgr > 0 ? ` · Without Nipple: ${formatDecimal(totals.withoutNippleCartonsFgr, 0)}` : ''} GRS`
         }</div>
       </div>
       <div class="kpi-card" style="border-left-color:${reportColor(22, 163, 74)};">
-        <div class="kpi-label">${isPe ? 'Raw PE Liner Stock' : 'Unpacked Nipple Stock (WH-002)'}</div>
+        <div class="kpi-label">${isPe ? 'PE Liner Inventory' : 'Unpacked Nipple Stock (WH-002)'}</div>
         <div class="kpi-val green">${formatDecimal(totals.currentFg || 0, 0)} GRS</div>
         <div class="kpi-sub">${
           isPe
-            ? `Spiral WIP (With Liner): ${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)} · Surplus: +${formatDecimal(totals.stockSurplus || 0, 0)} M`
+            ? `Spiral Production WIP: ${formatDecimal(totals.spiralWipStock ?? rows.reduce((s, r) => s + Number(r.spiralWipStock || 0), 0), 0)} · Surplus: +${formatDecimal(totals.stockSurplus || 0, 0)} M`
             : `Packable Now: ${formatDecimal(totals.packableFromStockGrs || 0, 0)} · Surplus: +${formatDecimal(totals.stockSurplus || 0, 0)} GRS`
         }</div>
       </div>
@@ -2223,11 +2223,11 @@ export async function printNippleMrpReport(options: NippleMrpExportOptions): Pro
           <th class="num">Disp.</th>
           <th class="num">Pend. Ord</th>
           <th class="num">Packed (w/ Nipple)</th>
-          <th class="num">${isPe ? 'Spiral WIP (With Liner)' : 'Without Nipple'}</th>
+          <th class="num">${isPe ? 'Spiral Production WIP' : 'Without Nipple'}</th>
           <th class="num">${isPe ? 'Balance to Produce' : 'Bal to Pack'}</th>
           ${
             isPe
-              ? '<th class="num">Raw PE Liner Stock</th>'
+              ? '<th class="num">PE Liner Inventory</th>'
               : '<th class="num">Unpacked WH-002</th><th class="num">Packable Now</th>'
           }
           <th class="c">Deficit / Surplus</th>

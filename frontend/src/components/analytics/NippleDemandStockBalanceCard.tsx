@@ -1346,7 +1346,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
   const openWhatsAppPreview = () => {
     const lines = rows.map((row: any) =>
       isPe
-        ? `*${row.itemCode} — ${row.itemName}*\nPending: ${formatQuantity(row.netPendingOrder, row)} · Balance to Produce: ${formatQuantity(row.netRawLinerRequired ?? row.remainingToPack, row)}\nSpiral WIP (With Liner): ${row.spiralWipCode || 'No Match'} · ${formatPrimaryQuantity(row.spiralWipStock ?? 0)}${row.spiralWipKg == null ? '' : ` / ${formatDecimal(row.spiralWipKg, 2)} KG`}\nRaw PE Liner Stock: ${formatQuantity(row.currentFgStock, row)} · Order Today: ${formatQuantity(row.orderTodayQty, row)}`
+        ? `*${row.itemCode} — ${row.itemName}*\nPending: ${formatQuantity(row.netPendingOrder, row)} · Balance to Produce: ${formatQuantity(row.netRawLinerRequired ?? row.remainingToPack, row)}\nSpiral Production WIP: ${row.spiralWipCode || 'No Match'} · ${formatPrimaryQuantity(row.spiralWipStock ?? 0)}${row.spiralWipKg == null ? '' : ` / ${formatDecimal(row.spiralWipKg, 2)} KG`}\nPE Liner Inventory: ${formatQuantity(row.currentFgStock, row)} · Order Today: ${formatQuantity(row.orderTodayQty, row)}`
         : `*${row.itemCode} — ${row.itemName}*\nPending: ${formatQuantity(row.netPendingOrder, row)} · Balance: ${formatQuantity(row.remainingToPack, row)}\nAvailable: ${formatQuantity(row.currentFgStock, row)} · Order: ${formatQuantity(row.orderTodayQty, row)}`,
     );
     setWhatsAppPreview(renderWhatsAppTemplate('*{company}*\n*{material} Demand & Stock Balance*\nAs of {date}\n\n{lines}\n\n{remarks}', {
@@ -1464,7 +1464,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                         </div>
                       </div>
                       <div>
-                        <div style={{ fontSize: 10, color: token.colorTextTertiary }}>{isPe ? 'Produced' : 'Packed (with Nipple)'}</div>
+                        <div style={{ fontSize: 10, color: token.colorTextTertiary }}>{isPe ? 'Ready to Dispatch' : 'Packed (with Nipple)'}</div>
                         <div style={{ fontWeight: 700, color: token.colorInfo }}>
                           {formatDecimal(packed, 0)} {sUom}
                         </div>
@@ -1576,7 +1576,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       },
     },
     {
-      title: isPe ? 'Packed / Produced' : 'Packed (with Nipple)',
+      title: isPe ? 'Ready to Dispatch' : 'Packed (with Nipple)',
       key: 'packedWithNippleCol',
       width: 155,
       minWidth: 150,
@@ -1649,13 +1649,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     ...(isPe
       ? [
           {
-            title: (
-              <>
-                Spiral WIP
-                <br />
-                (With Liner)
-              </>
-            ),
+            title: 'Spiral Production WIP',
             key: 'spiralWipCol',
             width: 165,
             minWidth: 155,
@@ -1722,7 +1716,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 <div style={{ fontWeight: 700 }}>= {isPe ? 'Remaining After Finished Goods' : 'Balance to Pack'}: {formatDecimal(remToPack, 2)} {uom}</div>
                 {isPe && (
                   <>
-                    <div>− Spiral WIP Applied: {formatDecimal(spiralWipCovered, 2)} M</div>
+                    <div>− Spiral Production WIP Applied: {formatDecimal(spiralWipCovered, 2)} M</div>
                     <div style={{ fontWeight: 700 }}>= Balance to Produce: {formatQuantity(balanceToProduce, r)}</div>
                   </>
                 )}
@@ -1754,13 +1748,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       },
     },
     {
-      title: isPe ? (
-        <>
-          Raw PE Liner
-          <br />
-          Stock
-        </>
-      ) : (
+      title: isPe ? 'PE Liner Inventory' : (
         <>
           Unpacked Stock
           <br />
@@ -1814,7 +1802,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                 </div>
               ) : (
                 <span style={{ fontSize: 10.5, fontWeight: 600, color: token.colorSuccessText, whiteSpace: 'nowrap' }}>
-                  Covered by Spiral WIP
+                  Covered by Spiral Production WIP
                 </span>
               )
             ) : (
@@ -2326,7 +2314,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               {isPe
                 ? includeFgrStock
                   ? 'Raw Liner + Produced FG'
-                  : 'Raw PE Liner Stock'
+                  : 'PE Liner Inventory'
                 : includeFgrStock
                 ? 'FG + FGR Packed'
                 : 'Unpacked FG'}
@@ -2825,8 +2813,8 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               icon: <InboxOutlined />,
               pills: isPe
                 ? [
-                    `Produced FG: ${formatTotal('packedFgr')}`,
-                    `Spiral WIP: ${formatTotal('spiralWipStock')}`,
+                    `Ready to Dispatch: ${formatTotal('packedFgr')}`,
+                    `Spiral Production WIP: ${formatTotal('spiralWipStock')}`,
                     `Net Raw Req: ${formatTotal('netRawLinerRequired')}`,
                   ]
                 : [
@@ -2842,7 +2830,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             },
             {
               key: 'stock',
-              label: isPe ? 'Raw PE Liner Stock (M & KG)' : 'Unpacked Nipple Stock (SPI-NP-006)',
+              label: isPe ? 'PE Liner Inventory (M & KG)' : 'Unpacked Nipple Stock (SPI-NP-006)',
               value: `${formatTotal('currentFg')}`,
               valColor: token.colorSuccess,
               accent: token.colorSuccess,
@@ -2850,7 +2838,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
               icon: <DatabaseOutlined />,
               pills: isPe
                 ? [
-                    `Spiral WIP (With Liner): ${formatTotal('spiralWipStock')}`,
+                    `Spiral Production WIP: ${formatTotal('spiralWipStock')}`,
                     `Surplus: +${formatTotal('stockSurplus')}`,
                   ]
                 : [
