@@ -1248,11 +1248,12 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
     );
   };
 
-  /** Both 3-month averages behind Auto, with the one Auto uses marked. */
+  /** The 3-month averages, with the one Auto uses marked. Dispatched sales are for reference only. */
   const renderUsageAverages = (row: any) => {
     const averages: Array<{ label: string; basis: string; value: number | null }> = [
       { label: 'Store Issues 3M Avg', basis: 'Store Issues', value: row.storeIssuesAvg },
       { label: 'Spiral Production 3M Avg', basis: 'Spiral Production', value: row.spiralUsageAvg },
+      { label: 'Sales 3M Avg', basis: 'Sales Dispatch', value: row.salesMonthlyMeters },
     ];
     if (!averages.some((average) => average.basis === row.autoUsageBasis)) {
       averages.push({ label: `${row.autoUsageBasis} 3M Avg`, basis: row.autoUsageBasis, value: row.monthlyAvgConsumption });
@@ -3212,7 +3213,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           message="How 4-Month Advance Lead-Time Planning Works"
           description={
             <span style={{ fontSize: 12.5 }}>
-              {isPe ? 'Auto uses the higher of the store issue and Spiral production averages over the last 90 days. Manual uses the monthly figure you enter. Save the row to keep a change.'
+              {isPe ? 'Auto uses the higher of the store issue and Spiral production averages over the last 90 days. The sales average is cable dispatched in the same period, for comparison only. Manual uses the monthly figure you enter. Save the row to keep a change.'
                 : 'Manual usage overrides the automatic rolling three-month sales average.'} <strong>Lead Time + Safety Buffer</strong> sets your target survival horizon,
               recalculating <strong>Coverage Months</strong>, <strong>Projected Stockout Date</strong>, and{' '}
               <strong>Order Today ({unit})</strong> live.

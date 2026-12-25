@@ -38,6 +38,8 @@ const PE_LINER_TIERS = [
 export interface ParentDemand {
   itemId: string; parentCode: string; parentName: string;
   ordered: number; shipped: number;
+  /** Metres of liner in cable dispatched over the consumption window. Null when a unit cannot be converted. */
+  dispatched: number | null;
   pending: number; ready: number; recent: number; withoutLiner: number | null; needsReview: boolean;
 }
 
@@ -335,6 +337,19 @@ export class ImportDemandService {
              AND (so.division_id IS NULL OR so.division_id IN (SELECT id FROM ccd))
              AND EXISTS (SELECT 1 FROM mappings m WHERE m.parent_id = p.id)
            GROUP BY p.id
+        ), dispatches AS (
+          SELECT p.id, CASE WHEN BOOL_OR(c.to_m IS NULL) THEN NULL ELSE SUM(l.quantity * c.to_m) END AS qty
+            FROM products p
+            JOIN erp_sales.sales_delivery_lines l ON l.item_id = p.id
+            JOIN erp_sales.sales_deliveries dn ON dn.id = l.delivery_id AND dn.company_id = $1
+            CROSS JOIN (SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date AS today) clock
+            LEFT JOIN uoms u ON u.id = l.uom_id
+            CROSS JOIN LATERAL (SELECT CASE WHEN UPPER(COALESCE(u.code,p.unit)) IN ('M','MTR','METER','METRE') THEN 1
+                          WHEN UPPER(COALESCE(u.code,p.unit)) = 'KG' THEN 1 / NULLIF(p.kg_per_meter,0) END AS to_m) c
+           WHERE dn.deleted_at IS NULL AND UPPER(dn.status) IN ('CONFIRMED','SHIPPED','DELIVERED')
+             AND dn.delivery_date BETWEEN clock.today - ($5::int - 1) AND clock.today
+             AND EXISTS (SELECT 1 FROM mappings m WHERE m.parent_id = p.id)
+           GROUP BY p.id
         ), finished AS (
           SELECT p.id, SUM(GREATEST(COALESCE(b.available,b.on_hand - COALESCE(b.reserved,0)),0) *
                  CASE WHEN UPPER(u.code) IN ('M','MTR','METER','METRE') THEN 1
@@ -368,16 +383,19 @@ export class ImportDemandService {
                COALESCE(s.ordered * m.ratio,0)::float8 AS ordered, COALESCE(s.shipped * m.ratio,0)::float8 AS shipped,
                COALESCE(s.pending * m.ratio,0)::float8 AS pending, COALESCE(f.qty * m.ratio,0)::float8 AS ready,
                COALESCE(s.recent * m.ratio,0)::float8 AS recent,
+               (CASE WHEN dp.id IS NULL THEN 0 ELSE dp.qty * m.ratio END)::float8 AS dispatched,
                (wl.qty * m.ratio)::float8 AS "withoutLiner",
                (m.ratio IS NULL OR m.ratio <= 0 OR COALESCE(s.invalid,false) OR COALESCE(f.invalid,false)) AS "needsReview"
           FROM mappings m JOIN products p ON p.id = m.parent_id
           LEFT JOIN sales s ON s.id = p.id LEFT JOIN finished f ON f.id = p.id
           LEFT JOIN without_liner wl ON wl.item_id = p.id
+          LEFT JOIN dispatches dp ON dp.id = p.id
          ORDER BY p.item_code`, [
           companyId,
           divisionIds ?? null,
           PE_LINER_TIERS.map((t) => t.parentCode),
           PE_LINER_TIERS.map((t) => t.linerCode),
+          HISTORY_DAYS,
         ]),
     ]);
     const parentsByItem = new Map<string, ParentDemand[]>();
@@ -429,6 +447,8 @@ export class ImportDemandService {
           spiralWipCoveredMeters,
           spiralWipNeedsReview: spiral?.needsReview ?? false,
           spiralUsageMonthlyMeters: spiralUsage.get(item.itemCode) ?? null,
+          salesMonthlyMeters: itemParents.some((parent) => parent.dispatched === null) ? null
+            : itemParents.reduce((total, parent) => total + (parent.dispatched ?? 0), 0) / 3,
           parents: itemParents,
         };
       });
