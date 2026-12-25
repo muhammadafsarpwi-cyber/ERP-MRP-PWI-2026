@@ -16,6 +16,8 @@ export interface PeLinerDemandItem {
   storeIssuesMonthly?: number;
   /** Good Spiral output per month over the last 90 days, in metres. */
   spiralUsageMonthlyMeters?: number | null;
+  /** Cable dispatched per month over the last 90 days, in metres of liner. */
+  salesMonthlyMeters?: number | null;
   alert: string;
   importLeadTimeMonths: number;
   safetyBufferMonths: number;
@@ -71,9 +73,11 @@ export function makePeLinerDemandRow(item: PeLinerDemandItem) {
   const storeIssuesAvg = toMeters(item.storeIssuesMonthly ?? null);
   const spiralUsageAvg = item.spiralUsageMonthlyMeters ?? null;
   // Slips can be missed, so Auto plans on the highest use on record, then on recent sales orders.
-  const highestUse = Math.max(actual ?? 0, storeIssuesAvg ?? 0, spiralUsageAvg ?? 0);
-  const autoUsageBasis: 'Spiral Production' | 'Store Issues' | 'Production Consumption' | 'Sales Orders' =
+  const salesAvg = item.salesMonthlyMeters ?? null;
+  const highestUse = Math.max(actual ?? 0, storeIssuesAvg ?? 0, spiralUsageAvg ?? 0, salesAvg ?? 0);
+  const autoUsageBasis: 'Spiral Production' | 'Sales Dispatch' | 'Store Issues' | 'Production Consumption' | 'Sales Orders' =
     highestUse <= 0 ? 'Sales Orders' : highestUse === spiralUsageAvg ? 'Spiral Production'
+      : highestUse === salesAvg ? 'Sales Dispatch'
       : highestUse === storeIssuesAvg || item.source === 'Store Issues' ? 'Store Issues' : 'Production Consumption';
   const monthly = highestUse > 0 ? highestUse : recent / 3;
   const manualMonthlyUsage = toMeters(item.manualForecast);
