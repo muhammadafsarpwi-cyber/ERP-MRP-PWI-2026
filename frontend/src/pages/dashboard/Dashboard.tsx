@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, App, Button } from 'antd';
 import { RightOutlined } from '@ant-design/icons';
 import { Link, useNavigate } from 'react-router-dom';
-import AchievementCard from '../../components/dashboard/AchievementCard';
 import ActivityFeed from '../../components/dashboard/ActivityFeed';
 import AlertCenter from '../../components/dashboard/AlertCenter';
 import DashboardFilters from '../../components/dashboard/DashboardFilters';
@@ -28,10 +27,10 @@ import apiService from '../../services/api';
 import { TabKeepAlive } from '../../components/shared';
 import {
   DATE_RANGE_PRESET_OPTIONS, dateRangePresetToFilters, DateRangePreset, DEFAULT_DATE_RANGE_PRESET,
-  EmptyState, SectionCard, SkeletonRows,
+  EmptyState, SectionCard, SkeletonChart, SkeletonRows,
 } from '../../components/dashboard/dashboardShared';
-import { fmtInt } from '../../components/dashboard/dashboardHomeUi';
-import { departmentUnit } from '../../components/dashboard/productionUnits';
+import { fmtFigure, fmtInt, fmtPct, ThinBar, toneClass } from '../../components/dashboard/dashboardHomeUi';
+import { departmentUnit, isStoreDepartment, productionByUnit, PRODUCTION_UNITS } from '../../components/dashboard/productionUnits';
 import './dashboard.css';
 import './dashboardHome.css';
 import { AnimatedKpiStrip, DashboardMotion } from './DashboardMotion';
@@ -202,6 +201,93 @@ const PeLinerStockCard: React.FC<{ nav: (path: string) => void }> = ({ nav }) =>
           </ul>
         </>
       )}
+    </SectionCard>
+  );
+};
+
+const AchievementCard: React.FC<{ data: ProductionSummary | null; loading: boolean }> = ({ data, loading }) => {
+  const units = productionByUnit(data);
+  if (!data || !units.length) {
+    return (
+      <SectionCard title="Achievement">
+        {loading ? <SkeletonChart height={240} /> : <EmptyState title="No output or target recorded in this period" />}
+      </SectionCard>
+    );
+  }
+
+  const { summary } = data;
+  const departments = data.departments.filter(d => !isStoreDepartment(d.departmentName));
+  const losses = PRODUCTION_UNITS.map(unit => {
+    const rows = departments.filter(d => departmentUnit(d) === unit);
+    const actual = units.find(u => u.unit === unit)?.actual ?? 0;
+    let rejected = 0;
+    let rejectedKg = 0;
+    let outputKg = unit === 'KG' ? actual : 0;
+    let weightKnown = unit === 'KG' || !actual || rows.length > 0;
+    for (const d of rows) {
+      const quantity = Number(unit === 'KG' ? d.scrapQuantity : d.productRejectionPieces ?? d.productRejection ?? d.scrapQuantity) || 0;
+      const weight = unit === 'KG' ? 1 : Number(unit === 'M' ? d.avgWeightPerMeter : d.avgWeightPerPiece);
+      const output = Number(d.actualQuantity) || 0;
+      rejected += quantity;
+      // A missing conversion must not silently reduce the weight denominator.
+      if (unit !== 'KG' && output) {
+        if (weight > 0) outputKg += output * weight;
+        else weightKnown = false;
+      }
+      if (quantity) {
+        rejectedKg += unit === 'PCS' && d.productRejectionKg != null
+          ? Number(d.productRejectionKg) : weight > 0 ? quantity * weight : NaN;
+      }
+    }
+    // Summary quantities are only meaningful in a single unit.
+    if (!rows.length && units.length === 1 && units[0].unit === unit) {
+      rejectedKg = Number(summary.productRejectionKg ?? 0);
+      rejected = unit === 'KG' ? rejectedKg : Number(summary.productRejectionPieces ?? summary.productRejection ?? 0);
+    }
+    return { unit, actual, rejected, rejectedKg, outputKg, weightKnown };
+  }).filter(row => row.rejected > 0 || units.some(u => u.unit === row.unit));
+
+  const outputKg = losses.every(row => row.weightKnown) ? losses.reduce((sum, row) => sum + row.outputKg, 0) : 0;
+  const cuttingKg = Number(summary.processCuttingScrap ?? 0);
+  const running = Number(summary.totalRunningHours) || 0;
+  const downtime = Number(summary.totalDowntimeHours) || 0;
+  const percentage = (loss: number, output: number) => output > 0 ? `${fmtFigure(100 * loss / output, 2)}%` : '—';
+  const kg = (value: number) => Number.isFinite(value) ? `${fmtFigure(value, 2)} KG` : '— KG';
+
+  return (
+    <SectionCard title="Achievement">
+      <div className="dh-achievement">
+        {units.map(u => (
+          <div key={u.unit} className="dh-achievement__unit">
+            <span className={`dh-figure ${toneClass(u.pct, u.target > 0)}`}>
+              {u.target > 0 ? fmtPct(u.pct) : '—'} <small>of {u.unit} target</small>
+            </span>
+            <ThinBar pct={u.pct} />
+            <span className="dh-muted">{fmtInt(u.actual)} of {fmtInt(u.target)} {u.unit}</span>
+          </div>
+        ))}
+        <dl className="dh-list" style={{ fontVariantNumeric: 'tabular-nums' }}>
+          <div>
+            <dt>Part Rejection</dt>
+            <dd style={{ textAlign: 'right', fontWeight: 700 }}>
+              {losses.map(row => (
+                <div key={row.unit}>
+                  {row.unit !== 'KG' && <span style={{ whiteSpace: 'nowrap' }}>{fmtFigure(row.rejected, 2)} {row.unit} · </span>}
+                  <span style={{ whiteSpace: 'nowrap' }}>{kg(row.rejectedKg)} ({percentage(row.rejected, row.actual)})</span>
+                </div>
+              ))}
+            </dd>
+          </div>
+          <div>
+            <dt>Cutting Scrap</dt>
+            <dd style={{ fontWeight: 700 }}>{kg(cuttingKg)} ({percentage(cuttingKg, outputKg)})</dd>
+          </div>
+          <div title={`${fmtFigure(running)} h running, ${fmtFigure(downtime)} h down`}>
+            <dt>Running Time</dt>
+            <dd>{running + downtime > 0 ? fmtPct((running / (running + downtime)) * 100) : '—'}</dd>
+          </div>
+        </dl>
+      </div>
     </SectionCard>
   );
 };
