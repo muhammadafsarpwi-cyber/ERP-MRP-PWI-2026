@@ -1,11 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { Button } from 'antd';
+import { Button, theme } from 'antd';
 import { RightOutlined } from '@ant-design/icons';
+import { stageRank } from '../dashboard2027/dashboard2027Data';
 import { EmptyState, SectionCard, SkeletonChart } from './dashboardShared';
 import {
   fmtFigure, fmtInt, fmtPct, PillTrack, ReportActions, ThinBar, toneClass, type ReportScope,
 } from './dashboardHomeUi';
-import { percentOf, productionRows, type ProductionUnit } from './productionUnits';
+import {
+  departmentUnit, isSpokeScope, isStoreDepartment, percentOf, productionRows, SPOKE_DIVISION_ID,
+  type ProductionRow, type ProductionUnit,
+} from './productionUnits';
 import TargetActualChart, { TrendLegend, trendUnits, useTrendView } from './TargetActualChart';
 import { productionWeekdays } from './productionWeekdays';
 import type { ProductionSummary, ProductionTrendDay } from '../../services/dashboardService';
@@ -25,11 +29,41 @@ interface ProductionPerformanceProps {
 
 type View = 'output' | 'scrap' | 'weekday' | 'trend';
 
+const scrapRate = (loss: number, output: number | null) =>
+  output != null && output > 0 ? `${fmtFigure(100 * loss / output, 2)}%` : '—';
+
+function scrapWeights(row: ProductionRow, data: ProductionSummary | null, divisionId?: string, divisionCode?: string) {
+  if (row.unit === 'KG') return { outputKg: row.actual, rejectedKg: row.rejectedKg };
+  // Spoke Packing can combine several departments. Convert each before adding their weights.
+  const packing = row.spoke && row.name === 'Spoke Packing';
+  const departments = (data?.departments ?? []).filter(d => {
+    if (!packing) return d.departmentId === row.id;
+    if (divisionId && d.divisionId && d.divisionId !== divisionId) return false;
+    const spoke = isSpokeScope(divisionId, divisionCode)
+      || (!divisionId && (d.divisionId ? d.divisionId === SPOKE_DIVISION_ID : stageRank(d.departmentName) < 5));
+    return spoke && /pack/i.test(d.departmentName)
+      && !isStoreDepartment(d.departmentName) && departmentUnit(d) === row.unit;
+  });
+  let outputKg: number | null = 0;
+  let rejectedKg: number | null = row.rejectedKg;
+  for (const d of departments) {
+    const weight = Number(row.unit === 'M' ? d.avgWeightPerMeter : d.avgWeightPerPiece);
+    if (!(weight > 0)) {
+      if (row.unit === 'M' && Number(d.productRejectionPieces ?? d.productRejection ?? d.scrapQuantity) > 0) rejectedKg = null;
+      if (Number(d.actualQuantity) > 0) outputKg = null;
+    } else if (outputKg !== null) {
+      outputKg += Number(d.actualQuantity) * weight;
+    }
+  }
+  return { outputKg, rejectedKg };
+}
+
 /** Department comparison in floor order. Bars show percent of target, so units are never compared with each other. */
 export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
   data, trend = [], dateFrom, dateTo, loading, nav, selectedDate, reportScope, divisionId, divisionCode,
 }) => {
   const [view, setView] = useState<View>('output');
+  const { token } = theme.useToken();
   const [selectedWeekday, setSelectedWeekday] = useState<string>();
   React.useEffect(() => setSelectedWeekday(undefined), [dateFrom, dateTo, divisionId]);
   const [pickedUnit, setPickedUnit] = useState<ProductionUnit>();
@@ -134,32 +168,49 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
                   </span>
                   <span className={`dh-depts__pct ${toneClass(r.pct, r.target > 0)}`}>{r.target > 0 ? fmtPct(r.pct) : '—'}</span>
                 </>
-              ) : (
-                <>
-                  <ThinBar
-                    pct={maxScrap > 0 ? (r.rejectedKg / maxScrap) * 100 : 0}
-                    second={maxScrap > 0 ? (r.cuttingKg / maxScrap) * 100 : 0}
-                  />
-                  <span className="dh-depts__qty">
-                    <span className="dh-muted">
-                      {r.unit === 'KG' ? fmtFigure(r.rejected) : fmtInt(r.rejected)} {r.unit} rejected, {fmtFigure(r.cuttingKg)} KG cutting
-                    </span>
-                  </span>
-                  <span className="dh-depts__pct">{fmtFigure(r.rejectedKg + r.cuttingKg)} KG</span>
-                </>
-              )}
+              ) : <ScrapMetrics row={r} max={maxScrap} {...scrapWeights(r, data, divisionId, divisionCode)} />}
             </li>
           ))}
         </ul>
       )}
       {view === 'scrap' && rows.length > 0 && (
         <span className="dh-legend">
-          <span><i className="dh-legend__bar" />Part rejection</span>
-          <span><i className="dh-legend__bar dh-legend__bar--second" />Cutting scrap</span>
+          <span><i className="dh-legend__bar" style={{ background: token.colorPrimary }} />Part Rejection</span>
+          <span><i className="dh-legend__bar" style={{ background: token.colorWarning }} />Cutting Scrap</span>
         </span>
       )}
     </SectionCard>
   );
 };
+
+function ScrapMetrics({ row, max, outputKg, rejectedKg }: {
+  row: ProductionRow; max: number; outputKg: number | null; rejectedKg: number | null;
+}) {
+  const { token } = theme.useToken();
+  const width = (kg: number) => max > 0 ? `${100 * kg / max}%` : '0%';
+  return (
+    <>
+      <span className="dh-bar" aria-hidden="true" style={{ height: 6 }}>
+        <span style={{ width: width(rejectedKg ?? 0), background: token.colorPrimary }} />
+        <span style={{ width: width(row.cuttingKg), background: token.colorWarning }} />
+      </span>
+      <span className="dh-depts__qty" style={{
+        display: 'flex', flexWrap: 'wrap', gap: `${token.marginXXS}px ${token.marginLG}px`,
+        fontVariantNumeric: 'tabular-nums', fontWeight: 600,
+      }}>
+        <span style={{ color: token.colorPrimary }}>
+          Part Rejection: {row.unit !== 'KG' && `${fmtFigure(row.rejected, 2)} ${row.unit} · `}
+          {rejectedKg == null ? '—' : fmtFigure(rejectedKg, 2)} KG ({scrapRate(row.rejected, row.actual)})
+        </span>
+        <span style={{ color: token.colorWarning }}>
+          Cutting Scrap: {fmtFigure(row.cuttingKg, 2)} KG ({scrapRate(row.cuttingKg, outputKg)})
+        </span>
+      </span>
+      <span className="dh-depts__pct" style={{ fontVariantNumeric: 'tabular-nums' }}>
+        {rejectedKg == null ? '—' : fmtFigure(rejectedKg + row.cuttingKg, 2)} KG
+      </span>
+    </>
+  );
+}
 
 export default ProductionPerformance;
