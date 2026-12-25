@@ -8,6 +8,7 @@ import { Item, Uom } from '../../item/entities';
 import { normalizeCurrency, resolveExchangeRate, isBaseCurrency, BASE_CURRENCY } from '../utils/procurement-fx.util';
 import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
 import { generateDivisionPoNumber, normalizePoNumber } from '../utils/po-number.util';
+import { closeSupersededInterDivisionPos } from '../utils/inter-division-po.util';
 import { requisitionWarehouseId } from '../utils/requisition-warehouse.util';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
 import { GoodsReceiptService } from './goods-receipt.service';
@@ -262,7 +263,18 @@ export class PurchaseOrderService {
       await this.repo.save(saved);
     }
 
+    await this.closeSuperseded(saved, userId);
     return this.findOne(saved.id);
+  }
+
+  /** The order itself is already saved, so a failure here is logged and approval tries again. */
+  private async closeSuperseded(po: PurchaseOrder, userId?: string): Promise<void> {
+    try {
+      const closed = await closeSupersededInterDivisionPos(this.repo.manager, po.id, userId);
+      if (closed.length > 0) this.logger.log(`Closed ${closed.join(', ')}: replaced by inter-division PO ${po.poCode}`);
+    } catch (error) {
+      this.logger.error(`Older inter-division orders were not closed for PO ${po.poCode}`, (error as Error)?.stack);
+    }
   }
 
   async update(id: string, dto: UpdatePurchaseOrderDto, userId?: string, req?: any): Promise<PurchaseOrder> {
@@ -764,7 +776,9 @@ export class PurchaseOrderService {
       po.importStage = 'ORDER_PLACED';
     }
     po.updatedBy = userId || null;
-    return this.repo.save(po);
+    const saved = await this.repo.save(po);
+    await this.closeSuperseded(saved, userId);
+    return saved;
   }
 
   /**

@@ -7,6 +7,7 @@ import { InventoryBalance } from '../../inventory/entities/inventory-balance.ent
 import { StockLedger } from '../../inventory/entities/stock-ledger.entity';
 import { Warehouse } from '../../organization/entities/warehouse.entity';
 import { generateDivisionPoNumber, resolvePoDivisionId } from '../utils/po-number.util';
+import { closeSupersededInterDivisionPos } from '../utils/inter-division-po.util';
 
 export interface DeficitItemReport {
   itemId: string;
@@ -576,6 +577,12 @@ export class AutomatedPrEngineService {
         updatedBy: userId || null,
       });
       await this.poLineRepo.save(poLine);
+    }
+
+    try {
+      await closeSupersededInterDivisionPos(this.poRepo.manager, savedPo.id, userId);
+    } catch (error) {
+      this.logger.error(`Older inter-division orders were not closed for PO ${savedPo.poCode}`, (error as Error)?.stack);
     }
 
     this.logger.log(
