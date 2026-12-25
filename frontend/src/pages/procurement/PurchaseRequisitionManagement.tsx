@@ -3,7 +3,7 @@ import { getCompanyName, getCompanyNameHtml } from '../../utils/companyProfile';
 import { useLocation, useNavigate } from 'react-router-dom';
 import './procurementResponsive.css';
 import {
-  Table, Button, Space, Tag, Form, Input, Select, App, Card, Modal, theme,
+  Table, Button, Space, Tag, Form, Input, Select, App, Card, Modal, ConfigProvider, theme,
   Row, Col, Segmented, Tooltip, Popconfirm, Spin, Steps,
   InputNumber, Badge, Alert,
 } from 'antd';
@@ -17,6 +17,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
+import { accentInk } from '../../theme/colorUtils';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import apiService from '../../services/api';
 import { triggerTabRefresh } from '../../services/tabSessionCache';
@@ -961,6 +962,11 @@ const PurchaseRequisitionManagement: React.FC = () => {
     printHtmlContent(`PR-${pr.requisitionCode}`, html);
   };
 
+  const actionStyle = (background: string): React.CSSProperties => ({
+    background, borderColor: background, color: accentInk(background), fontWeight: 600,
+  });
+  const poActionStyle = actionStyle(token.cyan8);
+
   const columns: ColumnsType<PurchaseRequisition> = [
     {
       title: 'PR Code',
@@ -1037,7 +1043,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
       key: 'actions',
       width: 360,
       render: (_, record) => (
-        <Space size={4} wrap>
+        <Space className="pr-row-actions" size={4} wrap>
           <Tooltip title="View Details">
             <Button
               size="small"
@@ -1058,6 +1064,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
             <Button
               size="small"
               icon={<EditOutlined />}
+              aria-label="Edit requisition"
               onClick={() => handleEdit(record)}
               disabled={!(['DRAFT', 'SUBMITTED'].includes(record.status) || isAdmin)}
             />
@@ -1065,7 +1072,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
 
           {record.status === 'DRAFT' && (
             <Tooltip title="Submit to Procurement">
-              <Button size="small" type="primary" icon={<SendOutlined />} onClick={() => handleAction(record.id, 'submit', record.requisitionCode)}>
+              <Button size="small" type="primary" icon={<SendOutlined />} style={actionStyle(token.colorWarning)} onClick={() => handleAction(record.id, 'submit', record.requisitionCode)}>
                 Submit
               </Button>
             </Tooltip>
@@ -1073,7 +1080,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
 
           {record.status === 'SUBMITTED' && (
             <Tooltip title="Approve Requisition">
-              <Button size="small" type="primary" icon={<CheckOutlined />} style={{ background: '#10b981', borderColor: '#10b981' }} onClick={() => handleAction(record.id, 'approve', record.requisitionCode)}>
+              <Button size="small" type="primary" icon={<CheckOutlined />} style={actionStyle(token.colorSuccess)} onClick={() => handleAction(record.id, 'approve', record.requisitionCode)}>
                 Approve
               </Button>
             </Tooltip>
@@ -1085,6 +1092,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
                 size="small"
                 type="primary"
                 icon={<FileTextOutlined />}
+                style={actionStyle(token.colorPrimary)}
                 onClick={() => navigate(`/procurement/rfqs?requisitionId=${record.id}`)}
               >
                 Create RFQ
@@ -1093,16 +1101,18 @@ const PurchaseRequisitionManagement: React.FC = () => {
           )}
 
           <ProcurementDocActions load={() => loadProcurementDoc('requisitions', record.id)} />
-          <ProcurementAdminActions
-            documentLabel="Purchase requisition"
-            code={record.requisitionCode}
-            status={record.status}
-            endpoint={`/procurement/requisitions/${record.id}`}
-            cancelStatuses={['DRAFT', 'SUBMITTED']}
-            deleteStatuses={['DRAFT', 'CANCELLED']}
-            reopenStatuses={['CANCELLED', 'APPROVED', 'SUBMITTED']}
-            onDone={() => fetchData(page)}
-          />
+          <ConfigProvider dropdown={{ className: 'pr-row-menu' }}>
+            <ProcurementAdminActions
+              documentLabel="Purchase requisition"
+              code={record.requisitionCode}
+              status={record.status}
+              endpoint={`/procurement/requisitions/${record.id}`}
+              cancelStatuses={['DRAFT', 'SUBMITTED']}
+              deleteStatuses={['DRAFT', 'CANCELLED']}
+              reopenStatuses={['CANCELLED', 'APPROVED', 'SUBMITTED']}
+              onDone={() => fetchData(page)}
+            />
+          </ConfigProvider>
         </Space>
       ),
     },
@@ -1225,7 +1235,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
             }
             okText="⚡ Approve & Push"
             cancelText="Cancel"
-            okButtonProps={{ style: { background: '#059669', borderColor: '#059669', fontWeight: 700 } }}
+            okButtonProps={{ style: poActionStyle }}
             onConfirm={() => handleApproveToPo(record.id)}
           >
             <Button
@@ -1233,7 +1243,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
               type="primary"
               icon={<ThunderboltOutlined />}
               loading={convertingId === record.id}
-              style={{ background: '#059669', borderColor: '#059669', fontWeight: 700 }}
+              style={poActionStyle}
             >
               Approve to PO
             </Button>
@@ -1391,6 +1401,12 @@ const PurchaseRequisitionManagement: React.FC = () => {
         )
       }
     >
+      <style>{`
+        .pr-row-actions .ant-btn[aria-label="Edit requisition"]:enabled { color: ${token.colorPrimary}; }
+        .pr-row-actions .ant-btn[aria-label="Share on WhatsApp"] { color: ${token.colorSuccess}; }
+        .pr-row-actions .ant-btn[aria-label="Print"] { color: ${token.colorTextSecondary}; }
+        .pr-row-menu .ant-dropdown-menu-item-danger .anticon-delete { color: ${token.colorError}; }
+      `}</style>
       <PageHeader
         icon={<FileDoneOutlined />}
         title="Purchase Requisitions"
