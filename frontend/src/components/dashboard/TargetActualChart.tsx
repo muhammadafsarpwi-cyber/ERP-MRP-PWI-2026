@@ -8,6 +8,7 @@ import type { ProductionTrendDay } from '../../services/dashboardService';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
 import { fmtInt, fmtPct, toneClass } from './dashboardHomeUi';
 import { PRODUCTION_UNITS, percentOf, type ProductionUnit } from './productionUnits';
+import { weekLabel } from './productionWeeks';
 
 /** One department's output on one day, in one unit. */
 interface DepartmentOutput {
@@ -24,7 +25,7 @@ type TrendDay = Pick<ProductionTrendDay, 'date' | 'entryCount' | 'byUom'> & { by
 
 export interface TrendDepartment { id: string; name: string; code?: string | null }
 export interface TrendSegment { id: string; name: string; target: number; actual: number }
-export interface TrendPoint { date: string; target: number; actual: number; entries: number; segments: TrendSegment[] }
+export interface TrendPoint { date: string; endDate?: string; target: number; actual: number; entries: number; segments: TrendSegment[] }
 
 export type TrendGrouping = 'day' | 'month' | 'quarter';
 export type TrendMode = 'bar' | 'trend';
@@ -274,7 +275,8 @@ const TargetActualChart: React.FC<{
   grouping?: TrendGrouping;
   selectedDate?: string | null;
   onSelectDate?: (date: string) => void;
-}> = ({ view, unit, height, label, grouping = 'day', selectedDate, onSelectDate }) => {
+  onSelectWeek?: (start: string) => void;
+}> = ({ view, unit, height, label, grouping = 'day', selectedDate, onSelectDate, onSelectWeek }) => {
   const { token } = theme.useToken();
   const colorOf = useDepartmentColor();
   const lineColor = useLineColor(view.visible);
@@ -301,11 +303,12 @@ const TargetActualChart: React.FC<{
   const averageText = average === null ? '' : `Average ${axisLabel(average, average < 100000 ? 1 : 0)}`;
   const padLeft = Math.max(PAD.left, 16 + labelWidth(axisLabel(max)));
   const padRight = Math.max(PAD.right, 12 + labelWidth(averageText));
-  const shares = points.map((p) => p.actual > 0 && p.target > 0 ? `${Math.round(percentOf(p.actual, p.target))}%` : '');
+  const shares = points.map((p) => p.target > 0 && (p.actual > 0 || onSelectWeek) ? `${Math.round(percentOf(p.actual, p.target))}%` : '');
   const pillWidths = shares.map((share) => Math.max(36, Math.ceil(labelWidth(share)) + 10));
   const minStep = Math.max(MIN_STEP[grouping], ...pillWidths.map((w) => w + 6));
-  const width = Math.max(boxWidth, padLeft + padRight + points.length * minStep);
-  const step = (width - padLeft - padRight) / Math.max(1, points.length);
+  // Keep every week in the viewport. Thin only the annotations on dense ranges.
+  const width = onSelectWeek ? boxWidth : Math.max(boxWidth, padLeft + padRight + points.length * minStep);
+  const step = Math.max(1, width - padLeft - padRight) / Math.max(1, points.length);
   const labelGap = mode === 'trend' ? 13 : 6;
   const highest = Math.max(0, ...points.map((p) => p.actual));
   // One period alone is not a peak.
@@ -314,17 +317,18 @@ const TargetActualChart: React.FC<{
   const top = labelGap + PILL_HEIGHT + 6 + badgeSpace;
 
   const chartHeight = height + badgeSpace;
-  const bottom = chartHeight - PAD.bottom;
+  const bottom = chartHeight - PAD.bottom - (onSelectWeek ? 14 : 0);
   const plotH = bottom - top;
   const plotRight = width - padRight;
   const barW = Math.min(grouping === 'day' ? 42 : 72, step * 0.68);
   const y = (v: number) => bottom - (Math.max(0, v) / max) * plotH;
   const cx = (i: number) => padLeft + step * i + step / 2;
   // Month and fiscal quarter columns already reserve space for their full labels.
-  const labelEvery = grouping === 'day' ? Math.max(1, Math.ceil(56 / step)) : 1;
+  const labelEvery = onSelectWeek ? Math.max(1, Math.ceil(46 / step)) : grouping === 'day' ? Math.max(1, Math.ceil(56 / step)) : 1;
+  const shareEvery = onSelectWeek ? Math.max(1, Math.ceil(minStep / step)) : 1;
   // Only a day can be picked: a month or quarter is not a date for the filters.
-  const pick = grouping === 'day' ? onSelectDate : undefined;
-  const chosen = grouping === 'day' ? points.findIndex((p) => p.date === selectedDate) : -1;
+  const pick = onSelectWeek ?? (grouping === 'day' ? onSelectDate : undefined);
+  const chosen = !onSelectWeek && grouping === 'day' ? points.findIndex((p) => p.date === selectedDate) : -1;
   const active = hovered !== null ? points[hovered] : undefined;
   const tipAnchor = active && hovered !== null ? cx(hovered) : null;
 
@@ -437,9 +441,10 @@ const TargetActualChart: React.FC<{
   };
 
   const periodLabel = (p: TrendPoint, i: number) => {
+    if (onSelectWeek && i !== peak && (i % shareEvery || (peak >= 0 && Math.abs(i - peak) < shareEvery))) return null;
     if (!shares[i] && i !== peak) return null;
     const w = pillWidths[i];
-    const topY = labelTop(i);
+    const topY = shareEvery > 1 ? 4 : labelTop(i);
     const pillY = topY + (i === peak ? PEAK_SPACE : 0);
     return (
       <g key={p.date} textAnchor="middle">
@@ -460,7 +465,7 @@ const TargetActualChart: React.FC<{
     <div className="dh-chart" onMouseLeave={() => setHovered(null)}>
       <div ref={boxRef} className="dh-chart__scroll">
         <div className="dh-chart__plot" style={{ width }}>
-          <svg width={width} height={chartHeight} role="img" aria-label={label}>
+          <svg width={width} height={chartHeight} role={onSelectWeek ? 'group' : 'img'} aria-label={label}>
             <defs>
               <linearGradient id={`${id}area`} gradientUnits="userSpaceOnUse" x1={0} x2={0} y1={y(highest)} y2={bottom}>
                 <stop offset="0%" stopColor={lineColor} stopOpacity={0.5} />
@@ -533,7 +538,12 @@ const TargetActualChart: React.FC<{
                   textAnchor="middle"
                   className={`dh-chart__tick${selected ? ' dh-chart__tick--selected' : ''}`}
                 >
-                  {bucketTick(p.date, grouping)}
+                  {p.endDate ? (
+                    <>
+                      <tspan x={cx(i)} dy={-14}>{dayjs(p.date).format('D MMM')}</tspan>
+                      {p.date !== p.endDate && <tspan x={cx(i)} dy={14}>–{dayjs(p.endDate).format('D MMM')}</tspan>}
+                    </>
+                  ) : bucketTick(p.date, grouping)}
                 </text>
               );
             })}
@@ -546,6 +556,19 @@ const TargetActualChart: React.FC<{
                 height={chartHeight}
                 fill="transparent"
                 style={{ cursor: pick ? 'pointer' : 'default' }}
+                {...(onSelectWeek && p.endDate ? {
+                  role: 'button',
+                  tabIndex: 0,
+                  'aria-label': `${weekLabel(p.date, p.endDate)}, actual ${quantityFormat.format(p.actual)} ${unit}, target ${quantityFormat.format(p.target)} ${unit}, achievement ${p.target > 0 ? fmtPct(percentOf(p.actual, p.target)) : 'unavailable'}. Show daily breakdown`,
+                  onFocus: () => setHovered(i),
+                  onBlur: () => setHovered(null),
+                  onKeyDown: (event: React.KeyboardEvent<SVGRectElement>) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      onSelectWeek(p.date);
+                    }
+                  },
+                } : {})}
                 onMouseEnter={() => setHovered(i)}
                 onClick={() => pick?.(p.date)}
               />
@@ -554,7 +577,7 @@ const TargetActualChart: React.FC<{
           {active && hovered !== null && (
             <div ref={tipRef} className="dh-chart__tip" style={{ maxWidth: boxWidth - 8 }}>
               <b>
-                {bucketName(active.date, grouping)}
+                {active.endDate ? weekLabel(active.date, active.endDate) : bucketName(active.date, grouping)}
                 {hovered === peak && <em style={{ background: token.colorWarning, color: accentInk(token.colorWarning) }}>Peak</em>}
               </b>
               {active.segments.length > 1 && (
@@ -589,7 +612,7 @@ const TargetActualChart: React.FC<{
 };
 
 /** Departments as show and hide buttons, then the two lines. Pointing at a department highlights it. */
-export const TrendLegend: React.FC<{ view: TrendView; grouping?: TrendGrouping }> = ({ view, grouping = 'day' }) => {
+export const TrendLegend: React.FC<{ view: TrendView; grouping?: TrendGrouping | 'week' }> = ({ view, grouping = 'day' }) => {
   const colorOf = useDepartmentColor();
   const { mode, visible, toggle, setHighlighted } = view;
   const lineColor = useLineColor(view.visible);

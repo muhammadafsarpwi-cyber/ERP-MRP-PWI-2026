@@ -837,6 +837,8 @@ const DashboardContent: React.FC = () => {
         <ProductionPerformance
           data={prodSummary}
           trend={trend}
+          dateFrom={dateFrom}
+          dateTo={dateTo}
           loading={loading}
           nav={navigate}
           selectedDate={effectiveCalendarDate}
