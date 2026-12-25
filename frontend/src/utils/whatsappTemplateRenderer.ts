@@ -2069,7 +2069,7 @@ export function renderWhatsAppTemplate(
 
   // Collapse 3+ consecutive blank lines caused by empty optional blocks into at most 2 newlines
   const rendered = out.replace(/\n{3,}/g, '\n\n').trim();
-  return cleanQcHeader(rendered, registeredDef?.key === 'qmsInspection' || registeredDef?.key === 'qmsBatchSummary');
+  return formatReportHeader(rendered, registeredDef?.key === 'qmsInspection' || registeredDef?.key === 'qmsBatchSummary');
 }
 
 /** Renders a repeating list of items using a registered or custom line sub-template. */
@@ -2120,10 +2120,18 @@ function cleanQcHeader(text: string, knownQc = false): string {
   return /(?:\bQUALITY INSPECTION REPORT\b|\bQMS INSPECTION BATCH SUMMARY\b)/i.test(title) ? body : text;
 }
 
+// Only flag the opening PWI heading. Leave signatures, other companies and already flagged reports alone.
+function formatReportHeader(text: string, knownQc = false): string {
+  return cleanQcHeader(text, knownQc).replace(
+    /^(\*{0,2})Pakistan Wire Industries \(Pvt\.?\) Ltd\.?(?=\*{0,2}(?:\s|$))/i,
+    (_, bold) => bold + '🇵🇰 ' + DEFAULT_COMPANY_NAME.toUpperCase(),
+  );
+}
+
 /** Builds a WhatsApp share URL (`api.whatsapp.com/send`) with optional recipient phone. */
 export function buildWhatsAppShareUrl(text: string, phone?: string): string {
   const formattedPhone = formatWhatsAppPhoneWithCountryCode(phone);
-  const encodedText = encodeURIComponent(cleanQcHeader((text || '').trim()));
+  const encodedText = encodeURIComponent(formatReportHeader((text || '').trim()));
   return formattedPhone.length >= 8
     ? `https://api.whatsapp.com/send?phone=${formattedPhone}&text=${encodedText}`
     : `https://api.whatsapp.com/send?text=${encodedText}`;

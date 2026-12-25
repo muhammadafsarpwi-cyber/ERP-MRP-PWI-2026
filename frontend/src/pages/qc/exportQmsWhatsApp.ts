@@ -27,7 +27,7 @@ function sampleSection(insp: QmsInProcessInspection): string[] {
       // Number before filtering so a blank reading never shifts later sample positions.
       const readings = [s.s1, s.s2, s.s3, s.s4, s.s5].flatMap((value, index) => {
         const reading = String(value ?? '').trim();
-        return reading ? [`     - Sample ${index + 1}: ${reading}`] : [];
+        return reading ? [`     - ${index + 1}) ${reading}`] : [];
       });
       if (readings.length) {
         sampleLines.push(`   • ${readings.length} ${readings.length === 1 ? 'Sample' : 'Samples'}:`, ...readings);
