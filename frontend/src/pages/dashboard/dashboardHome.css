@@ -591,3 +591,10 @@ button.dh-row:hover { background: var(--dh-fill); }
   .erp-dash-home { padding: 12px; }
   .dh-quick { grid-template-columns: 1fr; }
 }
+
+/* Keep every row clear of the fixed Assistant as the dashboard scrolls.
+   The launcher is 48px wide with a 24px right inset. */
+.erp-dash-home { padding-right: 76px; }
+@media (min-width: 769px) and (max-width: 1440px) {
+  .erp-dash-home { padding-left: 16px; }
+}
