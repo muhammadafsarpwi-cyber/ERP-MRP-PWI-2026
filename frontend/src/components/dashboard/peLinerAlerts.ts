@@ -8,6 +8,8 @@ export interface PeLinerAlert {
   itemName: string;
   /** Raw liner in stock, in metres. */
   stock: number;
+  /** Metres on order that arrive within the lead time. Counted in the months of cover. */
+  incoming: number;
   /** Metres, and the same quantity in KG when the liner's grams per metre are known. */
   orderTodayQty: number;
   orderTodayKg: number | null;
@@ -17,14 +19,17 @@ export interface PeLinerAlert {
 }
 
 /**
- * PE Liners to order today, least stock first. Follows the planning rule of
+ * Every plannable PE Liner (`items`) and those to order today (`alerts`), least
+ * stock first. Follows the planning rule of
  * PE Liner Demand & Balance (NippleDemandStockBalanceCard): cover counts raw
  * stock plus shipments due within the lead time, less open sales orders. Keep
  * the two in step. Items with unusable units are only counted, as there.
  */
-export const peLinerAlerts = (items: PeLinerDemandItem[]): { alerts: PeLinerAlert[]; needsReview: number } => {
-  const rows = items.map(makePeLinerDemandRow);
-  const alerts = rows.filter((r) => !r.needsPlanningReview).map((r): PeLinerAlert => {
+export const peLinerAlerts = (
+  demand: PeLinerDemandItem[],
+): { items: PeLinerAlert[]; alerts: PeLinerAlert[]; needsReview: number } => {
+  const rows = demand.map(makePeLinerDemandRow);
+  const items = rows.filter((r) => !r.needsPlanningReview).map((r): PeLinerAlert => {
     const lead = r.importLeadTimeMonths;
     const manual = r.manualMonthlyUsageGrs;
     const usage = roundToTwoDecimals(manual !== null && !r.hasPostedUse
@@ -42,6 +47,7 @@ export const peLinerAlerts = (items: PeLinerDemandItem[]): { alerts: PeLinerAler
       itemCode: r.itemCode,
       itemName: r.itemName,
       stock: r.currentFgStock,
+      incoming,
       orderTodayQty,
       orderTodayKg: r.gramsPerMeter ? (orderTodayQty * r.gramsPerMeter) / 1000 : null,
       coverageMonths,
@@ -50,8 +56,8 @@ export const peLinerAlerts = (items: PeLinerDemandItem[]): { alerts: PeLinerAler
         : null,
       importLeadTimeMonths: lead,
     };
-  }).filter((a) => a.orderTodayQty > 0 || a.coverageMonths < a.importLeadTimeMonths)
-    .sort((a, b) => a.coverageMonths - b.coverageMonths
-      || a.itemCode.localeCompare(b.itemCode, undefined, { numeric: true }));
-  return { alerts, needsReview: rows.filter((r) => r.needsPlanningReview).length };
+  }).sort((a, b) => a.coverageMonths - b.coverageMonths
+    || a.itemCode.localeCompare(b.itemCode, undefined, { numeric: true }));
+  const alerts = items.filter((a) => a.orderTodayQty > 0 || a.coverageMonths < a.importLeadTimeMonths);
+  return { items, alerts, needsReview: rows.filter((r) => r.needsPlanningReview).length };
 };

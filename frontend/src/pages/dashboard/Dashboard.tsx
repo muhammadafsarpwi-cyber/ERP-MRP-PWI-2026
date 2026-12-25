@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App } from 'antd';
+import { Alert, App, Button } from 'antd';
+import { RightOutlined } from '@ant-design/icons';
 import { Link, useNavigate } from 'react-router-dom';
 import AchievementCard from '../../components/dashboard/AchievementCard';
 import ActivityFeed from '../../components/dashboard/ActivityFeed';
@@ -20,11 +21,16 @@ import DepartmentTrendChart from '../../components/dashboard/DepartmentTrendChar
 import TodayScheduleCard from '../../components/dashboard/TodayScheduleCard';
 import MiniCalendarWidget from '../../components/dashboard/MiniCalendarWidget';
 import NippleAlertCard from '../../components/dashboard/NippleAlertCard';
-import PeLinerAlertCard from '../../components/dashboard/PeLinerAlertCard';
+import ImportAlertCard, { coverText } from '../../components/dashboard/ImportAlertCard';
+import { peLinerAlerts, type PeLinerAlert } from '../../components/dashboard/peLinerAlerts';
+import type { PeLinerDemandItem } from '../../components/analytics/peLinerDemandRows';
+import apiService from '../../services/api';
 import { TabKeepAlive } from '../../components/shared';
 import {
   DATE_RANGE_PRESET_OPTIONS, dateRangePresetToFilters, DateRangePreset, DEFAULT_DATE_RANGE_PRESET,
+  EmptyState, SectionCard, SkeletonRows,
 } from '../../components/dashboard/dashboardShared';
+import { fmtInt } from '../../components/dashboard/dashboardHomeUi';
 import { departmentUnit } from '../../components/dashboard/productionUnits';
 import './dashboard.css';
 import './dashboardHome.css';
@@ -104,6 +110,100 @@ const dispatchValue = (orders: DashboardScheduleItem[]): string => {
   return Array.from(totals, ([currency, total]) =>
     `${currency} ${(total / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
   ).join(' · ');
+};
+
+const PE_LINER_TITLE = 'Imported PE Liner Lead-Time Alert';
+const peLinerDetail = (a: PeLinerAlert): string =>
+  `${a.itemCode} · ${fmtInt(a.stock)} M in stock${a.incoming > 0 ? ` · ${fmtInt(a.incoming)} M arriving` : ''}`;
+/** Open orders can exceed stock and shipments, which leaves nothing rather than less than nothing. */
+const peLinerCover = (a: PeLinerAlert): string => coverText(Math.max(0, a.coverageMonths), a.projectedStockoutDate);
+
+/** PE Liners to order today or, when none is due, the ones with the least stock. Always shown. */
+const PeLinerStockCard: React.FC<{ nav: (path: string) => void }> = ({ nav }) => {
+  const [demand, setDemand] = useState<PeLinerDemandItem[] | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    apiService
+      .get<{ data: PeLinerDemandItem[] }>('/inventory/import-demand/pe-liner', undefined, { silent: true })
+      .then((res) => { if (active) setDemand(Array.isArray(res?.data) ? res.data : []); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, []);
+
+  const { items, alerts, needsReview } = useMemo(() => peLinerAlerts(demand ?? []), [demand]);
+  const open = () => nav('/inventory/pe-liner-demand');
+  const reviewNote = needsReview > 0
+    ? `${needsReview} ${needsReview === 1 ? 'item needs' : 'items need'} a unit review`
+    : undefined;
+
+  if (alerts.length > 0) {
+    const kg = alerts.reduce((sum, a) => sum + (a.orderTodayKg ?? 0), 0);
+    return (
+      <ImportAlertCard
+        title={PE_LINER_TITLE}
+        subtitle={`${alerts.length} PE Liner ${alerts.length === 1 ? 'item' : 'items'}`}
+        total={(
+          <>
+            {fmtInt(alerts.reduce((sum, a) => sum + a.orderTodayQty, 0))} <small>M</small>
+            {kg > 0 && <small className="dh-sub">{fmtInt(kg)} KG</small>}
+          </>
+        )}
+        note={reviewNote}
+        rows={alerts.map((a) => ({
+          key: a.itemId,
+          name: a.itemName,
+          detail: peLinerDetail(a),
+          quantity: `${fmtInt(a.orderTodayQty)} M${a.orderTodayKg ? ` · ${fmtInt(a.orderTodayKg)} KG` : ''}`,
+          cover: peLinerCover(a),
+          late: a.coverageMonths < a.importLeadTimeMonths,
+        }))}
+        onOpen={open}
+      />
+    );
+  }
+
+  return (
+    <SectionCard
+      title={PE_LINER_TITLE}
+      subtitle={items.length > 0 ? `${items.length} PE Liner ${items.length === 1 ? 'item' : 'items'}` : undefined}
+      extra={<Button size="small" type="primary" onClick={open}>Review &amp; Place PO <RightOutlined /></Button>}
+    >
+      {failed ? (
+        <EmptyState title="PE Liner stock could not be loaded" desc="Open the planner or reload the page to try again" />
+      ) : !demand ? (
+        <SkeletonRows rows={5} />
+      ) : demand.length === 0 ? (
+        <EmptyState title="No active PE Liner items" />
+      ) : (
+        <>
+          <div className="dh-moment__head">
+            {items.length > 0 && (
+              <span className="dh-figure">0 <small>M{needsReview === 0 && ' · All PE Liners Stocked'}</small></span>
+            )}
+            {reviewNote && <span className="dh-warning">{reviewNote}</span>}
+          </div>
+          <ul className="dh-rows dh-rows--scroll">
+            {items.map((a) => (
+              <li key={a.itemId}>
+                <button type="button" className="dh-row" onClick={open}>
+                  <span className="dh-row__main">
+                    <strong title={a.itemName}>{a.itemName}</strong>
+                    <span className="dh-muted">{peLinerDetail(a)}</span>
+                  </span>
+                  <span className="dh-row__side">
+                    <strong>0 M to order</strong>
+                    <span className="dh-muted">{peLinerCover(a)}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </SectionCard>
+  );
 };
 
 const Dashboard: React.FC = () => {
@@ -678,7 +778,7 @@ const Dashboard: React.FC = () => {
       {/* ━━━ IMPORTED NIPPLE + PE LINER LEAD-TIME ALERTS (HALF WIDTH EACH) ━━━ */}
       <div className="dh-pair">
         <NippleAlertCard nav={navigate} />
-        <PeLinerAlertCard nav={navigate} />
+        <PeLinerStockCard nav={navigate} />
       </div>
 
       {/* ━━━ PURCHASE ORDERS, MACHINE PERFORMANCE, ITEM OVERVIEW & SALES ORDERS (LEFT, WIDE) + ALERTS, ACTIVITY & INVENTORY (RIGHT, NARROW) ━ */}
