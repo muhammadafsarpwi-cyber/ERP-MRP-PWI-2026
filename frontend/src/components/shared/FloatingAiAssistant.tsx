@@ -110,6 +110,8 @@ export default function FloatingAiAssistant() {
       answer = {
         text: status === 403 ? 'Your account cannot use the assistant yet. An administrator can grant access.'
           : status === 400 ? extractAiErrorMessage(error)
+          // The address is gone when this page is older or newer than the server.
+          : status === 404 ? 'The ERP was updated while this page was open. Refresh the page, then ask again.'
           : 'The ERP server did not answer. Check your connection, then ask again.',
       };
     }

@@ -73,6 +73,15 @@ export class AnalystToolsService {
 
   /** Never throws: a refusal, a slow query or a database fault comes back as an answer that says so. */
   async run(name: ToolName, slots: Slots, caller: AnalystCaller): Promise<ToolResult> {
+    try {
+      return await this.read(name, slots, caller);
+    } catch (error) {
+      this.logger.error(`Analyst tool ${name} could not start: ${(error as Error).message}`);
+      return { ...emptyResult(LABELS[name].replace(/^\w/, (c) => c.toUpperCase()), '', 'Now', `The ${LABELS[name]} lookup failed, so there is no figure to show. Try again in a moment.`), failed: true };
+    }
+  }
+
+  private async read(name: ToolName, slots: Slots, caller: AnalystCaller): Promise<ToolResult> {
     const tool = this.tools.get(name)!;
     const can = this.checker(caller);
     // Names were matched before permissions were checked, so a refusal must not repeat them.

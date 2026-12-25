@@ -40,11 +40,18 @@ export class AnalystService {
     if (reading.kind === 'greeting' || reading.kind === 'help') reply = this.say(reading.kind === 'greeting' ? 'Hello' : 'What I can do', reading.kind === 'greeting' ? `Hello. ${CAPABILITIES}` : CAPABILITIES, STARTERS);
     else if (reading.kind === 'thanks') reply = this.say('You are welcome', 'You are welcome. Ask me anything else about the business.', STARTERS.slice(0, 3));
     else {
-      reply = await this.fromModel(messages, reading, scope, caller);
+      // Whatever goes wrong with the cloud model, the built-in engine still answers.
+      reply = await this.fromModel(messages, reading, scope, caller).catch((error: Error) => {
+        this.logger.error(`The cloud model step failed: ${error.message}. The local engine answers instead.`);
+        return null;
+      });
       if (!reply && reading.kind === 'write') {
         reply = this.say('Read only', 'I can only read the ERP, so I cannot create, change, approve or delete records. Please use the page for that document. I can show you its current status here.', ['Open purchase orders', 'Pending purchase requisitions', 'Open sales orders']);
       }
-      reply ??= await this.fromLocalEngine(messages, scope, caller);
+      reply ??= await this.fromLocalEngine(messages, scope, caller).catch((error: Error) => {
+        this.logger.error(`The local engine failed: ${error.message}`, error.stack);
+        return this.say('No answer', 'This question could not be answered, so there is no figure to show. Name the department, item or document and the dates, then ask again.', STARTERS.slice(0, 3));
+      });
     }
     await this.audit(question, reply, caller, info);
     return reply;
@@ -157,7 +164,7 @@ export class AnalystService {
       actorUserId: caller.erpUserId ?? undefined, actorEmail: info.email ?? undefined, action: 'AI_ANALYST_QUERY', targetType: 'ai_assistant', targetName: reply.engine,
       details: JSON.stringify({ question: question.slice(0, 500), companyId: caller.companyId, tools: reply.tools, engine: reply.engine, model: reply.model ?? null, financialMasked: !caller.canViewFinancials }).slice(0, 4000),
       ipAddress: info.ip, userAgent: info.userAgent,
-    });
+    }).catch(() => null);
     if (!entry) this.logger.error('AI audit log was NOT written for an analyst question.');
   }
 }
