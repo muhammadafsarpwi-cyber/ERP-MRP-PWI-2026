@@ -1,6 +1,6 @@
 import React, { useId, useMemo, useState } from 'react';
 import { Alert, App, Button, Col, Empty, Input, Row, Select, Space, Spin, Switch, theme } from 'antd';
-import { FileExcelOutlined, FilePdfOutlined, PrinterOutlined, ReloadOutlined } from '@ant-design/icons';
+import { FileExcelOutlined, FilePdfOutlined, PrinterOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import {
   Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
@@ -8,6 +8,9 @@ import dayjs from 'dayjs';
 import { useAnalysisRows } from './analyticsData';
 import { exportAnalytics, type ExportMode } from './analyticsExport';
 import { dateLabel, day, display, org, point, sum, windowOf, type AnalyticsProps, type Entry, type Report } from './analyticsReport';
+
+type LocalFilters = { department?: string; selectedDay?: string; search: string };
+const emptyFilters: LocalFilters = { search: '' };
 
 interface Props extends AnalyticsProps {
   title: string;
@@ -121,10 +124,12 @@ function AnalyticsSheet({ active, title, build, overtime, downtime, filters }: P
   const { token: t } = theme.useToken();
   const { message } = App.useApp();
   const [compare, setCompare] = useState(false);
-  const [department, setDepartment] = useState<string>();
-  const [selectedDay, setSelectedDay] = useState<string>();
-  const [draft, setDraft] = useState('');
-  const [search, setSearch] = useState('');
+  const [draft, setDraft] = useState(emptyFilters);
+  const [{ department, selectedDay, search }, setApplied] = useState(emptyFilters);
+  const clearFilters = () => {
+    setDraft(emptyFilters);
+    setApplied(emptyFilters);
+  };
   const [exporting, setExporting] = useState<ExportMode>();
   const period = windowOf(filters);
   // Extend the tab's existing sample once. Changing the comparison never changes the query.
@@ -161,6 +166,7 @@ function AnalyticsSheet({ active, title, build, overtime, downtime, filters }: P
     return { current, previous, options, dateOptions, dates };
   }, [source, period.from, period.to, period.previous, period.days, partial, analysis.loaded, build, department, search, downtime, selectedDay]);
   const prior = compare ? previous : undefined;
+  const warning = overtime ? undefined : current.note;
   const range = dates.length === 1 ? dateLabel(dates[0]) : dates.length
     ? dateLabel(dates[0]) + ' – ' + dateLabel(dates[dates.length - 1]) : 'No dates';
   const comparisonLabel = selectedDay ? dayjs(selectedDay).subtract(period.days, 'day').format('DD/MM/YYYY')
@@ -179,6 +185,10 @@ function AnalyticsSheet({ active, title, build, overtime, downtime, filters }: P
         .ea-sheet .ea-panel,.ea-sheet .ea-grid {background:${t.colorBgContainer};border:1px solid ${t.colorBorderSecondary};border-radius:${t.borderRadiusLG}px}
         .ea-sheet .ea-panel {padding:${t.paddingLG}px;height:100%;min-width:0}
         .ea-sheet .ea-row {display:flex;align-items:baseline;justify-content:space-between;gap:6px 12px;flex-wrap:wrap}
+        .ea-sheet .ea-toolbar {display:flex;flex-wrap:wrap;align-items:center;gap:12px ${t.marginLG}px}
+        .ea-sheet .ea-filters {display:flex;flex:1 1 760px;align-items:center;flex-wrap:wrap;gap:12px;min-width:0}
+        .ea-sheet .ea-filters :is(.ant-select,.ant-input-affix-wrapper,.ant-btn) {height:42px}
+        .ea-sheet .ea-filters .ant-select-selector {height:100%;align-items:center}
         .ea-sheet .ea-row>span,.ea-sheet small {color:${t.colorTextSecondary};font-size:${t.fontSizeSM}px;overflow-wrap:anywhere}
         .ea-sheet .ea-row i {display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px}
         .ea-sheet .ea-row b {font-size:${t.fontSizeSM}px;margin-left:auto}
@@ -201,15 +211,25 @@ function AnalyticsSheet({ active, title, build, overtime, downtime, filters }: P
             onClick={() => download(mode)}>{label}</Button>)}
         </Space>
       </div>
-      <div className="ea-row">
-        <Space wrap>
-          <Select allowClear showSearch optionFilterProp="label" placeholder="All departments" aria-label="Department"
-            options={options} value={department} onChange={setDepartment} style={{ width: 240 }} />
+      <div className="ea-toolbar">
+        <form className="ea-filters" aria-label={title + ' filters'} onSubmit={event => {
+          event.preventDefault();
+          setApplied({ ...draft, search: draft.search.trim() });
+        }}>
+          <Select allowClear showSearch optionFilterProp="label" placeholder="All departments" aria-label="Division and department"
+            options={options} value={draft.department} onChange={department => setDraft({ ...draft, department })}
+            style={{ flex: '2 1 220px', minWidth: 0 }} />
           <Select allowClear showSearch optionFilterProp="label" placeholder="All dates" aria-label="Date"
-            options={dateOptions} value={selectedDay} onChange={setSelectedDay} style={{ width: 150 }} />
-          <Input.Search allowClear placeholder="Search records" aria-label="Search records" value={draft}
-            onChange={e => setDraft(e.target.value)} onSearch={v => setSearch(v.trim())} style={{ width: 220 }} />
-        </Space>
+            options={dateOptions} value={draft.selectedDay} onChange={selectedDay => setDraft({ ...draft, selectedDay })}
+            style={{ flex: '1 1 150px', minWidth: 0 }} />
+          <Input allowClear placeholder="Search records" aria-label="Search records" value={draft.search}
+            prefix={<SearchOutlined style={{ color: t.colorTextSecondary }} />}
+            onChange={e => setDraft({ ...draft, search: e.target.value })} style={{ flex: '2 1 180px', minWidth: 0 }} />
+          <Space>
+            <Button type="primary" htmlType="submit">Apply Filters</Button>
+            <Button htmlType="button" onClick={clearFilters}>Clear</Button>
+          </Space>
+        </form>
         <div>
           <Space><Switch checked={!!prior} disabled={!previous} onChange={setCompare} aria-label="Compare Previous Period" />
             Compare Previous Period</Space>
@@ -217,9 +237,9 @@ function AnalyticsSheet({ active, title, build, overtime, downtime, filters }: P
             : !period.previous ? 'Select a bounded date range to compare' : !previous && !analysis.loading ? 'Previous period unavailable' : ''}</small></div>
         </div>
       </div>
-      {(analysis.error || partial || current.note) && <Alert type="warning" showIcon message={[
+      {(analysis.error || partial || warning) && <Alert type="warning" showIcon message={[
         analysis.error && (analysis.loaded ? 'Refresh failed. Showing the last successful sample.' : 'Unable to load analytics. Select Refresh to retry.'),
-        partial && 'Sample limit reached. Narrow the date range for complete totals.', current.note].filter(Boolean).join(' ')} />}
+        partial && 'Sample limit reached. Narrow the date range for complete totals.', warning].filter(Boolean).join(' ')} />}
       <Spin spinning={analysis.loading}>
         <Row gutter={[24, 24]}>
           {current.metrics.map((metric, index) => <Col key={metric.name} xs={24} sm={12} xl={6}>
