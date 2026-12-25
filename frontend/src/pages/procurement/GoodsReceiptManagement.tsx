@@ -1049,7 +1049,9 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
 
     const poGroup = {
       label: <span>Approved Purchase Orders (PO)</span>,
-      options: purchaseOrders.filter(po => inDivision(po, sheetDivision, divisions, warehouses)).map((po) => {
+      // The server refuses receipts against closed and cancelled orders.
+      options: purchaseOrders.filter(po => !['CLOSED', 'CANCELLED'].includes(String(po.status || '').toUpperCase())
+        && inDivision(po, sheetDivision, divisions, warehouses)).map((po) => {
         const sName = (po.supplierId && supplierMap.get(po.supplierId)) || po.supplier?.name || po.supplierName || 'Vendor';
         return {
           value: `PO:${po.id}`,
