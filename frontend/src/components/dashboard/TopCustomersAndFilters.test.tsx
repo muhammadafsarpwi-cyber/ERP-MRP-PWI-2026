@@ -171,7 +171,8 @@ describe('TopCustomersRow', () => {
     });
 
     expect(await screen.findByText('Total Order Load')).toBeInTheDocument();
-    expect(screen.getByText(/Prior: 40,050 \+ New: 21,271 GRS/)).toBeInTheDocument();
+    expect(screen.getByText('Prior 40,050 GRS')).toBeInTheDocument();
+    expect(screen.getByText('New 21,271 GRS')).toBeInTheDocument();
     expect(screen.getByText(/Ord: 61,321 GRS/)).toBeInTheDocument();
     expect(screen.getByText(/Sold: 16,420 GRS/)).toBeInTheDocument();
     expect(screen.getByText(/Bal: 44,901 GRS/)).toBeInTheDocument();

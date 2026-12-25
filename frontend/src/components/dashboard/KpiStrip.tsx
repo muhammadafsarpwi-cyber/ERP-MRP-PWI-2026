@@ -1,27 +1,45 @@
 import React from 'react';
+import { BarChartOutlined, InboxOutlined, ShoppingCartOutlined, ToolOutlined, TruckOutlined } from '@ant-design/icons';
 import { DATE_RANGE_PRESET_OPTIONS, type DateRangePreset } from './dashboardShared';
 import { fmtFigure, fmtInt, fmtPct, toneClass } from './dashboardHomeUi';
-import { percentOf } from './productionUnits';
-import type { DashboardSummary, ExecutiveKpis, ExecutiveUnitTotals } from '../../services/dashboardService';
+import { CompletionRing, Sparkline, SplitBar, type MarkTone } from './kpiVisuals';
+import { percentOf, type ProductionUnit } from './productionUnits';
+import type { DashboardSummary, ExecutiveKpis, ExecutiveUnitTotals, ProductionTrendDay } from '../../services/dashboardService';
 
 interface KpiStripProps {
   kpis: ExecutiveKpis | null;
   /** Fallback for Low Stock / Open POs when the executive endpoint is unavailable. */
   summary: DashboardSummary | null;
+  /** Daily output already loaded for the charts. */
+  trend?: ProductionTrendDay[];
   loading: boolean;
   dateRangePreset: DateRangePreset;
   divisionLabel?: string;
   nav: (path: string) => void;
 }
 
-interface Figure { value: string; unit: string; note?: string }
-interface Fact { text: string; tone?: string }
+interface Figure {
+  value: string;
+  unit: string;
+  note?: string;
+  /** Drawn under this figure, in the same unit. */
+  bar?: React.ReactNode;
+  fact?: Fact;
+}
+interface Fact { text: string; tone?: string; mark?: MarkTone }
+interface StatusPill { text: string; tone: 'success' | 'warning' | 'error' }
 
 interface KpiCard {
   key: string;
   label: string;
+  icon: React.ReactNode;
+  accent: 'primary' | 'success' | 'warning' | 'error';
   /** The first figure is the headline; the rest are other units, side by side. */
   figures: Figure[];
+  /** Beside the headline. */
+  aside?: React.ReactNode;
+  visual?: React.ReactNode;
+  pills?: StatusPill[];
   facts: Fact[];
   nav: string;
   navLabel: string;
@@ -45,7 +63,10 @@ const dispatchFigure = (key: string, value: number, cartons?: number): Figure =>
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${fmtInt(n)} ${n === 1 ? one : many}`;
 
-const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null): KpiCard[] => {
+/** The KPI figures say MTR where the daily series says M. Coils have no daily series. */
+const TREND_UNIT: Record<string, ProductionUnit> = { PCS: 'PCS', MTR: 'M', M: 'M', KG: 'KG' };
+
+const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, trend: ProductionTrendDay[]): KpiCard[] => {
   const kind = k?.divisionKind ?? 'ALL';
 
   const production = k?.production;
@@ -55,6 +76,9 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null): 
     Object.fromEntries(Object.entries(produced).map(([u, v]) => [u, v.actual])),
     Object.fromEntries(Object.entries(produced).map(([u, v]) => [u, v.target])),
   );
+
+  const trendUnit = TREND_UNIT[producedUnits[0]];
+  const daily = trendUnit ? trend.map((d) => Number(d.byUom?.[trendUnit]?.actual) || 0) : [];
 
   const dispatched = k?.dispatch.dispatched ?? {};
   const ready = k?.dispatch.readyStock ?? {};
@@ -74,20 +98,30 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null): 
     {
       key: 'production',
       label: 'Production Output',
-      figures: producedUnits.map((u) => ({
-        value: fmtInt(produced[u]?.actual ?? 0),
-        unit: UNIT_LABEL[u] ?? u,
-        note: u === 'PCS' ? `${fmtInt((produced[u]?.actual ?? 0) / PIECES_PER_GRS)} GRS` : undefined,
-      })),
-      facts: [
-        ...producedUnits.map((u) => {
-          const target = produced[u]?.target ?? 0;
-          const pct = percentOf(produced[u]?.actual ?? 0, target);
-          const unit = UNIT_LABEL[u] ?? u;
-          return target > 0
+      icon: <BarChartOutlined />,
+      accent: 'primary',
+      figures: producedUnits.map((u, i) => {
+        const actual = produced[u]?.actual ?? 0;
+        const target = produced[u]?.target ?? 0;
+        const pct = percentOf(actual, target);
+        const unit = UNIT_LABEL[u] ?? u;
+        return {
+          value: fmtInt(actual),
+          unit,
+          note: u === 'PCS' ? `${fmtInt(actual / PIECES_PER_GRS)} GRS` : undefined,
+          bar: (
+            <>
+              {/* The line shows the main unit only, so it sits with that unit's figure. */}
+              {i === 0 && <Sparkline values={daily} label={`Daily output in ${trendUnit}`} />}
+              {target > 0 && <SplitBar parts={[{ value: Math.min(actual, target), tone: 'accent' }]} total={target} />}
+            </>
+          ),
+          fact: target > 0
             ? { text: `${fmtPct(pct)} of ${fmtInt(target)} ${unit} target`, tone: toneClass(pct) }
-            : { text: `No ${unit} target set` };
-        }),
+            : { text: `No ${unit} target set` },
+        };
+      }),
+      facts: [
         { text: `${plural(production?.itemsProduced ?? 0, 'item')} · ${plural(production?.entries ?? 0, 'entry', 'entries')}` },
       ],
       nav: '/production/dashboard',
@@ -96,14 +130,17 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null): 
     {
       key: 'dispatch',
       label: 'Dispatched',
-      figures: dispatchUnits.map((u) => dispatchFigure(u, dispatched[u] ?? 0, k?.dispatch.cartons)),
+      icon: <TruckOutlined />,
+      accent: 'success',
+      figures: dispatchUnits.map((u) => {
+        const inStock = dispatchFigure(u, ready[u] ?? 0);
+        return {
+          ...dispatchFigure(u, dispatched[u] ?? 0, k?.dispatch.cartons),
+          bar: <SplitBar parts={[{ value: dispatched[u] ?? 0, tone: 'accent' }, { value: ready[u] ?? 0, tone: 'soft' }]} />,
+          fact: { text: `${inStock.value} ${inStock.unit} ready stock`, mark: 'soft' as const },
+        };
+      }),
       facts: [
-        {
-          text: `Ready stock ${dispatchUnits.map((u) => {
-            const f = dispatchFigure(u, ready[u] ?? 0);
-            return `${f.value}\u00a0${f.unit}`;
-          }).join(' · ')}`,
-        },
         { text: `${plural(k?.dispatch.customers ?? 0, 'customer')} · ${plural(k?.dispatch.shipments ?? 0, 'shipment')}` },
       ],
       nav: '/sales/dashboard',
@@ -112,9 +149,12 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null): 
     {
       key: 'maintenance',
       label: 'Maintenance Jobs',
+      icon: <ToolOutlined />,
+      accent: 'warning',
       figures: [{ value: fmtInt(created), unit: 'created' }],
+      aside: created > 0 && <CompletionRing pct={k?.maintenance.completionPct ?? 0} text={fmtPct(k?.maintenance.completionPct ?? 0)} />,
       facts: [
-        { text: created > 0 ? `${fmtInt(closed)} closed (${fmtPct(k?.maintenance.completionPct ?? 0)})` : `${fmtInt(closed)} closed` },
+        { text: `${fmtInt(closed)} closed`, mark: 'accent' },
         { text: `${fmtInt(openCards)} open across all dates` },
       ],
       nav: '/maintenance',
@@ -123,11 +163,20 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null): 
     {
       key: 'lowstock',
       label: 'Low Stock',
+      icon: <InboxOutlined />,
+      accent: outOfStock > 0 ? 'error' : lowItems > 0 ? 'warning' : 'success',
       figures: [{ value: fmtInt(lowItems), unit: lowItems === 1 ? 'item' : 'items' }],
+      visual: lowItems > 0 && (
+        <SplitBar parts={[{ value: outOfStock, tone: 'error' }, { value: Math.max(0, lowItems - outOfStock), tone: 'warning' }]} />
+      ),
+      pills: lowItems === 0
+        ? [{ text: 'All Above Minimum', tone: 'success' }]
+        : [
+          // Without the executive figures the out-of-stock count is unknown, not zero.
+          ...(outOfStock > 0 ? [{ text: `${fmtInt(outOfStock)} Out of Stock`, tone: 'error' as const }] : []),
+          ...(k && lowItems > outOfStock ? [{ text: `${fmtInt(lowItems - outOfStock)} Running Low`, tone: 'warning' as const }] : []),
+        ],
       facts: [
-        outOfStock > 0
-          ? { text: `${fmtInt(outOfStock)} out of stock`, tone: 'dh-error' }
-          : { text: lowItems > 0 ? 'None out of stock' : 'All items above minimum' },
         ...(k && k.lowStock.bufferPercent > 0 ? [{ text: `Includes ${fmtPct(k.lowStock.bufferPercent)} buffer above minimum` }] : []),
       ],
       nav: '/inventory',
@@ -136,20 +185,30 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null): 
     {
       key: 'po',
       label: 'Open Purchase Orders',
+      icon: <ShoppingCartOutlined />,
+      accent: 'primary',
       figures: [{ value: fmtInt(openPos), unit: openPos === 1 ? 'order' : 'orders' }],
-      facts: [
-        overduePos > 0
-          ? { text: `${fmtInt(overduePos)} past expected delivery`, tone: 'dh-error' }
-          : { text: 'None past expected delivery' },
-        { text: `${fmtInt(Math.max(0, openPos - overduePos))} on time` },
-      ],
+      visual: k && openPos > 0 && (
+        <SplitBar parts={[{ value: overduePos, tone: 'error' }, { value: Math.max(0, openPos - overduePos), tone: 'success' }]} />
+      ),
+      pills: k ? [
+        ...(overduePos > 0 ? [{ text: `${fmtInt(overduePos)} Past Expected`, tone: 'error' as const }] : []),
+        ...(openPos > overduePos ? [{ text: `${fmtInt(openPos - overduePos)} On Time`, tone: 'success' as const }] : []),
+      ] : [],
+      facts: openPos === 0 ? [{ text: 'No orders waiting for delivery' }] : [],
       nav: '/procurement/orders',
       navLabel: 'Purchase Orders',
     },
   ];
 };
 
-const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, loading, dateRangePreset, divisionLabel, nav }) => {
+const FactLine: React.FC<{ fact: Fact }> = ({ fact }) => (
+  <span className={`dh-fact${fact.tone ? ` ${fact.tone}` : ''}`}>
+    {fact.mark && <i className={`dh-dot dh-mark--${fact.mark}`} />}{fact.text}
+  </span>
+);
+
+const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, trend = [], loading, dateRangePreset, divisionLabel, nav }) => {
   if (loading && !kpis) {
     return (
       <div className="dh-kpis" aria-hidden="true">
@@ -162,19 +221,37 @@ const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, loading, dateRangePr
 
   return (
     <div className="dh-kpis" role="list" aria-label={`Key figures, ${divisionLabel ?? 'All Divisions'}, ${period}`}>
-      {buildCards(kpis, summary).map((card) => (
+      {buildCards(kpis, summary, trend).map((card) => (
         <div key={card.key} role="listitem">
-          <button type="button" className="dh-kpi" title={`Open ${card.navLabel}`} onClick={() => nav(card.nav)}>
-            <span className="dh-label">{card.label}</span>
-            {card.figures.map((f, i) => (
-              <span key={f.unit} className={i === 0 ? 'dh-figure' : 'dh-figure dh-figure--next'}>
-                {f.value} <small>{f.unit}</small>
-                {f.note && <small className="dh-sub">{f.note}</small>}
-              </span>
-            ))}
-            <span className="dh-facts">
-              {card.facts.map((fact) => <span key={fact.text} className={fact.tone}>{fact.text}</span>)}
+          <button type="button" className={`dh-kpi dh-accent--${card.accent}`} title={`Open ${card.navLabel}`} onClick={() => nav(card.nav)}>
+            <span className="dh-kpi__head">
+              <span className="dh-capsule">{card.icon}</span>
+              <span className="dh-label">{card.label}</span>
             </span>
+            <span className="dh-kpi__body">
+              <span className="dh-kpi__figures">
+                {card.figures.map((f, i) => (
+                  <React.Fragment key={f.unit}>
+                    <span className={i === 0 ? 'dh-figure' : 'dh-figure dh-figure--next'}>
+                      {f.value} <small>{f.unit}</small>
+                      {f.note && <small className="dh-sub">{f.note}</small>}
+                    </span>
+                    {f.bar}
+                    {f.fact && <FactLine fact={f.fact} />}
+                  </React.Fragment>
+                ))}
+              </span>
+              {card.aside}
+            </span>
+            {card.visual}
+            {card.pills && card.pills.length > 0 && (
+              <span className="dh-pills">
+                {card.pills.map((p) => <span key={p.text} className={`dh-pill dh-pill--${p.tone}`}>{p.text}</span>)}
+              </span>
+            )}
+            {card.facts.length > 0 && (
+              <span className="dh-facts">{card.facts.map((fact) => <FactLine key={fact.text} fact={fact} />)}</span>
+            )}
           </button>
         </div>
       ))}

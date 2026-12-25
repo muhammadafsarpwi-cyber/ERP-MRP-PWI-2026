@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Button, Spin } from 'antd';
-import { RightOutlined } from '@ant-design/icons';
+import { RightOutlined, TrophyOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { matchesTabRefresh, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { DateRangePreset, dateRangePresetToFilters } from './dashboardShared';
 import { getFiscalQuarterFromIso, getFiscalYearFromIso } from '../../utils/fiscalYear';
-import { fmtFigure, fmtInt, ThinBar } from './dashboardHomeUi';
+import { fmtFigure, fmtInt } from './dashboardHomeUi';
+import { SplitBar } from './kpiVisuals';
 import { joinQuantities } from '../../utils/quantityUnits';
 import dashboardService, {
   DashboardFilters,
@@ -30,7 +31,6 @@ export interface CustomerSalesItem {
 export interface PeriodSummaryData {
   priorOpenOrdersCount: number;
   periodNewOrdersCount: number;
-  remainingPct: number;
   units: DashboardOrderLoadByUnit[];
 }
 
@@ -61,7 +61,6 @@ const SHORT_MONTHS = [
 const EMPTY_PERIOD_SUMMARY: PeriodSummaryData = {
   priorOpenOrdersCount: 0,
   periodNewOrdersCount: 0,
-  remainingPct: 0,
   units: [],
 };
 
@@ -236,7 +235,6 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
       setPeriodSummary({
         priorOpenOrdersCount: Number(s?.priorOpenOrdersCount || 0),
         periodNewOrdersCount: Number(s?.periodNewOrdersCount || 0),
-        remainingPct: Number(s?.remainingPct || 0),
         units: s?.byUnit?.length ? s.byUnit : [{
           unit: mainUnit,
           priorOpenPending: Number(s?.priorOpenPendingGross || 0),
@@ -336,6 +334,13 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
     return sold > 0 ? Math.min(100, (c.salesGross / sold) * 100) : 0;
   };
 
+  /** Whole percentages that always add up to 100. Null when there is no load to split. */
+  const splitOf = (u: DashboardOrderLoadByUnit): { sold: number; remaining: number } | null => {
+    if (u.totalOrderLoad <= 0) return null;
+    const remaining = Math.max(0, Math.min(100, Math.round((u.remainingBalance / u.totalOrderLoad) * 100)));
+    return { sold: 100 - remaining, remaining };
+  };
+
   return (
     <section className="dh-customers">
       <div className="dh-customers__head">
@@ -349,28 +354,37 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
       </div>
 
       <div className="dh-customers__grid">
-        <button type="button" data-testid="total-order-load-card" className="dh-tile dh-tile--wide" onClick={handleViewAll}>
-          <span className="dh-tile__top">
-            <span className="dh-label">Total Order Load</span>
-            {loads.length < 2 && (
-              <span className="dh-tile__share"><strong>{fmtFigure(periodSummary.remainingPct)}%</strong> <span>Remaining</span></span>
-            )}
-          </span>
-          {loads.map((u) => (
-            <span
-              key={u.unit}
-              className="dh-load"
-              title={`${periodSummary.priorOpenOrdersCount} orders open before this period and ${periodSummary.periodNewOrdersCount} new orders`}
-            >
-              <span className="dh-load__figures">
-                <strong>Ord: {fmtInt(u.totalOrderLoad)} {u.unit}</strong>
-                <span>Sold: {fmtInt(u.totalSold)} {u.unit}</span>
-                <span>Bal: {fmtInt(u.remainingBalance)} {u.unit}</span>
+        <button type="button" data-testid="total-order-load-card" className="dh-tile dh-tile--wide dh-accent--primary" onClick={handleViewAll}>
+          <span className="dh-label">Total Order Load</span>
+          {loads.map((u) => {
+            const split = splitOf(u);
+            return (
+              <span
+                key={u.unit}
+                className="dh-load"
+                title={`${periodSummary.priorOpenOrdersCount} orders open before this period and ${periodSummary.periodNewOrdersCount} new orders`}
+              >
+                <strong className="dh-load__total">Ord: {fmtInt(u.totalOrderLoad)} {u.unit}</strong>
+                <SplitBar parts={split ? [{ value: split.sold, tone: 'accent' }, { value: split.remaining, tone: 'soft' }] : []} />
+                <span className="dh-load__legend">
+                  <span>
+                    <i className="dh-dot dh-mark--accent" />
+                    {split && <strong>{split.sold}%</strong>}
+                    <span>Sold: {fmtInt(u.totalSold)} {u.unit}</span>
+                  </span>
+                  <span>
+                    <i className="dh-dot dh-mark--soft" />
+                    {split && <><strong>{split.remaining}%</strong> <span>Remaining</span></>}
+                    <span>Bal: {fmtInt(u.remainingBalance)} {u.unit}</span>
+                  </span>
+                </span>
+                <span className="dh-pills">
+                  <span className="dh-pill">Prior {fmtInt(u.priorOpenPending)} {u.unit}</span>
+                  <span className="dh-pill dh-pill--accent">New {fmtInt(u.periodNewOrders)} {u.unit}</span>
+                </span>
               </span>
-              <ThinBar pct={u.totalOrderLoad > 0 ? (u.totalSold / u.totalOrderLoad) * 100 : 0} />
-              <span className="dh-muted">Prior: {fmtInt(u.priorOpenPending)} + New: {fmtInt(u.periodNewOrders)} {u.unit}</span>
-            </span>
-          ))}
+            );
+          })}
         </button>
 
         {displayList.length === 0 ? (
@@ -386,17 +400,25 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
               key={item.id || idx}
               type="button"
               data-testid={`top-customer-card-${idx + 1}`}
-              className="dh-tile"
+              className={`dh-tile ${item.rank === 1 ? 'dh-tile--first dh-accent--warning' : 'dh-accent--primary'}`}
               onClick={() => handleCardClick(item)}
             >
-              <span className="dh-label">No. {item.rank}{item.code ? ` · ${item.code}` : ''}</span>
+              <span className="dh-tile__top">
+                <span className="dh-pill dh-pill--accent">{item.rank === 1 && <TrophyOutlined />}No. {item.rank}</span>
+                {item.code && <span className="dh-muted">{item.code}</span>}
+              </span>
               <span className="dh-tile__name" title={item.name}>{item.name}</span>
               <span className="dh-figure dh-figure--next">{fmtInt(item.salesGross)} <small>{item.unit} sold</small></span>
+              {shareOf(item) > 0 && (
+                <span className="dh-tile__share">
+                  <SplitBar parts={[{ value: shareOf(item), tone: 'accent' }]} total={100} />
+                  <span><strong>{fmtFigure(shareOf(item))}%</strong> of sold</span>
+                </span>
+              )}
               <span className="dh-muted">
                 {[
                   item.unit === 'GRS' && item.cartons > 0 && `${fmtInt(item.cartons)} CTN`,
                   item.otherUnits.length > 0 && joinQuantities(item.otherUnits),
-                  shareOf(item) > 0 && `${fmtFigure(shareOf(item))}% of sold`,
                 ].filter(Boolean).join(' · ')}
               </span>
             </button>

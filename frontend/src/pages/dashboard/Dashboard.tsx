@@ -564,6 +564,7 @@ const Dashboard: React.FC = () => {
       <AnimatedKpiStrip
         kpis={execKpis}
         summary={summary}
+        trend={trend}
         loading={loading}
         dateRangePreset={dateRangePreset}
         divisionLabel={activeDivision?.name}
