@@ -489,4 +489,34 @@ export class FinanceController {
     const data = await this.financeService.apReport(resolvedCompanyId, asOf, this.scopeDivision(req, divisionId));
     return { success: true, ...data };
   }
+
+  @Get('reports/supplier-commitments')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('finance.report.ap')
+  @ApiOperation({ summary: 'Open supplier orders, unpaid payables and upcoming due dates per currency (read-only)' })
+  async supplierCommitments(
+    @Request() req: any,
+    @Query('companyId') companyId?: string,
+    @Query('divisionId') divisionId?: string,
+  ) {
+    const resolvedCompanyId = this.resolveCompany(req, companyId);
+    const data = await this.financeService.supplierCommitments(resolvedCompanyId, this.scopeDivision(req, divisionId));
+    return { success: true, ...data };
+  }
+
+  @Get('reports/performance-overview')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('finance.report.pl')
+  @ApiOperation({ summary: 'Current month against the best month and last year, with expenses by bucket (read-only)' })
+  async performanceOverview(
+    @Request() req: any,
+    @Query('companyId') companyId?: string,
+    @Query('divisionId') divisionId?: string,
+  ) {
+    const resolvedCompanyId = this.resolveCompany(req, companyId);
+    const data = await this.financeService.performanceOverview(resolvedCompanyId, this.scopeDivision(req, divisionId));
+    return { success: true, ...data };
+  }
 }

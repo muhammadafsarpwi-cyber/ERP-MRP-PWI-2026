@@ -28,6 +28,7 @@ import {
   CreateContraTransferDto,
 } from '../dto/finance.dto';
 import { FinanceAutoPostingService, JOURNAL_REVERSAL_LINK } from './finance-auto-posting.service';
+import { loadPerformanceOverview, loadSupplierCommitments } from './director-overview.helper';
 
 const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -1533,6 +1534,8 @@ export class FinanceService {
       .query(
         `SELECT si.id, si.invoice_no, si.invoice_date, si.due_date, si.total_amount,
                 COALESCE(si.paid_amount, 0) AS paid_amount, si.status,
+                COALESCE(si.due_date, si.invoice_date)::text AS due_on,
+                UPPER(COALESCE(NULLIF(TRIM(so.currency), ''), 'PKR')) AS currency,
                 COALESCE(si.division_id, so.division_id) AS division_id,
                 d.name AS division_name,
                 si.customer_id,
@@ -1551,8 +1554,7 @@ export class FinanceService {
            ${divisionId ? 'AND COALESCE(si.division_id, so.division_id) = ANY($3::uuid[])' : ''}
          ORDER BY si.invoice_date ASC`,
         divisionId ? [companyId, asOfStr, divList(divisionId)] : [companyId, asOfStr],
-      )
-      .catch(() => []);
+      ); // Errors propagate: a failed read must not look like "nothing receivable".
 
     const advRows: Array<any> = await this.dataSource
       .query(
@@ -1646,6 +1648,8 @@ export class FinanceService {
           invoiceNo: inv.invoice_no,
           invoiceDate: inv.invoice_date,
           dueDate: inv.due_date,
+          dueOn: inv.due_on,
+          currency: inv.currency,
           totalAmount: billed,
           paidAmount: paid,
           balance: bal,
@@ -1678,6 +1682,16 @@ export class FinanceService {
         days90plus: round2(data.reduce((s, r) => s + r.days90plus, 0)),
       },
     };
+  }
+
+  /** Director Overview (read-only): supplier commitments, payables and due dates, one group per currency. */
+  supplierCommitments(companyId: string, divisionId?: DivisionFilter) {
+    return loadSupplierCommitments(this.dataSource, companyId, divisionId ? divList(divisionId) : undefined);
+  }
+
+  /** Director Overview (read-only): current vs best month and the expense breakdown, in base PKR. */
+  performanceOverview(companyId: string, divisionId?: DivisionFilter) {
+    return loadPerformanceOverview(this.dataSource, companyId, divisionId ? divList(divisionId) : undefined);
   }
 
   async apReport(companyId: string, asOf?: string, divisionId?: DivisionFilter) {
