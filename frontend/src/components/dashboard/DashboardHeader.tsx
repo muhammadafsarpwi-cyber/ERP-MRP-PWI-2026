@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Button } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
+import { useHeaderActions } from '../layout/headerActionsStore';
 import { pktClock } from './dashboardHomeUi';
 
 export type SystemStatus = 'operational' | 'degraded' | 'loading';
@@ -22,6 +23,18 @@ const STATUS_TEXT: Record<SystemStatus, string> = {
 const DashboardHeader: React.FC<DashboardHeaderProps> = ({ status, refreshing, scopeLabel, onRefresh }) => {
   const [now, setNow] = useState(() => new Date());
 
+  // Dock the existing launcher in the sticky workspace header for this tab only.
+  useEffect(() => {
+    const tab = '/dashboard';
+    const header = useHeaderActions.getState();
+    header.claimActionsSlot(tab);
+    header.setHeaderActions([{ key: 'dashboard-assistant', node: <span data-dashboard-assistant /> }], tab);
+    return () => {
+      header.clearHeaderActions(tab);
+      header.releaseActionsSlot(tab);
+    };
+  }, []);
+
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 30 * 1000);
     return () => window.clearInterval(id);
@@ -39,7 +52,6 @@ const DashboardHeader: React.FC<DashboardHeaderProps> = ({ status, refreshing, s
         <Button icon={<ReloadOutlined />} loading={refreshing} onClick={onRefresh} aria-label="Refresh all dashboard data">
           Refresh
         </Button>
-        <span data-dashboard-assistant />
       </div>
     </header>
   );

@@ -305,9 +305,9 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
     };
   };
 
-  const quantity = (f: UnitFigure, strong: boolean) => (
-    <td className="is-num">
-      <span className={strong ? 'dh-strong' : undefined}>{fmtFigure(f.value, f.unit === 'KG' ? 1 : 0)} <small>{f.unit}</small></span>
+  const quantity = (f: UnitFigure) => (
+    <td className="is-num dh-dept-metric">
+      {fmtFigure(f.value, f.unit === 'KG' ? 1 : 0)} <small>{f.unit}</small>
       {f.also && <small className="dh-sub">{f.also}</small>}
     </td>
   );
@@ -349,20 +349,19 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
                       <span className="dh-strong">{d.name}</span>
                       {d.poCode && <small className="dh-sub">PO {d.poCode}</small>}
                     </td>
-                    {quantity(toUnitFigure(d.target, d), false)}
+                    {quantity(toUnitFigure(d.target, d))}
                     {quantity(
                       {
                         ...toUnitFigure(d.actual, d),
                         ...(d.netQuantity && d.netQuantity !== d.actual ? { also: `Net ${fmtFigure(d.netQuantity)} KG` } : {}),
                       },
-                      true,
                     )}
                     <td className="is-num">
                       <span className="dh-score"><ThinBar pct={d.eff} />
                         <span className={toneClass(d.eff, d.target > 0)}>{d.target > 0 ? fmtPct(d.eff) : '—'}</span>
                       </span>
                     </td>
-                    <td className="is-num">
+                    <td className="is-num dh-dept-metric">
                       {weighed ? '—' : (
                         <>
                           {fmtInt(d.scrapPcs)} <small>{isMetres(d.reportingUom) ? 'M' : 'PCS'}</small>
@@ -370,11 +369,11 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
                         </>
                       )}
                     </td>
-                    <td className="is-num" title={isStoreDepartment(d.name) ? 'Returned to supplier' : undefined}>
+                    <td className="is-num dh-dept-metric" title={isStoreDepartment(d.name) ? 'Returned to supplier' : undefined}>
                       {fmtFigure(d.scrapKg)} <small>KG</small>
                       <small className="dh-sub">{fmtFigure(d.scrapKgPct, 2)}%{isStoreDepartment(d.name) ? ' returned' : ''}</small>
                     </td>
-                    <td className="is-num">
+                    <td className="is-num dh-dept-metric">
                       {fmtFigure(d.runningHours)} / {fmtFigure(d.downHours)} <small>h</small>
                       <small className="dh-sub">{d.totalHours > 0 ? `${fmtPct(d.runningPct)} running` : 'No hours recorded'}</small>
                     </td>
