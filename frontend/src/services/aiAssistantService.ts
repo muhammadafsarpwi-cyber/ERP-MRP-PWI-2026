@@ -131,6 +131,73 @@ interface AiApiEnvelope<T> {
 /** Whisper language hints the backend DTO accepts. */
 export type AiVoiceLanguage = 'ur' | 'en' | 'pa';
 
+// ── Executive AI Analyst (POST /ai/analyst/chat) ───────────────────────────
+// Mirrors backend/src/modules/ai/analyst/analyst.types.ts.
+
+export type AnalystCell = string | number | null;
+
+export interface AnalystColumn {
+  key: string;
+  label: string;
+  /** Dates arrive already written out, such as 24 Dec 2026. */
+  kind?: 'text' | 'number' | 'percent' | 'date';
+}
+
+export interface AnalystTable {
+  title: string;
+  columns: AnalystColumn[];
+  rows: Record<string, AnalystCell>[];
+  /** One row per unit or currency, never a sum across them. */
+  totals?: Record<string, AnalystCell>[];
+  /** How many rows matched, when only the first ones were sent. */
+  matched?: number;
+}
+
+export interface AnalystKpi {
+  label: string;
+  value: string;
+  hint?: string;
+  tone?: 'good' | 'warn' | 'bad';
+}
+
+export interface AnalystReply {
+  engine: 'local' | 'llm';
+  model?: string;
+  title: string;
+  /** Markdown. */
+  answer: string;
+  kpis: AnalystKpi[];
+  tables: AnalystTable[];
+  notes: string[];
+  suggestions: string[];
+  scope: string;
+  period: string;
+  tools: string[];
+  /** Time of the lookup, ending in PKT. */
+  asOf: string;
+}
+
+export interface AnalystTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+/** Filters picked on the page. A question that names its own scope wins. */
+export interface AnalystFilters {
+  /** Division code, such as DIV-002-CCD. */
+  division?: string;
+  department?: string;
+  from?: string;
+  to?: string;
+  /** Index in the conversation where the division or department last changed: from there on it replaces the earlier place. */
+  placeFrom?: number;
+  /** The same for the dates. */
+  datesFrom?: number;
+}
+
+/** The backend reads at most this many messages. */
+const MAX_TURNS = 40;
+
 // ── Service ─────────────────────────────────────────────────────────────────
 
 export interface AiQuestionScope {
@@ -146,6 +213,24 @@ export interface AiQuestionScope {
 }
 
 class AiAssistantService {
+  /** The conversation so far, ending with the new question → figures, tables and a written answer. */
+  async askAnalyst(turns: AnalystTurn[], filters: AnalystFilters = {}): Promise<AnalystReply> {
+    const spoken = turns.filter((t) => t.content.trim());
+    const dropped = Math.max(0, spoken.length - MAX_TURNS);
+    const { placeFrom, datesFrom, ...scope } = filters;
+    const at = (index: number | undefined) => (index === undefined ? undefined : Math.max(0, index - dropped));
+    const res = await apiService.post<AiApiEnvelope<AnalystReply>>('/ai/analyst/chat', {
+      ...scope,
+      placeFrom: at(placeFrom),
+      datesFrom: at(datesFrom),
+      messages: spoken.slice(dropped).map((t) => ({ role: t.role, content: t.content.slice(0, 8000) })),
+    }, { timeout: 90000 });
+    if (!res?.success || !res.data) {
+      throw new Error(res?.message || 'The assistant returned an empty answer. Ask again.');
+    }
+    return res.data;
+  }
+
   /** Natural-language question → read-only SQL → rows + chart payload. */
   async askQuestion(question: string, scope?: AiQuestionScope): Promise<AiAnswer> {
     const payload: Record<string, string> = { question };

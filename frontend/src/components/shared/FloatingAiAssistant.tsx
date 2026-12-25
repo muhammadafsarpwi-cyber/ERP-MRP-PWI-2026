@@ -2,35 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Input, Spin, theme } from 'antd';
 import type { InputRef } from 'antd';
-import { CloseOutlined, DatabaseOutlined, RobotOutlined, SendOutlined } from '@ant-design/icons';
-import { apiService } from '../../services/api';
-import { resolvePackConfig } from '../../pages/sales/orderCommandFilters.util';
-
-interface SalesRow {
-  customer: string;
-  item_code: string;
-  unit: string;
-  division: string;
-  packaging_size: string | null;
-  dispatched: string;
-  pending?: string;
-}
+import { ArrowsAltOutlined, ClearOutlined, CloseOutlined, RobotOutlined, SendOutlined, ShrinkOutlined } from '@ant-design/icons';
+import AnalystAnswer, { AnalystExportMenu } from '../ai/AnalystAnswer';
+import { aiAssistantService, extractAiErrorMessage } from '../../services/aiAssistantService';
+import type { AnalystReply } from '../../services/aiAssistantService';
 
 interface Message {
+  text: string;
   mine?: boolean;
-  answer: string;
-  tool?: string;
-  timestamp?: string;
-  truncated?: boolean;
-  sales?: SalesRow[];
+  /** Set on every answer; missing on questions and on requests that failed. */
+  reply?: AnalystReply;
 }
-
-const samples = [
-  'Check Zinc Ingots stock by warehouse',
-  'Show today’s production by stage',
-  'Which customers have pending orders?',
-  'Show recent store issues',
-];
 
 const obstacles = [
   '.smd-ticker-bar', '.d27-ticker-bar', 'section[aria-label="Minimized dialogs"]',
@@ -75,61 +57,65 @@ function useBottomOffset() {
   return bottom;
 }
 
-function packSummary(row: SalesRow) {
-  const pack = resolvePackConfig(row.unit, row.division, Number(row.packaging_size));
-  const cable = row.division === 'DIV-002-CCD';
-  if (!row.unit || pack.uomCode !== (cable ? 'M' : 'GRS') || !pack.defaultPackSize) return null;
-  const format = (value: string) => {
-    const qty = Number(value);
-    const count = (qty / pack.defaultPackSize).toLocaleString('en-US', { maximumFractionDigits: 2 });
-    return `${qty.toLocaleString('en-US', { maximumFractionDigits: 2 })} ${pack.uomCode} · ${count} ${pack.packUnitLabel}`;
-  };
-  return `${row.customer} · ${row.item_code}\nDispatched ${format(row.dispatched)}`
-    + (row.pending == null ? '' : `\nPending ${format(row.pending)}`);
-}
-
 export default function FloatingAiAssistant() {
   const { token } = theme.useToken();
   const bottom = useBottomOffset();
   const [open, setOpen] = useState(false);
+  const [wide, setWide] = useState(false);
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const [busy, setBusy] = useState(false);
   const history = useRef<HTMLDivElement>(null);
   const input = useRef<InputRef>(null);
   const launcher = useRef<HTMLButtonElement>(null);
+  /** Goes up when the chat is cleared, so an answer still on its way is dropped. */
+  const chat = useRef(0);
 
+  // Bring the start of a new answer into view, not its end.
   useEffect(() => {
-    if (open && history.current) history.current.scrollTop = history.current.scrollHeight;
-  }, [open, messages, busy]);
+    const box = history.current;
+    const last = box?.querySelector<HTMLElement>('[data-last="true"]');
+    if (open && box) box.scrollTop = busy || !last ? box.scrollHeight : last.offsetTop - box.offsetTop - token.padding;
+  }, [open, messages, busy, token.padding]);
 
   function close() {
     setOpen(false);
     launcher.current?.focus();
   }
 
+  function clear() {
+    chat.current += 1;
+    setMessages([]);
+    setBusy(false);
+    input.current?.focus();
+  }
+
   async function send(value: string) {
     const question = value.trim();
     if (!question || busy) return;
+    const current = chat.current;
+    const next = [...messages, { mine: true, text: question }];
     setBusy(true);
     setDraft('');
     input.current?.focus();
-    setMessages(prev => [...prev, { mine: true, answer: question }]);
+    setMessages(next);
+    let answer: Message;
     try {
-      const response = await apiService.post<{ success: boolean; data: Message }>(
-        '/ai/quick-ask', { question }, { timeout: 90000 },
-      );
-      if (!response?.success || !response.data?.answer) throw new Error();
-      setMessages(prev => [...prev, response.data]);
+      const turns = next.filter(m => m.mine || m.reply)
+        .map(m => ({ role: m.mine ? 'user' as const : 'assistant' as const, content: m.text }));
+      const reply = await aiAssistantService.askAnalyst(turns);
+      answer = { text: reply.answer, reply };
     } catch (error) {
       const status = (error as { response?: { status?: number } }).response?.status;
-      const answer = status === 403 ? 'You do not have permission for this lookup.'
-        : status === 400 ? 'Please check your question and date range.'
-        : 'I couldn’t complete this lookup. Please try again.';
-      setMessages(prev => [...prev, { answer }]);
-    } finally {
-      setBusy(false);
+      answer = {
+        text: status === 403 ? 'Your account cannot use the assistant yet. An administrator can grant access.'
+          : status === 400 ? extractAiErrorMessage(error)
+          : 'The ERP server did not answer. Check your connection, then ask again.',
+      };
     }
+    if (current !== chat.current) return;
+    setMessages(prev => [...prev, answer]);
+    setBusy(false);
   }
 
   const muted = { color: token.colorTextSecondary, fontSize: token.fontSizeSM };
@@ -145,65 +131,56 @@ export default function FloatingAiAssistant() {
       }
     }}>
       {open && (
-        <section role="dialog" aria-label="PWI AI Assistant" id="pwi-quick-ask" style={{
+        <section role="dialog" aria-label="PWI Executive AI Analyst" id="pwi-ai-analyst" style={{
           position: 'absolute', right: 0, bottom: 60, display: 'flex', flexDirection: 'column',
-          width: 380, height: 480, maxWidth: 'calc(100vw - 40px)', maxHeight: `calc(100dvh - ${bottom + 72}px)`,
+          width: wide ? 880 : 460, height: wide ? 820 : 640, maxWidth: 'calc(100vw - 40px)', maxHeight: `calc(100dvh - ${bottom + 72}px)`,
           background: token.colorBgElevated, border: `1px solid ${token.colorBorderSecondary}`,
           borderRadius: token.borderRadiusLG * 2, boxShadow: token.boxShadowSecondary, overflow: 'hidden',
         }}>
           <header style={{
-            display: 'flex', alignItems: 'center', gap: token.marginSM, padding: token.paddingMD,
+            display: 'flex', alignItems: 'center', gap: token.marginXS, padding: `${token.paddingSM}px ${token.padding}px`,
             borderBottom: `1px solid ${token.colorBorderSecondary}`,
           }}>
-            <RobotOutlined style={{ color: token.colorPrimary, fontSize: token.fontSizeHeading3 }} />
-            <div style={{ flex: 1 }}>
-              <strong>PWI AI Assistant</strong>
-              <div style={muted}>Read-only ERP lookups</div>
-            </div>
-            <Button type="text" icon={<CloseOutlined />} aria-label="Close assistant" onClick={close} />
+            <RobotOutlined style={{ color: token.colorPrimary, fontSize: token.fontSizeHeading4 }} />
+            <strong style={{ flex: 1, minWidth: 0 }}>PWI Executive AI Analyst</strong>
+            {messages.length > 0 && <Button type="text" size="small" icon={<ClearOutlined />} onClick={clear}>Clear Chat</Button>}
+            <Button type="text" size="small" icon={wide ? <ShrinkOutlined /> : <ArrowsAltOutlined />} aria-pressed={wide}
+              aria-label={wide ? 'Make the window smaller' : 'Make the window larger'} title={wide ? 'Smaller' : 'Larger'} onClick={() => setWide(!wide)} />
+            <Button type="text" size="small" icon={<CloseOutlined />} aria-label="Close" title="Close" onClick={close} />
           </header>
-          <div ref={history} role="log" aria-live="polite" style={{
-            flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', padding: token.paddingMD,
+          <div ref={history} role="log" aria-live="polite" aria-busy={busy} style={{
+            flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', padding: token.padding,
           }}>
-            {!messages.length && <>
-              <strong style={{ fontSize: token.fontSizeLG }}>Hello! What can I look up?</strong>
-              <div style={{ ...muted, marginTop: token.marginXS, marginBottom: token.marginLG }}>
-                Ask in English, Roman Urdu or Urdu.
+            {!messages.length && (
+              <div style={{ height: '100%', display: 'grid', alignContent: 'center', gap: token.marginXS, maxWidth: 340 }}>
+                <strong style={{ fontSize: token.fontSizeHeading4, lineHeight: token.lineHeightHeading4 }}>What do you want to know?</strong>
+                <span style={{ color: token.colorTextSecondary }}>
+                  Ask about production, stock, orders, purchasing, maintenance or finance, in English, Urdu or Roman Urdu. Then keep asking: I remember what we are talking about.
+                </span>
               </div>
-              {samples.map(prompt => (
-                <Button key={prompt} block onClick={() => send(prompt)} style={{
-                  justifyContent: 'flex-start', height: 'auto', whiteSpace: 'normal', textAlign: 'left',
-                  paddingBlock: token.paddingXS, marginBottom: token.marginXS, borderRadius: token.borderRadiusLG,
-                }}>{prompt}</Button>
-              ))}
-            </>}
+            )}
             {messages.map((message, index) => {
-              const packs = message.sales?.map(packSummary).filter(Boolean);
-              return <div key={index} style={{
-                marginBottom: token.marginMD, marginLeft: message.mine ? 'auto' : 0,
-                maxWidth: message.mine ? '85%' : '100%', width: 'fit-content', overflowWrap: 'anywhere',
-              }}>
-                <div dir="auto" style={{
-                  background: message.mine ? token.colorPrimaryBg : token.colorFillQuaternary,
-                  borderRadius: token.borderRadiusLG, padding: token.paddingSM, whiteSpace: 'pre-wrap',
-                }}>{message.answer}</div>
-                {!!packs?.length && <details style={{ ...muted, marginTop: token.marginXS }}>
-                  <summary style={{ cursor: 'pointer' }}>Packaging details</summary>
-                  {packs.map((pack, i) => <div key={i} style={{ whiteSpace: 'pre-line', marginTop: token.marginXS }}>{pack}</div>)}
-                </details>}
-                {message.truncated && <div style={muted}>Showing the first 40 matches. Try a narrower search.</div>}
-                {message.tool && <div style={{
-                  ...muted, background: token.colorFillTertiary, borderRadius: token.borderRadiusLG,
-                  paddingInline: token.paddingXS, marginTop: token.marginXS, width: 'fit-content',
-                }}><DatabaseOutlined /> Looked up: {message.tool}</div>}
-                {message.timestamp && <div style={{ ...muted, marginTop: token.marginXXS }}>{message.timestamp}</div>}
-              </div>;
+              const last = index === messages.length - 1;
+              if (message.mine) return (
+                <div key={index} dir="auto" style={{
+                  width: 'fit-content', maxWidth: '85%', marginLeft: 'auto', marginBottom: token.margin, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap',
+                  background: token.colorPrimaryBg, borderRadius: token.borderRadiusLG, padding: `${token.paddingXS}px ${token.paddingSM}px`,
+                }}>{message.text}</div>
+              );
+              return (
+                <div key={index} data-last={last} style={{ marginBottom: token.marginLG }}>
+                  {message.reply
+                    ? <AnalystAnswer compact={!wide} reply={message.reply} onAsk={last && !busy ? question => void send(question) : undefined}
+                      actions={message.reply.tools.length > 0 && <AnalystExportMenu reply={message.reply} />} />
+                    : <div role="alert" style={{ color: token.colorErrorText }}>{message.text}</div>}
+                </div>
+              );
             })}
-            {busy && <div style={muted}><Spin size="small" /> Checking ERP records…</div>}
+            {busy && <div style={{ ...muted, display: 'flex', alignItems: 'center', gap: token.marginXS }}><Spin size="small" /> Reading ERP records…</div>}
           </div>
           <footer style={{ display: 'flex', gap: token.marginXS, padding: token.paddingSM, borderTop: `1px solid ${token.colorBorderSecondary}` }}>
-            <Input ref={input} autoFocus dir="auto" maxLength={800} value={draft} aria-label="Ask a question"
-              placeholder="Ask about your ERP data…" onChange={event => setDraft(event.target.value)}
+            <Input ref={input} autoFocus dir="auto" maxLength={2000} value={draft} aria-label="Ask a question"
+              placeholder="Ask anything about the business" onChange={event => setDraft(event.target.value)}
               onPressEnter={event => {
                 if (!event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -211,13 +188,13 @@ export default function FloatingAiAssistant() {
                 }
               }} />
             <Button type="primary" icon={<SendOutlined />} disabled={!draft.trim() || busy}
-              aria-label="Send question" onClick={() => send(draft)} />
+              aria-label="Send question" onClick={() => void send(draft)} />
           </footer>
         </section>
       )}
       <Button ref={launcher} type="primary" shape="circle" icon={<RobotOutlined />}
-        aria-expanded={open} aria-controls={open ? 'pwi-quick-ask' : undefined}
-        aria-label="PWI AI Assistant" title="PWI AI Assistant" onClick={() => setOpen(!open)}
+        aria-expanded={open} aria-controls={open ? 'pwi-ai-analyst' : undefined}
+        aria-label="PWI Executive AI Analyst" title="PWI Executive AI Analyst" onClick={() => setOpen(!open)}
         style={{ width: 48, height: 48, background: token.colorPrimary, fontSize: token.fontSizeHeading4, boxShadow: token.boxShadowSecondary }} />
     </div>, document.body,
   );

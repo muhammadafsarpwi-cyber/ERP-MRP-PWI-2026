@@ -21,6 +21,7 @@ import {
   RobotOutlined,
   SendOutlined,
   DeleteOutlined,
+  ClearOutlined,
   LikeOutlined,
   DislikeOutlined,
   CopyOutlined,
@@ -36,7 +37,6 @@ import {
   SearchOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  ThunderboltOutlined,
   MessageOutlined,
   CloseOutlined,
   ClockCircleOutlined,
@@ -67,12 +67,16 @@ import {
   extractAiErrorMessage,
   isAiBackendUnavailable,
   AiAnswer,
+  AnalystReply,
   AiEmptyStateSuggestion,
   AiQuestionScope,
 } from '../../services/aiAssistantService';
 import { useVoiceRecorder, blobToBase64 } from '../../hooks/useVoiceRecorder';
 import { useLiveSpeech, isLiveSpeechSupported, joinSpeech, LiveSpeechLanguage } from './useLiveSpeech';
 import { conciseReportText, wantsDetailedAnswer } from './answerMode';
+import AnalystAnswer, { AnalystExportMenu } from '../../components/ai/AnalystAnswer';
+import { analystShareText, exportAnalystReply } from '../../components/ai/analystExport';
+import { inSpokeUnit, SpokeUnit } from '../../components/ai/analystReply.util';
 import AiAnswerCard, { chartPalette, GROSS_CONVERTIBLE_COL_REGEX, renderRichText } from './AiAnswerCard';
 import { AI_TONE, aiToneVars, resolveTone, withAlpha } from './aiTone';
 import { useThemeStore } from '../../theme/themeStore';
@@ -120,6 +124,10 @@ interface ChatMessage {
     columns: AiColumn[];
     rows: any[];
   };
+  /** Answer of the Executive AI Analyst, rendered by AnalystAnswer. */
+  analyst?: AnalystReply;
+  /** The question could not be answered; left out of the conversation that is sent back. */
+  failed?: boolean;
   /** Real backend Text-to-SQL answer — rendered dynamically by AiAnswerCard. */
   backendAnswer?: AiAnswer;
   /** Produced by the offline browser report engine (AI backend unreachable), built from the live ERP API. */
@@ -186,6 +194,34 @@ export const DIVISION_DEPARTMENTS: Record<string, DepartmentMeta[]> = {
   'DIV-WRD': [],
 };
 
+/** The analyst takes the ERP's own division codes; the page may still hold a short fallback code. */
+const ANALYST_DIVISIONS: Record<string, string> = {
+  'DIV-SPD': 'DIV-001-SPI',
+  'DIV-CCD': 'DIV-002-CCD',
+  'DIV-NB': 'DIV-003-NB',
+  'DIV-PWI': 'DIV-004-MDE51',
+  'DIV-WRD': 'DIV-005-WRD',
+};
+
+/** Chats hold ERP figures, so each account keeps its own on a shared browser. */
+function chatKey(name: 'pwi_ai_chat_sessions' | 'pwi_ai_active_session_id' | 'pwi_erp_ai_chat'): string {
+  let user = '';
+  try {
+    user = JSON.parse(localStorage.getItem('erp_user') || '{}')?.id ?? '';
+  } catch {}
+  return `${name}:${user}`;
+}
+
+/** The browser gives each site a few MB. When that is full, the oldest chats make room for the newest. */
+function saveChatSessions(sessions: ChatSession[]): void {
+  for (let kept = sessions.length; kept >= 0; kept = kept > 1 ? Math.floor(kept / 2) : kept - 1) {
+    try {
+      localStorage.setItem(chatKey('pwi_ai_chat_sessions'), JSON.stringify(sessions.slice(0, kept)));
+      return;
+    } catch {}
+  }
+}
+
 const DEFAULT_DIVISIONS: DivisionMeta[] = [
   {
     id: 'ALL',
@@ -246,7 +282,7 @@ const AiAssistantPage: React.FC = () => {
   useWhatsAppSettingsVersion();
 
   const [divisionsList, setDivisionsList] = useState<DivisionMeta[]>(DEFAULT_DIVISIONS);
-  const [selectedDivisionCode, setSelectedDivisionCode] = useState<string>('DIV-CCD');
+  const [selectedDivisionCode, setSelectedDivisionCode] = useState<string>('ALL');
   const [selectedDepartment, setSelectedDepartment] = useState<string>('ALL');
   const [liveDepartmentsByDivision, setLiveDepartmentsByDivision] = useState<Record<string, DepartmentMeta[]>>({});
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
@@ -255,7 +291,7 @@ const AiAssistantPage: React.FC = () => {
   // Sidebar & Multi-Session Chat History
   const [sessions, setSessions] = useState<ChatSession[]>(() => {
     try {
-      const saved = localStorage.getItem('pwi_ai_chat_sessions');
+      const saved = localStorage.getItem(chatKey('pwi_ai_chat_sessions'));
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -263,7 +299,7 @@ const AiAssistantPage: React.FC = () => {
   });
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => {
     try {
-      const active = localStorage.getItem('pwi_ai_active_session_id');
+      const active = localStorage.getItem(chatKey('pwi_ai_active_session_id'));
       if (active) return active;
     } catch {}
     return `session-${Date.now()}`;
@@ -291,7 +327,7 @@ const AiAssistantPage: React.FC = () => {
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     try {
-      const saved = sessionStorage.getItem('pwi_erp_ai_chat');
+      const saved = sessionStorage.getItem(chatKey('pwi_erp_ai_chat'));
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -300,8 +336,6 @@ const AiAssistantPage: React.FC = () => {
 
   const [inputText, setInputText] = useState('');
   const [loading, setLoading] = useState(false);
-  /** Which pipeline is in flight — shapes the loading placeholder text. */
-  const [loadingKind, setLoadingKind] = useState<'text' | 'voice'>('text');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -394,7 +428,7 @@ const AiAssistantPage: React.FC = () => {
 
   // Maintain conversation context for natural follow-up questions
   const conversationContextRef = useRef<ConversationContext>({
-    lastDivisionCode: 'DIV-CCD',
+    lastDivisionCode: 'ALL',
     lastDepartmentCode: 'ALL',
     lastPeriod: { type: 'this_month', label: 'September 2026', startDate: '2026-09-01', endDate: '2026-09-30' },
     lastDimension: 'machine',
@@ -447,7 +481,7 @@ const AiAssistantPage: React.FC = () => {
 
   useEffect(() => {
     try {
-      sessionStorage.setItem('pwi_erp_ai_chat', JSON.stringify(messages));
+      sessionStorage.setItem(chatKey('pwi_erp_ai_chat'), JSON.stringify(messages));
     } catch {}
 
     // Sync active session into sessions list
@@ -476,7 +510,7 @@ const AiAssistantPage: React.FC = () => {
           updated = [updatedSession, ...prev].slice(0, 40);
         }
         try {
-          localStorage.setItem('pwi_ai_chat_sessions', JSON.stringify(updated));
+          saveChatSessions(updated);
         } catch {}
         return updated;
       });
@@ -587,57 +621,36 @@ const AiAssistantPage: React.FC = () => {
     }
   }, [selectedDivisionCode, activeDepartments, selectedDepartment]);
 
-  // Factory Command Quick Prompts — one per department, answered from live
-  // division-scoped data (curated ai_v_* views on the backend).
-  const currentSuggestions = useMemo(() => {
-    const scope = activeDivisionMeta.code === 'ALL' ? 'all divisions' : activeDivisionMeta.name;
-    return [
-      {
-        label: 'Production: Department-wise Output',
-        subtitle: `Produced quantity by department and item for ${scope}, this month`,
-        query: 'Show department-wise and item-wise production this month',
-      },
-      {
-        label: 'Store: Stock on Hand and Low Stock',
-        subtitle: 'Current stock by item and warehouse, lowest first',
-        query: 'Show store items with current stock, lowest stock first',
-      },
-      {
-        label: 'Maintenance: Belt and Tool Life',
-        subtitle: 'Tool runs, belt life used and open job cards',
-        query: 'Show tool and belt life usage with open maintenance job cards',
-      },
-      {
-        label: 'Sales and AR: Aging and Credit Holds',
-        subtitle: 'Overdue customers and accounts on credit hold',
-        query: 'Show customer aging buckets and customers on credit hold',
-      },
-      {
-        label: 'Procurement: Open POs and Requisitions',
-        subtitle: 'Pending purchase orders and approved requisitions',
-        query: 'Show open purchase orders and pending purchase requisitions',
-      },
-    ];
-  }, [activeDivisionMeta]);
+  /** Goes up when the chat is cleared or switched, so an answer still on its way is dropped. */
+  const chatEpochRef = useRef(0);
+  /** Messages from which the picked division or department, and the picked date, replace what earlier questions named. */
+  const filtersFromRef = useRef<{ place?: number; dates?: number }>({});
+  const leaveChat = () => {
+    chatEpochRef.current += 1;
+    filtersFromRef.current = {};
+    setLoading(false);
+  };
 
   const handleNewChat = () => {
+    leaveChat();
     const newId = `session-${Date.now()}`;
     setCurrentSessionId(newId);
     setMessages([]);
     setInputText('');
     try {
-      localStorage.setItem('pwi_ai_active_session_id', newId);
-      sessionStorage.removeItem('pwi_erp_ai_chat');
+      localStorage.setItem(chatKey('pwi_ai_active_session_id'), newId);
+      sessionStorage.removeItem(chatKey('pwi_erp_ai_chat'));
     } catch {}
     if (isMobile) setSidebarOpen(false);
     message.success('Started a new chat session');
   };
 
   const handleSelectSession = (session: ChatSession) => {
+    leaveChat();
     setCurrentSessionId(session.id);
     setMessages(session.messages || []);
     if (isMobile) setSidebarOpen(false);
-    const nextDiv = session.divisionCode || 'DIV-CCD';
+    const nextDiv = session.divisionCode || 'ALL';
     const nextDept =
       session.divisionCode && canonicalizeDivisionCode(session.divisionCode) === canonicalizeDivisionCode(nextDiv)
         ? session.departmentCode || 'ALL'
@@ -645,7 +658,7 @@ const AiAssistantPage: React.FC = () => {
     setSelectedDivisionCode(nextDiv);
     setSelectedDepartment(nextDept);
     try {
-      localStorage.setItem('pwi_ai_active_session_id', session.id);
+      localStorage.setItem(chatKey('pwi_ai_active_session_id'), session.id);
     } catch {}
   };
 
@@ -654,7 +667,7 @@ const AiAssistantPage: React.FC = () => {
     setSessions((prev) => {
       const updated = prev.filter((s) => s.id !== sessionId);
       try {
-        localStorage.setItem('pwi_ai_chat_sessions', JSON.stringify(updated));
+        saveChatSessions(updated);
       } catch {}
       return updated;
     });
@@ -664,17 +677,18 @@ const AiAssistantPage: React.FC = () => {
   };
 
   const handleClearChat = () => {
+    leaveChat();
     setMessages([]);
     setSessions((prev) => {
       const updated = prev.filter((s) => s.id !== currentSessionId);
       try {
-        localStorage.setItem('pwi_ai_chat_sessions', JSON.stringify(updated));
+        saveChatSessions(updated);
       } catch {}
       return updated;
     });
-    try { sessionStorage.removeItem('pwi_erp_ai_chat'); } catch {}
+    try { sessionStorage.removeItem(chatKey('pwi_erp_ai_chat')); } catch {}
     setSettingsOpen(false);
-    message.info('Chat history cleared');
+    message.info('Chat cleared');
   };
 
   const filteredSessions = useMemo(() => {
@@ -687,24 +701,11 @@ const AiAssistantPage: React.FC = () => {
     );
   }, [sessions, historySearch]);
 
-  const quickActionChips = useMemo(() => [
-    { label: 'Production Today', icon: '', query: 'Show department-wise production for today' },
-    { label: 'Machine-wise Output', icon: '', query: `Show ${activeDivisionMeta.name} machine-wise production this month` },
-    { label: 'Low Stock', icon: '', query: 'Show store items below reorder level' },
-    { label: 'Store Issues', icon: '', query: 'Show store issues this month by department' },
-    { label: 'Belt Life', icon: '', query: 'Show tool and belt life usage by machine' },
-    { label: 'Job Cards', icon: '', query: 'Show open maintenance job cards' },
-    { label: 'Customer Aging', icon: '', query: 'Show customer aging buckets' },
-    { label: 'Credit Holds', icon: '', query: 'Show customers on credit hold' },
-    { label: 'Open POs', icon: '', query: 'Show open purchase orders' },
-    { label: 'Requisitions', icon: '', query: 'Show pending purchase requisitions' },
-  ], [activeDivisionMeta]);
-
   const handleUnitChange = async (newUnit: ReportingUnit) => {
     setUomOverride(newUnit);
     const label =
       newUnit === 'AUTO'
-        ? `Auto (${baseDivisionMeta.uom})`
+        ? 'As recorded'
         : newUnit === 'Gross'
         ? 'Gross (1 Gross = 144 PCS)'
         : newUnit;
@@ -768,12 +769,9 @@ const AiAssistantPage: React.FC = () => {
 
   const renderSettingsPopoverContent = () => {
     const unitOptions: Array<{ value: ReportingUnit; label: string; sub?: string }> = [
-      { value: 'AUTO', label: `Auto (${baseDivisionMeta.uom.split(' ')[0]})` },
+      { value: 'AUTO', label: 'As recorded' },
       { value: 'PCS', label: 'PCS' },
       { value: 'Gross', label: 'Gross', sub: '144 PCS' },
-      { value: 'KG', label: 'KG' },
-      { value: 'MTR', label: 'MTR' },
-      { value: 'Bags', label: 'Bags' },
     ];
 
     return (
@@ -807,7 +805,7 @@ const AiAssistantPage: React.FC = () => {
               color: token.colorText,
             }}
           >
-            <SettingOutlined style={{ color: token.colorPrimary }} /> Filters, Units & Quick Controls
+            <SettingOutlined style={{ color: token.colorPrimary }} /> Filters and units
           </span>
           <Button
             type="text"
@@ -840,7 +838,7 @@ const AiAssistantPage: React.FC = () => {
                 letterSpacing: '0.4px',
               }}
             >
-              Reporting Unit Toggle (PCS / UOM)
+              Show spokes and nipples in
             </span>
             <span
               style={{
@@ -1089,7 +1087,7 @@ const AiAssistantPage: React.FC = () => {
       const m = messages[i];
       if (
         m.sender === 'assistant' &&
-        (m.tableData?.rows?.length || m.kpiCards?.length || m.backendAnswer?.rows?.length || m.reportTitle) &&
+        (m.analyst?.tools.length || m.tableData?.rows?.length || m.kpiCards?.length || m.backendAnswer?.rows?.length || m.reportTitle) &&
         !m.sourceReportMsgId
       ) {
         return m;
@@ -1098,10 +1096,19 @@ const AiAssistantPage: React.FC = () => {
     return undefined;
   };
 
+  /** The reply in the unit picked on the page, so the screen and every export show the same figures. */
+  const analystView = (reply: AnalystReply) => inSpokeUnit(reply, uomOverride as SpokeUnit);
+  const reportToPdf = (m: ChatMessage): string =>
+    m.analyst ? exportAnalystReply(analystView(m.analyst), 'pdf') ?? '' : exportAiReportToPdf(m);
+  const reportToExcel = (m: ChatMessage): string =>
+    m.analyst ? exportAnalystReply(analystView(m.analyst), 'excel') ?? '' : exportAiReportToExcel(m);
+  const reportToText = (m: ChatMessage): string =>
+    m.analyst ? analystShareText(analystView(m.analyst)) : buildAiReportWhatsAppText(m);
+
   const handleExportPdf = (msg: ChatMessage) => {
     const target = resolveSourceReportMessage(msg);
     try {
-      const filename = exportAiReportToPdf(target);
+      const filename = reportToPdf(target);
       message.success(`PDF downloaded: ${filename}`);
     } catch {
       message.error('Failed to generate PDF report');
@@ -1111,7 +1118,7 @@ const AiAssistantPage: React.FC = () => {
   const handleExportExcel = (msg: ChatMessage) => {
     const target = resolveSourceReportMessage(msg);
     try {
-      const filename = exportAiReportToExcel(target);
+      const filename = reportToExcel(target);
       message.success(`Excel file downloaded: ${filename}`);
     } catch {
       message.error('Failed to generate Excel report');
@@ -1120,7 +1127,7 @@ const AiAssistantPage: React.FC = () => {
 
   const handleOpenWhatsAppModal = (msg: ChatMessage) => {
     const target = resolveSourceReportMessage(msg);
-    const waText = buildAiReportWhatsAppText(target);
+    const waText = reportToText(target);
     setWhatsappDraftText(waText);
     setWhatsappModalMsg(target);
     try {
@@ -1131,7 +1138,7 @@ const AiAssistantPage: React.FC = () => {
 
   const handleCopy = (msg: ChatMessage) => {
     const target = resolveSourceReportMessage(msg);
-    const copyContent = buildAiReportWhatsAppText(target);
+    const copyContent = reportToText(target);
     navigator.clipboard.writeText(copyContent);
     setCopiedId(msg.id);
     message.success('Report copied to clipboard');
@@ -1243,8 +1250,8 @@ const AiAssistantPage: React.FC = () => {
     const query =
       rawTyped ||
       (effectiveCode === 'ALL'
-        ? `Show division-wise production comparison for all divisions${dateSuffix}`
-        : `Show ${divMeta.name}${deptLabel ? ` ${deptLabel}` : ''} machine-wise production report${dateSuffix}`);
+        ? `Production by department${dateSuffix}`
+        : `${deptLabel || divMeta.name} production${deptLabel ? ' by machine' : ' by department'}${dateSuffix}`);
 
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
@@ -1257,17 +1264,19 @@ const AiAssistantPage: React.FC = () => {
     const latestReport = findLatestReportMessage();
     const exportCmd = detectExportCommand(query);
 
+    const epoch = chatEpochRef.current;
+    const stillHere = () => epoch === chatEpochRef.current;
+
     setMessages((prev) => [...prev, userMsg]);
     if (!customText) setInputText('');
     lastQuestionRef.current = query;
-    setLoadingKind('text');
     setLoading(true);
 
     try {
       // 0. Check if user asked to convert/export the report above into PDF, Excel, or WhatsApp
       if (exportCmd.format && exportCmd.isStandaloneFollowUp && latestReport) {
         if (exportCmd.format === 'pdf') {
-          const filename = exportAiReportToPdf(latestReport);
+          const filename = reportToPdf(latestReport);
           const botMsg: ChatMessage = {
             id: `b-${Date.now()}`,
             sender: 'assistant',
@@ -1287,7 +1296,7 @@ const AiAssistantPage: React.FC = () => {
         }
 
         if (exportCmd.format === 'excel') {
-          const filename = exportAiReportToExcel(latestReport);
+          const filename = reportToExcel(latestReport);
           const botMsg: ChatMessage = {
             id: `b-${Date.now()}`,
             sender: 'assistant',
@@ -1297,7 +1306,7 @@ const AiAssistantPage: React.FC = () => {
             periodLabel: latestReport.periodLabel,
             sourceReportMsgId: latestReport.id,
             text:
-              `Your report has been exported and downloaded in **Microsoft Excel (.xls)** format:\n` +
+              `Your report has been exported and downloaded in **Microsoft Excel** format:\n` +
               `**File:** ${filename}\n\n` +
               `You can also share or download it in **PDF** or **WhatsApp** format using the buttons below.`,
             timestamp: dayjs().format('hh:mm A'),
@@ -1307,7 +1316,7 @@ const AiAssistantPage: React.FC = () => {
         }
 
         if (exportCmd.format === 'whatsapp') {
-          const waText = buildAiReportWhatsAppText(latestReport);
+          const waText = reportToText(latestReport);
           try {
             navigator.clipboard.writeText(waText);
             message.success('WhatsApp report copied to clipboard');
@@ -1330,7 +1339,63 @@ const AiAssistantPage: React.FC = () => {
         }
       }
 
-      // 1. Local intent parse — write-guard + follow-up context (instant, offline)
+      // 1. Executive AI Analyst: every ERP module, with the whole conversation, so follow-up questions work.
+      try {
+        const asked = [...messages, userMsg]
+          .map((m, index) => ({ m, index }))
+          .filter(({ m, index }) => m.text.trim() && !m.failed && !m.sourceReportMsgId && !m.proposedAction
+            // "Send it as PDF" was a command to this page, not a question.
+            && !messages[index + 1]?.sourceReportMsgId);
+        const turnAt = (from?: number) => {
+          const turn = from === undefined ? -1 : asked.findIndex(({ index }) => index >= from);
+          return turn < 0 ? undefined : turn;
+        };
+        const reply = await aiAssistantService.askAnalyst(
+          asked.map(({ m }) => ({ role: m.sender, content: m.text })),
+          {
+            ...(effectiveCode === 'ALL' ? {} : { division: ANALYST_DIVISIONS[canonEffective] ?? effectiveCode }),
+            ...(deptLabel ? { department: deptLabel } : {}),
+            ...(selectedDate ? { from: selectedDate, to: selectedDate } : {}),
+            placeFrom: turnAt(filtersFromRef.current.place),
+            datesFrom: turnAt(filtersFromRef.current.dates),
+          },
+        );
+        if (!stillHere()) return;
+        const botMsg: ChatMessage = {
+          id: `b-${Date.now()}`,
+          sender: 'assistant',
+          text: reply.answer,
+          timestamp: dayjs().format('hh:mm A'),
+          divisionScope: effectiveCode,
+          periodLabel: reply.period || undefined,
+          reportTitle: reply.title,
+          analyst: reply,
+        };
+        if (exportCmd.format && reply.tools.length) {
+          try {
+            if (exportCmd.format === 'whatsapp') handleOpenWhatsAppModal(botMsg);
+            else if (exportCmd.format === 'pdf' ? canAiExport || canAiPrint : canAiExport) {
+              message.success(`Downloaded ${exportCmd.format === 'pdf' ? reportToPdf(botMsg) : reportToExcel(botMsg)}`);
+            }
+          } catch {
+            message.error('The file could not be created. Use Export under the answer to try again.');
+          }
+        }
+        setMessages((prev) => [...prev, botMsg]);
+        return;
+      } catch (analystErr) {
+        if (!stillHere()) return;
+        if (!isAiBackendUnavailable(analystErr)) {
+          setMessages((prev) => [
+            ...prev,
+            { id: `err-${Date.now()}`, sender: 'assistant', failed: true, text: extractAiErrorMessage(analystErr), timestamp: dayjs().format('hh:mm A') },
+          ]);
+          return;
+        }
+        // The analyst endpoint cannot be reached: the standard report engine below answers instead.
+      }
+
+      // 2. Local intent parse — write-guard + follow-up context (instant, offline)
       const intent = parseNaturalLanguageQuery(
         query,
         effectiveCode,
@@ -1430,7 +1495,7 @@ const AiAssistantPage: React.FC = () => {
         lastDimension: intent.dimension,
       };
 
-      // 2. LIVE BACKEND TEXT-TO-SQL — the only source of truth. Every answer is
+      // 3. LIVE BACKEND TEXT-TO-SQL — the only source of truth. Every answer is
       // returned exactly as the database produced it (no client-side swapping or
       // post-filtering). The browser report engine below runs ONLY when the AI
       // backend is unreachable; it builds its report from the live ERP API.
@@ -1449,6 +1514,7 @@ const AiAssistantPage: React.FC = () => {
             language: voiceLang === 'ur-PK' ? 'ur' : 'en',
           };
           const answer = await aiAssistantService.askQuestion(query, scope);
+          if (!stillHere()) return;
           setMessages((prev) => [
             ...prev,
             {
@@ -1459,12 +1525,14 @@ const AiAssistantPage: React.FC = () => {
           ]);
           return;
         } catch (aiErr) {
+          if (!stillHere()) return;
           if (!isAiBackendUnavailable(aiErr)) {
             setMessages((prev) => [
               ...prev,
               {
                 id: `err-${Date.now()}`,
                 sender: 'assistant',
+                failed: true,
                 text: extractAiErrorMessage(aiErr),
                 timestamp: dayjs().format('hh:mm A'),
               },
@@ -1475,7 +1543,7 @@ const AiAssistantPage: React.FC = () => {
         }
       }
 
-      // 3. GRANULAR LEDGER & DIMENSIONAL REPORT GENERATOR (Supports Gross = PCS / 144)
+      // 4. GRANULAR LEDGER & DIMENSIONAL REPORT GENERATOR (Supports Gross = PCS / 144)
       const report: NormalizedReportResult = await generateReportData(
         intent,
         divisionsList,
@@ -1484,6 +1552,8 @@ const AiAssistantPage: React.FC = () => {
         intentDepartments,
         can('manufacturing.machine.view'),
       );
+
+      if (!stillHere()) return;
 
       const shortAnswer = wantsDetailedAnswer(query) ? '' : conciseReportText(report, intent, query);
 
@@ -1529,17 +1599,19 @@ const AiAssistantPage: React.FC = () => {
 
       setMessages((prev) => [...prev, botMsg]);
     } catch {
+      if (!stillHere()) return;
       setMessages((prev) => [
         ...prev,
         {
           id: `err-${Date.now()}`,
           sender: 'assistant',
+          failed: true,
           text: 'Live ERP data could not be loaded, so no figures are shown. Check that the ERP server is running, then ask again.',
           timestamp: dayjs().format('hh:mm A'),
         },
       ]);
     } finally {
-      setLoading(false);
+      if (stillHere()) setLoading(false);
     }
   };
 
@@ -1664,6 +1736,7 @@ const AiAssistantPage: React.FC = () => {
 
 
   const handleDivisionSwitch = (code: string) => {
+    filtersFromRef.current.place = messages.length;
     setSelectedDivisionCode(code);
     setSelectedDepartment('ALL');
     const meta = divisionsList.find((d) => d.code === code) || DEFAULT_DIVISIONS[1];
@@ -1674,6 +1747,7 @@ const AiAssistantPage: React.FC = () => {
   };
 
   const handleDepartmentSwitch = (deptCode: string) => {
+    filtersFromRef.current.place = messages.length;
     setSelectedDepartment(deptCode);
     const deptMeta = activeDepartments.find((d) => d.code === deptCode);
     const deptLabel = deptMeta?.name || deptCode;
@@ -1811,15 +1885,15 @@ const AiAssistantPage: React.FC = () => {
           <Tooltip
             title={
               isMobile
-                ? 'History & Quick Prompts'
+                ? 'Chat history'
                 : sidebarOpen
-                ? 'Hide History & Prompts'
-                : 'Show History & Prompts'
+                ? 'Hide chat history'
+                : 'Show chat history'
             }
           >
             <Button
               type="text"
-              aria-label="History & Quick Prompts"
+              aria-label="Chat history"
               icon={isMobile ? <HistoryOutlined /> : sidebarOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
               onClick={() => setSidebarOpen((prev) => !prev)}
               style={{
@@ -1849,12 +1923,7 @@ const AiAssistantPage: React.FC = () => {
 
           <div>
             <div style={{ fontWeight: 800, fontSize: 15, letterSpacing: '0.2px', lineHeight: 1.2 }}>
-              PWI AI Assistant & Analytics
-            </div>
-            <div style={{ fontSize: 10, color: withAlpha(token.colorTextLightSolid, 0.85), display: isMobile ? 'none' : 'flex', alignItems: 'center', gap: 6 }}>
-              <span>Live Manufacturing Intelligence</span>
-              <span>•</span>
-              <Badge status="processing" color={token.colorSuccess} text={<span style={{ color: withAlpha(token.colorTextLightSolid, 0.85), fontSize: 10 }}>Supabase Live</span>} />
+              PWI Executive AI Analyst
             </div>
           </div>
         </div>
@@ -1876,6 +1945,24 @@ const AiAssistantPage: React.FC = () => {
               }}
             >
               {!isMobile && 'AI Providers (BYOK)'}
+            </Button>
+          )}
+          {messages.length > 0 && (
+            <Button
+              size="small"
+              icon={<ClearOutlined />}
+              aria-label="Clear Chat"
+              onClick={handleClearChat}
+              style={{
+                background: withAlpha(token.colorTextLightSolid, 0.15),
+                color: token.colorTextLightSolid,
+                borderColor: withAlpha(token.colorTextLightSolid, 0.35),
+                fontWeight: 600,
+                fontSize: 12,
+                borderRadius: 6,
+              }}
+            >
+              {!isMobile && 'Clear Chat'}
             </Button>
           )}
           <Button
@@ -1912,7 +1999,7 @@ const AiAssistantPage: React.FC = () => {
             }}
           />
         )}
-        {/* ── Left Sidebar (Chat History & Quick Prompts) ─────────────── */}
+        {/* ── Left Sidebar (Chat History) ──────────────────────────────── */}
         <div
           style={{
             ...(isMobile
@@ -2068,65 +2155,6 @@ const AiAssistantPage: React.FC = () => {
             )}
           </div>
 
-          {/* Sidebar Bottom: Quick Action Prompts */}
-          <div
-            style={{
-              padding: '10px 10px',
-              borderTop: `1px solid ${token.colorBorderSecondary}`,
-              background: token.colorBgLayout,
-            }}
-          >
-            <div
-              style={{
-                fontSize: 10,
-                fontWeight: 700,
-                color: token.colorTextSecondary,
-                textTransform: 'uppercase',
-                letterSpacing: '0.5px',
-                marginBottom: 6,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 5,
-              }}
-            >
-              <ThunderboltOutlined style={{ color: token.colorWarning }} /> Quick Analytics
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 180, overflowY: 'auto' }}>
-              {quickActionChips.map((chip) => (
-                <button
-                  key={chip.label}
-                  onClick={() => handleSend(chip.query)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    padding: '5px 8px',
-                    borderRadius: 6,
-                    fontSize: 11,
-                    textAlign: 'left',
-                    cursor: 'pointer',
-                    background: token.colorBgContainer,
-                    color: token.colorText,
-                    border: `1px solid ${token.colorBorderSecondary}`,
-                    transition: 'all 0.15s ease',
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.borderColor = token.colorPrimary;
-                    e.currentTarget.style.color = token.colorPrimary;
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.borderColor = token.colorBorderSecondary;
-                    e.currentTarget.style.color = token.colorText;
-                  }}
-                >
-                  {chip.icon && <span style={{ fontSize: 12 }}>{chip.icon}</span>}
-                  <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {chip.label}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
 
         {/* ── Main Workspace: Messages & Bottom Dock ──────────────────── */}
@@ -2147,111 +2175,14 @@ const AiAssistantPage: React.FC = () => {
         <div style={{ width: '100%', maxWidth: '100%', minWidth: 0 }}>
           {/* Welcome Screen */}
           {messages.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '30px 10px 10px', animation: 'fadeIn 0.3s ease' }}>
-              <div
-                style={{
-                  width: 76,
-                  height: 76,
-                  borderRadius: 22,
-                  background: `linear-gradient(135deg, ${token.colorPrimary} 0%, ${token.colorPrimaryActive} 100%)`,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: token.colorTextLightSolid,
-                  fontSize: 38,
-                  margin: '0 auto 16px',
-                  boxShadow: token.boxShadowSecondary,
-                }}
-              >
-                <RobotOutlined />
-              </div>
-
-              <h2 style={{ fontSize: 24, fontWeight: 800, color: token.colorText, marginBottom: 6 }}>
-                PWI AI Assistant & Analytics
+            <div style={{ maxWidth: 560, margin: '0 auto', padding: `${token.paddingXL * 2}px ${token.padding}px`, display: 'grid', gap: token.marginSM }}>
+              <h2 style={{ margin: 0, fontSize: token.fontSizeHeading2, lineHeight: token.lineHeightHeading2, fontWeight: 700, color: token.colorText }}>
+                What do you want to know?
               </h2>
-              <p
-                style={{
-                  fontSize: 14,
-                  color: token.colorTextSecondary,
-                  maxWidth: 680,
-                  margin: '0 auto 8px',
-                  lineHeight: 1.6,
-                }}
-              >
-                Active Plant Scope: <strong>{activeDivisionMeta.name}</strong> ({activeDivisionMeta.uom})
-                <br />
-                Natural Language ERP Reporting: Query operators, machines, departments, items, customer dispatches, downtime, and time-series trends.
+              <p style={{ margin: 0, fontSize: token.fontSizeLG, lineHeight: token.lineHeightLG, color: token.colorTextSecondary }}>
+                Ask about production, stock, orders, purchasing, maintenance, people or finance, in English, Urdu or Roman Urdu.
+                Then keep asking: a follow-up such as “What about its rejection?” stays on the same subject.
               </p>
-
-              {/* Active Division Banner */}
-              <div
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '6px 14px',
-                  borderRadius: 20,
-                  background: token.colorPrimaryBg,
-                  border: `1px solid ${token.colorPrimaryBorder}`,
-                  color: token.colorPrimaryText,
-                  fontSize: 12,
-                  fontWeight: 600,
-                  margin: '10px auto 24px',
-                }}
-              >
-                <Badge status="processing" color={token.colorPrimary} />
-                Active Scope: {activeDivisionMeta.name} • Unit: {activeDivisionMeta.uom}
-              </div>
-
-              {/* Context-sensitive suggestions grid */}
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))',
-                  gap: 10,
-                  maxWidth: 880,
-                  margin: '0 auto',
-                }}
-              >
-                {currentSuggestions.map((item, idx) => (
-                  <button
-                    key={idx}
-                    onClick={() => handleSend(item.query)}
-                    style={{
-                      padding: '12px 14px',
-                      borderRadius: 12,
-                      background: token.colorBgContainer,
-                      border: `1px solid ${token.colorBorderSecondary}`,
-                      color: token.colorText,
-                      fontSize: 13,
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                      transition: 'all 0.18s ease',
-                      boxShadow: token.boxShadowTertiary,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 3,
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.background = token.colorPrimaryBg;
-                      e.currentTarget.style.borderColor = token.colorPrimary;
-                      e.currentTarget.style.transform = 'translateY(-1px)';
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.background = token.colorBgContainer;
-                      e.currentTarget.style.borderColor = token.colorBorderSecondary;
-                      e.currentTarget.style.transform = 'translateY(0)';
-                    }}
-                  >
-                    <div style={{ fontWeight: 700, color: token.colorPrimaryText }}>
-                      {item.label}
-                    </div>
-                    <div style={{ fontSize: 11, color: token.colorTextSecondary }}>
-                      {item.subtitle}
-                    </div>
-                  </button>
-                ))}
-              </div>
             </div>
           ) : (
             /* Message Thread */
@@ -2319,7 +2250,7 @@ const AiAssistantPage: React.FC = () => {
                       }}
                     >
                       {/* Report Title Banner */}
-                      {msg.reportTitle && !(msg.concise && !msg.expanded) && (
+                      {msg.reportTitle && !msg.analyst && !(msg.concise && !msg.expanded) && (
                         <div
                           style={{
                             display: 'flex',
@@ -2413,6 +2344,12 @@ const AiAssistantPage: React.FC = () => {
                       )}
 
                       {/* Text Summary (renders **bold** and `code` cleanly without raw asterisks) */}
+                      {msg.analyst ? (
+                        <AnalystAnswer
+                          reply={analystView(msg.analyst)}
+                          onAsk={!loading && msg.id === messages[messages.length - 1].id ? (question) => void handleSend(question) : undefined}
+                        />
+                      ) : (
                       <div
                         dir={msg.sender === 'user' ? 'auto' : undefined}
                         style={{
@@ -2426,6 +2363,7 @@ const AiAssistantPage: React.FC = () => {
                           ? renderRichText((msg.concise && !msg.expanded && msg.conciseText) || msg.text)
                           : msg.text}
                       </div>
+                      )}
 
                       {/* Inline WhatsApp Formatted Report Box (when requested via chat/voice) */}
                       {msg.whatsappText && (
@@ -2458,7 +2396,7 @@ const AiAssistantPage: React.FC = () => {
                                 size="small"
                                 icon={<CopyOutlined />}
                                 onClick={() => {
-                                  const liveWa = buildAiReportWhatsAppText(msg);
+                                  const liveWa = msg.whatsappText ?? '';
                                   navigator.clipboard.writeText(liveWa);
                                   message.success('WhatsApp message copied to clipboard');
                                 }}
@@ -2470,7 +2408,7 @@ const AiAssistantPage: React.FC = () => {
                                 size="small"
                                 type="primary"
                                 icon={<WhatsAppOutlined />}
-                                onClick={() => shareAiReportOnWhatsApp(buildAiReportWhatsAppText(msg))}
+                                onClick={() => shareAiReportOnWhatsApp(msg.whatsappText ?? '')}
                                 style={{ background: token.colorSuccess, borderColor: token.colorSuccess, fontWeight: 700 }}
                               >
                                 Send on WhatsApp
@@ -2490,7 +2428,7 @@ const AiAssistantPage: React.FC = () => {
                               color: 'var(--theme-text)',
                             }}
                           >
-                            {buildAiReportWhatsAppText(msg)}
+                            {msg.whatsappText}
                           </pre>
                         </div>
                       )}
@@ -2729,8 +2667,9 @@ const AiAssistantPage: React.FC = () => {
                     }}
                   >
                     <span>{msg.timestamp}</span>
-                    {msg.sender === 'assistant' && (
+                    {msg.sender === 'assistant' && !msg.failed && (!msg.analyst || msg.analyst.tools.length > 0) && (
                       <>
+                        {msg.analyst && <AnalystExportMenu reply={analystView(msg.analyst)} />}
                         <Tooltip title="Format & share on WhatsApp">
                           <Button
                             type="text"
@@ -2742,7 +2681,7 @@ const AiAssistantPage: React.FC = () => {
                             WhatsApp
                           </Button>
                         </Tooltip>
-                        {(canAiExport || canAiPrint) && (
+                        {!msg.analyst && (canAiExport || canAiPrint) && (
                           <Tooltip title="Download PDF Report">
                             <Button
                               type="text"
@@ -2755,7 +2694,7 @@ const AiAssistantPage: React.FC = () => {
                             </Button>
                           </Tooltip>
                         )}
-                        {canAiExport && (
+                        {!msg.analyst && canAiExport && (
                           <Tooltip title="Download Excel (.xls) Report">
                             <Button
                               type="text"
@@ -2817,9 +2756,7 @@ const AiAssistantPage: React.FC = () => {
                   >
                     <Spin size="small" />
                     <span>
-                      {loadingKind === 'voice'
-                        ? `Querying live ERP data for ${activeDivisionMeta.name}…`
-                        : `Analyzing live ERP production, operator and machine metrics for ${activeDivisionMeta.name}...`}
+                      Reading ERP records…
                     </span>
                   </div>
                 </div>
@@ -2993,6 +2930,7 @@ const AiAssistantPage: React.FC = () => {
                   onChange={(d) => {
                     const iso = d ? d.format('YYYY-MM-DD') : null;
                     setSelectedDate(iso);
+                    filtersFromRef.current.dates = messages.length;
                     if (d) {
                       message.info(`Date selected: ${d.format('DD-MMM-YYYY')}. Type your question or click Send (→) to run.`);
                     }
@@ -3013,8 +2951,8 @@ const AiAssistantPage: React.FC = () => {
                   : transcribing
                   ? 'Transcribing your recording…'
                   : isMobile
-                  ? `Ask about ${activeDivisionMeta.name}...`
-                  : `Ask anything about ${activeDivisionMeta.name} (items, rejection, downtime, machines, operators)...`
+                  ? 'Ask anything'
+                  : activeDivisionMeta.code === 'ALL' ? 'Ask anything about the business' : `Ask anything about ${activeDivisionMeta.name}`
               }
               ref={chatInputRef}
               value={inputText}
@@ -3048,7 +2986,7 @@ const AiAssistantPage: React.FC = () => {
               open={settingsOpen}
               onOpenChange={setSettingsOpen}
             >
-              <Tooltip title="Settings: Unit Toggles (PCS / Gross = 144 PCS), Sections & Clear Chat">
+              <Tooltip title="Filters and units">
                 <Button
                   type="text"
                   shape="circle"
@@ -3181,7 +3119,7 @@ const AiAssistantPage: React.FC = () => {
             }}
           >
             <div>
-              <span>Active Scope: <strong>{activeDivisionMeta.name}</strong> • Department: <strong>{selectedDepartment === 'ALL' ? 'All Departments' : selectedDepartment}</strong> • Unit: <strong>{activeDivisionMeta.uom}</strong>{!isMobile && (activeLlmLabel ? ` • ${activeLlmLabel}` : ' • Supabase PostgreSQL Live')}</span>
+              <span>Active Scope: <strong>{activeDivisionMeta.name}</strong> • Department: <strong>{selectedDepartment === 'ALL' ? 'All Departments' : selectedDepartment}</strong> • Unit: <strong>{uomOverride === 'AUTO' ? 'As recorded' : uomOverride}</strong>{!isMobile && activeLlmLabel && ` • ${activeLlmLabel}`}</span>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
               <Tooltip title="Helpful">
