@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { theme } from 'antd';
+import { Select, theme } from 'antd';
 import dayjs from 'dayjs';
 import type { ProductionTrendDay } from '../../services/dashboardService';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
@@ -134,8 +134,9 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
     >
       <div className="dh-toolbar" style={{ alignItems: 'flex-start', gap: token.marginLG }}>
         {control('Department',
-          <PillTrack
-            label="Department"
+          <Select
+            aria-label="Department"
+            style={{ width: 180 }}
             value={currentDept ? selectedDeptId : 'ALL'}
             onChange={setSelectedDeptId}
             options={[{ value: 'ALL', label: 'All Departments' }, ...floorDeptList.map((d) => ({ value: d.id, label: d.name }))]}
@@ -175,7 +176,7 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
             view={view}
             unit={unit}
             grouping={grouping}
-            height={360}
+            height={275}
             label={`${REPORT_TITLE[grouping]} production ${mode} chart in ${unit}, target against actual, ${scopeName}`}
             selectedDate={selectedDate}
             onSelectDate={onSelectDate}

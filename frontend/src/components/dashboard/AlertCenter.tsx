@@ -28,7 +28,7 @@ const AlertCenter: React.FC<AlertCenterProps> = ({ alerts, loading }) => {
   const subtitle = [critical > 0 && `${critical} critical`, warning > 0 && `${warning} warning`].filter(Boolean).join(' · ');
 
   return (
-    <SectionCard title="Alerts" subtitle={subtitle || undefined}>
+    <SectionCard className={critical ? 'dh-alerts dh-alerts--critical' : 'dh-alerts'} title="Alert Center" subtitle={subtitle || undefined}>
       {loading && alerts.length === 0 ? (
         <SkeletonRows rows={5} />
       ) : alerts.length === 0 ? (
@@ -42,6 +42,9 @@ const AlertCenter: React.FC<AlertCenterProps> = ({ alerts, loading }) => {
                 <span className="dh-row__main">
                   <strong title={plainTitle(alert.title)}>{plainTitle(alert.title)}</strong>
                   {alert.description && <span className="dh-muted" title={alert.description}>{alert.description}</span>}
+                </span>
+                <span className={`dh-severity dh-severity--${alert.severity}`}>
+                  {alert.severity === 'error' ? 'Critical' : alert.severity === 'warning' ? 'Review' : 'Info'}
                 </span>
               </>
             );

@@ -185,11 +185,10 @@ const useDepartmentColor = (): ((name: string) => string) => {
   const { token } = theme.useToken();
   return useMemo(() => {
     const colors = [
-      `color-mix(in srgb, ${token.colorPrimary} 78%, ${token.colorText})`,
-      `color-mix(in srgb, ${token.colorInfo} 55%, ${token.colorTextTertiary})`,
-      `color-mix(in srgb, ${token.colorInfo} 54%, ${token.colorSuccess})`,
-      `color-mix(in srgb, ${token.colorSuccess} 65%, ${token.colorBgContainer})`,
-      `color-mix(in srgb, ${token.colorWarning} 84%, ${token.colorBgContainer})`,
+      `color-mix(in srgb, ${token.colorPrimary} 65%, ${token.colorText})`,
+      token.colorPrimary,
+      ...[80, 60, 40].map(weight =>
+        `color-mix(in srgb, ${token.colorPrimary} ${weight}%, ${token.colorBgContainer})`),
     ];
     return (name: string) => {
       const rank = stageRank(name);
