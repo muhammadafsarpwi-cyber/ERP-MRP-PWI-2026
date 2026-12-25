@@ -263,11 +263,10 @@ export class PurchaseOrderService {
       await this.repo.save(saved);
     }
 
-    await this.closeSuperseded(saved, userId);
     return this.findOne(saved.id);
   }
 
-  /** The order itself is already saved, so a failure here is logged and approval tries again. */
+  /** Runs on approval only. The approval is already saved, so a failure here is logged, not thrown. */
   private async closeSuperseded(po: PurchaseOrder, userId?: string): Promise<void> {
     try {
       const closed = await closeSupersededInterDivisionPos(this.repo.manager, po.id, userId);
