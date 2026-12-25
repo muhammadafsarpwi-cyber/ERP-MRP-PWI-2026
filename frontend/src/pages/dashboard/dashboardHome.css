@@ -11,9 +11,49 @@
 }
 .erp-dash-home .erp-row,
 .erp-dash-home .erp-dashboard-intel-row { gap: var(--dh-panel-gap); margin: 0; }
+.erp-dash-home .erp-dashboard-intel-row {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(310px, 3fr);
+}
+.dh-production-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dh-panel-gap);
+}
+.erp-dash-home .dh-production-side .erp-section-card > .ant-card-head {
+  min-height: 42px;
+  padding-inline: 14px;
+}
+.erp-dash-home .dh-production-side .erp-section-card > .ant-card-head :is(.ant-card-head-title, .ant-card-extra) {
+  padding-block: 7px;
+}
+.erp-dash-home .dh-production-side .erp-section-card > .ant-card-body { padding: 0 14px 10px; }
+.dh-production-side .dh-achievement { gap: 8px; }
+.dh-production-side .dh-achievement__unit { gap: 4px; }
+.dh-production-side .dh-list { margin: 0; }
+.dh-production-side .dh-list > div { padding-block: 5px; gap: 4px 8px; flex-wrap: wrap; }
+.dh-production-side .dh-list dd { margin: 0 0 0 auto; text-align: right; }
+.dh-production-side .dh-cal { row-gap: 0; }
+.dh-production-side .dh-cal__foot { margin-top: 4px; }
+.erp-dash-home .erp-dashboard-intel-row .ant-card-head-wrapper { flex-wrap: wrap; }
+.erp-dash-home .erp-dashboard-intel-row .dh-toolbar { margin-bottom: 10px; }
+.erp-dash-home .erp-dashboard-intel-row > .erp-section-card,
+.erp-dash-home .erp-dashboard-intel-row > .erp-section-card > .ant-card-body {
+  display: flex;
+  flex-direction: column;
+}
+.erp-dash-home .erp-dashboard-intel-row > .erp-section-card > .ant-card-body { flex: 1; }
+.erp-dash-home .erp-dashboard-intel-row .dh-depts {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: space-evenly;
+}
+@container (max-width: 940px) {
+  .erp-dash-home .erp-dashboard-intel-row { grid-template-columns: minmax(0, 1fr); }
+}
 .erp-dash-home .erp-row--a .erp-col--wide,
 .erp-dash-home .erp-row--a .erp-col--narrow { gap: var(--dh-panel-gap); min-width: 0; }
-.erp-dash-home .erp-dashboard-intel-row > .erp-section-card,
 .erp-dash-home .erp-col > .erp-section-card:only-child { height: 100%; }
 
 /* Two cards side by side. A card without a neighbour takes the row. */
@@ -417,7 +457,6 @@ button.dh-row:hover { background: var(--dh-fill); }
 }
 @media (max-width: 1080px) {
   .dh-pair { grid-template-columns: minmax(0, 1fr); }
-  .erp-dash-home .erp-dashboard-intel-row > .erp-section-card { height: auto; }
 }
 @media (max-width: 768px) {
   .dh-customers__grid { grid-template-columns: minmax(0, 1fr); }

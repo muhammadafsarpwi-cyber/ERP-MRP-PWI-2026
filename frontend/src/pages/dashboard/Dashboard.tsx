@@ -846,13 +846,15 @@ const DashboardContent: React.FC = () => {
           divisionId={appliedFilters.divisionId}
           divisionCode={activeDivision?.divisionCode}
         />
-        <AchievementCard data={prodSummary} loading={loading} />
-        <MiniCalendarWidget
-          selectedDate={calendarDate}
-          activeDates={calendarActivityDates}
-          onSelectDate={handleSelectSingleDate}
-          loading={secondaryLoading}
-        />
+        <div className="dh-production-side">
+          <AchievementCard data={prodSummary} loading={loading} />
+          <MiniCalendarWidget
+            selectedDate={calendarDate}
+            activeDates={calendarActivityDates}
+            onSelectDate={handleSelectSingleDate}
+            loading={secondaryLoading}
+          />
+        </div>
       </div>
 
       {/* ━━━ IMPORTED NIPPLE + PE LINER LEAD-TIME ALERTS (HALF WIDTH EACH) ━━━ */}
