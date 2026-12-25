@@ -432,7 +432,8 @@ button.dh-row:hover { background: var(--dh-fill); }
 .erp-dash-home {
   container-type: inline-size;
   background: var(--dh-page);
-  padding: 24px;
+  /* The workspace already supplies 8px on each side. */
+  padding: 4px 0 0;
   color: var(--dh-text);
   --theme-heading: var(--dh-text);
   --theme-text-muted: var(--dh-text-2);
@@ -587,14 +588,9 @@ button.dh-row:hover { background: var(--dh-fill); }
   .dh-command-row { grid-template-columns: minmax(0, 1fr); }
   .dh-filters__fields, .dh-kpis { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
 }
-@media (max-width: 768px) {
-  .erp-dash-home { padding: 12px; }
-  .dh-quick { grid-template-columns: 1fr; }
+@media (max-width: 767px) {
+  .erp-dash-home { padding-inline: 6px; }
 }
-
-/* Keep every row clear of the fixed Assistant as the dashboard scrolls.
-   The launcher is 48px wide with a 24px right inset. */
-.erp-dash-home { padding-right: 76px; }
-@media (min-width: 769px) and (max-width: 1440px) {
-  .erp-dash-home { padding-left: 16px; }
+@media (max-width: 768px) {
+  .dh-quick { grid-template-columns: 1fr; }
 }

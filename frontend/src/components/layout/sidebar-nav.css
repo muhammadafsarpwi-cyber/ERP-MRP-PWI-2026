@@ -153,7 +153,28 @@
   transform: scale(1.07);
 }
 
-/* Fully collapsed (80px) sidebar: drop the gap so the icon stays centered */
+/* Center the whole rail, including its 1px outer divider. Reserve the
+   same scrollbar space on both sides even when the menu overflows. */
+.erp-desktop-sider.ant-layout-sider-collapsed .ant-layout-sider-children {
+  width: calc(100% + 1px);
+}
+.erp-desktop-sider.ant-layout-sider-collapsed .erp-sidebar-menu-scrollable {
+  scrollbar-gutter: stable both-edges;
+}
+.erp-desktop-sider.ant-layout-sider-collapsed .ant-menu-inline-collapsed {
+  width: 100%;
+  border-inline-end: 0;
+}
+.erp-desktop-sider.ant-layout-sider-collapsed .ant-menu-inline-collapsed :is(.ant-menu-item, .ant-menu-submenu-title) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  margin-inline: auto !important;
+  padding-inline: 0 !important;
+  transform: none !important;
+}
+
 .ant-menu-inline-collapsed .ant-menu-item > .erp-nav-icon,
 .ant-menu-inline-collapsed .ant-menu-submenu-title > .erp-nav-icon {
   margin-right: 0;
@@ -161,8 +182,8 @@
 
 /* Fully collapsed sidebar: remove label text entirely (antd only clips it,
    which can leave partial letter slivers). Popup flyouts keep their labels. */
-.ant-menu-inline-collapsed .ant-menu-title-content {
-  display: none;
+.erp-desktop-sider .ant-menu-inline-collapsed .ant-menu-title-content {
+  display: none !important;
 }
 
 /* ── Live-count badge chips ──────────────────────────────────────────────

@@ -39,6 +39,7 @@ const DashboardHeader: React.FC<DashboardHeaderProps> = ({ status, refreshing, s
         <Button icon={<ReloadOutlined />} loading={refreshing} onClick={onRefresh} aria-label="Refresh all dashboard data">
           Refresh
         </Button>
+        <span data-dashboard-assistant />
       </div>
     </header>
   );

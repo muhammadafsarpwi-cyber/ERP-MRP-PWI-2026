@@ -19,14 +19,21 @@ const obstacles = [
   '.rm-persistent-dock', '[title="Click to restore Production Entry Form"]',
 ].join(',');
 
+const dashboardSlot = '[data-dashboard-assistant]';
+const placementTargets = `${obstacles},${dashboardSlot}`;
+
 // Inactive workspace tabs stay mounted. Measure only visible bars, including
 // the full stack when several dialogs are minimized above the ticker.
-function useBottomOffset() {
+function useAssistantPlacement() {
   const [bottom, setBottom] = useState(24);
+  const [dock, setDock] = useState<HTMLElement | null>(null);
   useEffect(() => {
     let frame = 0;
     const measure = () => {
       frame = 0;
+      const slot = Array.from(document.querySelectorAll<HTMLElement>(dashboardSlot))
+        .find(node => !node.closest('[hidden], [aria-hidden="true"]'));
+      setDock(slot ?? null);
       let offset = 24;
       document.querySelectorAll<HTMLElement>(obstacles).forEach(node => {
         const rect = node.getBoundingClientRect();
@@ -43,7 +50,7 @@ function useBottomOffset() {
       if (changes.some(change => change.type === 'attributes'
         || (change.target instanceof Element && change.target.closest(obstacles))
         || [...Array.from(change.addedNodes), ...Array.from(change.removedNodes)].some(node =>
-          node instanceof Element && (node.matches(obstacles) || node.querySelector(obstacles))))) schedule();
+          node instanceof Element && (node.matches(placementTargets) || node.querySelector(placementTargets))))) schedule();
     });
     observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-hidden', 'hidden'] });
     window.addEventListener('resize', schedule);
@@ -54,12 +61,12 @@ function useBottomOffset() {
       cancelAnimationFrame(frame);
     };
   }, []);
-  return bottom;
+  return { bottom, dock };
 }
 
 export default function FloatingAiAssistant() {
   const { token } = theme.useToken();
-  const bottom = useBottomOffset();
+  const { bottom, dock } = useAssistantPlacement();
   const [open, setOpen] = useState(false);
   const [wide, setWide] = useState(false);
   const [draft, setDraft] = useState('');
@@ -123,7 +130,10 @@ export default function FloatingAiAssistant() {
   const muted = { color: token.colorTextSecondary, fontSize: token.fontSizeSM };
   return createPortal(
     <div style={{
-      position: 'fixed', right: token.marginLG, bottom, zIndex: token.zIndexPopupBase - 1,
+      position: 'fixed', right: token.marginLG, bottom,
+      // The dashboard launcher moves into the header. Keep the open panel's
+      // close control above the sticky workspace on shorter screens.
+      zIndex: token.zIndexPopupBase + (dock ? 2 : -1),
       color: token.colorText, fontFamily: token.fontFamily, fontSize: token.fontSize,
       lineHeight: token.lineHeight, fontVariantNumeric: 'tabular-nums',
     }} onKeyDown={event => {
@@ -134,8 +144,8 @@ export default function FloatingAiAssistant() {
     }}>
       {open && (
         <section role="dialog" aria-label="PWI Executive AI Analyst" id="pwi-ai-analyst" style={{
-          position: 'absolute', right: 0, bottom: 60, display: 'flex', flexDirection: 'column',
-          width: wide ? 880 : 460, height: wide ? 820 : 640, maxWidth: 'calc(100vw - 40px)', maxHeight: `calc(100dvh - ${bottom + 72}px)`,
+          position: 'absolute', right: 0, bottom: dock ? 0 : 60, display: 'flex', flexDirection: 'column',
+          width: wide ? 880 : 460, height: wide ? 820 : 640, maxWidth: 'calc(100vw - 40px)', maxHeight: `calc(100dvh - ${bottom + (dock ? 12 : 72)}px)`,
           background: token.colorBgElevated, border: `1px solid ${token.colorBorderSecondary}`,
           borderRadius: token.borderRadiusLG * 2, boxShadow: token.boxShadowSecondary, overflow: 'hidden',
         }}>
@@ -194,10 +204,15 @@ export default function FloatingAiAssistant() {
           </footer>
         </section>
       )}
-      <Button ref={launcher} type="primary" shape="circle" icon={<RobotOutlined />}
+      {dock ? createPortal(
+        <Button ref={launcher} icon={<RobotOutlined />} aria-label="PWI Executive AI Analyst"
+          aria-expanded={open} aria-controls={open ? 'pwi-ai-analyst' : undefined}
+          onClick={() => setOpen(!open)}>Assistant</Button>,
+        dock,
+      ) : <Button ref={launcher} type="primary" shape="circle" icon={<RobotOutlined />}
         aria-expanded={open} aria-controls={open ? 'pwi-ai-analyst' : undefined}
         aria-label="PWI Executive AI Analyst" title="PWI Executive AI Analyst" onClick={() => setOpen(!open)}
-        style={{ width: 48, height: 48, background: token.colorPrimary, fontSize: token.fontSizeHeading4, boxShadow: token.boxShadowSecondary }} />
+        style={{ width: 48, height: 48, background: token.colorPrimary, fontSize: token.fontSizeHeading4, boxShadow: token.boxShadowSecondary }} />}
     </div>, document.body,
   );
 }
