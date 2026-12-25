@@ -35,6 +35,7 @@ import { PurchaseReturnController } from './controllers/purchase-return.controll
 import { PurchaseInvoiceController } from './controllers/purchase-invoice.controller';
 import { AutomatedPrController } from './controllers/automated-pr.controller';
 import { StoreReorderController } from './controllers/store-reorder.controller';
+import { DocumentNumberController } from './controllers/document-number.controller';
 import { AuthModule } from '../auth/auth.module';
 import { PermissionModule } from '../permission/permission.module';
 import { UserModule } from '../user/user.module';
@@ -73,6 +74,7 @@ import { InventoryModule } from '../inventory/inventory.module';
     PurchaseInvoiceController,
     AutomatedPrController,
     StoreReorderController,
+    DocumentNumberController,
   ],
   providers: [
     SupplierService,

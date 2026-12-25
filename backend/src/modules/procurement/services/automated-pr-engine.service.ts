@@ -6,9 +6,9 @@ import { Item, ItemType, Uom } from '../../item/entities';
 import { InventoryBalance } from '../../inventory/entities/inventory-balance.entity';
 import { StockLedger } from '../../inventory/entities/stock-ledger.entity';
 import { Warehouse } from '../../organization/entities/warehouse.entity';
-import { generateDivisionPoNumber, resolvePoDivisionId } from '../utils/po-number.util';
+import { resolvePoDivisionId } from '../utils/po-number.util';
 import { closeSupersededInterDivisionPos } from '../utils/inter-division-po.util';
-import { insertRequisition } from '../utils/requisition-number.util';
+import { saveNumbered } from '../utils/document-number.util';
 
 export interface DeficitItemReport {
   itemId: string;
@@ -64,46 +64,6 @@ export class AutomatedPrEngineService {
     private readonly ledgerRepo: Repository<StockLedger>,
     private readonly dataSource: DataSource,
   ) {}
-
-  /**
-   * Generates the next sequential requisition code (e.g. PR-AUTO-2026-0001)
-   */
-  private async generateAutoRequisitionCode(companyId: string): Promise<string> {
-    const year = new Date().getFullYear();
-    const existing = await this.prRepo.find({
-      where: { companyId },
-      select: ['requisitionCode'],
-    });
-
-    let maxNum = 0;
-    for (const r of existing) {
-      if (!r.requisitionCode) continue;
-      const m = r.requisitionCode.match(/PR-AUTO-(\d{4})-(\d+)/i) || r.requisitionCode.match(/PR-(\d{4})-(\d+)/i);
-      if (m) {
-        const num = parseInt(m[2], 10);
-        if (num > maxNum) maxNum = num;
-      }
-    }
-
-    let nextNum = maxNum + 1;
-    let code = `PR-AUTO-${year}-${String(nextNum).padStart(4, '0')}`;
-    const codeSet = new Set(existing.map((x) => (x.requisitionCode || '').toUpperCase()));
-    while (codeSet.has(code.toUpperCase())) {
-      nextNum++;
-      code = `PR-AUTO-${year}-${String(nextNum).padStart(4, '0')}`;
-    }
-    return code;
-  }
-
-  /**
-   * Next PO number through the shared generator: PO-<DIV>-YYYY-XXXX, with the
-   * division taken from the requisition's target warehouse.
-   */
-  private async generatePoCode(companyId: string, warehouseId?: string | null): Promise<{ poCode: string; divisionId: string | null }> {
-    const divisionId = await resolvePoDivisionId(this.dataSource, { warehouseId });
-    const poCode = await generateDivisionPoNumber(this.dataSource, companyId, divisionId);
-    return { poCode, divisionId };
-  }
 
   /**
    * Evaluates inventory health against 3-Month Sales Forecast and Safety Stock Buffers.
@@ -331,10 +291,8 @@ export class AutomatedPrEngineService {
       const deliveryDateStr = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
 
       if (!pr) {
-        const code = await this.generateAutoRequisitionCode(companyId);
-        pr = this.prRepo.create({
+        const draft = this.prRepo.create({
           companyId,
-          requisitionCode: code,
           title: `Auto PR - ${group.familyName} Replenishment (3-Mo Forecast)`,
           description: `Automated Purchase Requisition triggered by 3-Month Sales Forecasting & Safety Stock Buffer Engine [${runReference}]. Consolidating ${group.items.length} raw material deficits.`,
           requestType: 'STANDARD',
@@ -358,7 +316,8 @@ export class AutomatedPrEngineService {
           createdBy: options.userId || null,
           updatedBy: options.userId || null,
         });
-        pr = await insertRequisition(this.prRepo, pr, () => this.generateAutoRequisitionCode(companyId));
+        pr = await saveNumbered(this.prRepo.manager, { type: 'PR', companyId }, null, (manager, requisitionCode) =>
+          manager.save(PurchaseRequisition, Object.assign(draft, { requisitionCode })));
         createdCount++;
         this.logger.log(`Created new System-Generated PR ${pr.requisitionCode} for ${group.familyName}`);
       } else {
@@ -531,12 +490,11 @@ export class AutomatedPrEngineService {
     await this.prRepo.save(requisition);
 
     // 4. Generate PO Code and create active Purchase Order
-    const { poCode, divisionId } = await this.generatePoCode(requisition.companyId, requisition.lines[0]?.warehouseId || null);
+    const divisionId = await resolvePoDivisionId(this.dataSource, { warehouseId: requisition.lines[0]?.warehouseId });
     const todayStr = new Date().toISOString().split('T')[0];
 
     const po = this.poRepo.create({
       companyId: requisition.companyId,
-      poCode,
       divisionId,
       supplierId,
       requisitionId: requisition.id,
@@ -549,7 +507,12 @@ export class AutomatedPrEngineService {
       createdBy: userId || null,
       updatedBy: userId || null,
     });
-    const savedPo = await this.poRepo.save(po);
+    const savedPo = await saveNumbered(
+      this.poRepo.manager,
+      { type: 'PO', companyId: requisition.companyId, divisionId },
+      null,
+      (manager, poCode) => manager.save(PurchaseOrder, Object.assign(po, { poCode })),
+    );
 
     // 5. Create PO Lines matching the Requisition Lines
     let subtotal = 0;

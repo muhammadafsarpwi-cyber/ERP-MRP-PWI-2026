@@ -16,6 +16,7 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import apiService from '../../services/api';
+import { useDocumentNumber } from '../../hooks/useDocumentNumber';
 import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
@@ -101,6 +102,8 @@ const RfqManagement: React.FC = () => {
   // Quick Quotation Entry State
   const [quoteModalVisible, setQuoteModalVisible] = useState(false);
   const [quoteForm] = Form.useForm();
+  useDocumentNumber({ form, field: 'rfqCode', type: 'RFQ', active: modalVisible && !editingItem, companyId });
+  useDocumentNumber({ form: quoteForm, field: 'quotationCode', type: 'QT', active: quoteModalVisible, companyId });
   const [quoteLineItems, setQuoteLineItems] = useState<ERPLine[]>([]);
   const [quoteSubmitting, setQuoteSubmitting] = useState(false);
   const [targetRfqForQuote, setTargetRfqForQuote] = useState<Rfq | null>(null);
@@ -173,7 +176,6 @@ const RfqManagement: React.FC = () => {
     setLineItems([]);
     form.resetFields();
     form.setFieldsValue({
-      rfqCode: generateRfqCode(),
       issueDate: dayjs(),
       dueDate: dayjs().add(7, 'day'),
       purchaseType: 'LOCAL',
@@ -185,12 +187,6 @@ const RfqManagement: React.FC = () => {
     setSearchParams(searchParams, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
-
-  const generateRfqCode = useCallback(() => {
-    const currentYear = new Date().getFullYear();
-    const nextSeq = (total || data.length || 0) + 1;
-    return `RFQ-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
-  }, [total, data.length]);
 
   const handleRequisitionChange = async (reqId: string | null) => {
     if (!reqId) return;
@@ -273,7 +269,6 @@ const RfqManagement: React.FC = () => {
     setEditingItem(null);
     form.resetFields();
     form.setFieldsValue({
-      rfqCode: generateRfqCode(),
       purchaseType: 'LOCAL',
       issueDate: dayjs(),
       dueDate: dayjs().add(14, 'day'),
@@ -351,15 +346,15 @@ const RfqManagement: React.FC = () => {
         await apiService.patch(`/procurement/rfqs/${editingItem.id}`, payload);
         message.success('RFQ updated');
       } else {
-        await apiService.post('/procurement/rfqs', payload);
-        message.success(`RFQ ${values.rfqCode} created`);
+        const res = await apiService.post<{ data: Rfq }>('/procurement/rfqs', payload);
+        message.success(`RFQ ${res.data.rfqCode} created`);
       }
       setModalVisible(false);
       fetchData(page);
       fetchCounts();
     } catch (error: any) {
       const msg = error?.response?.data?.message;
-      message.error(Array.isArray(msg) ? msg[0] : 'Failed to save RFQ');
+      message.error(Array.isArray(msg) ? msg[0] : msg || 'Failed to save RFQ');
     } finally {
       setSubmitting(false);
     }
@@ -396,11 +391,7 @@ const RfqManagement: React.FC = () => {
     try {
       const rfqRes = await apiService.get<any>(`/procurement/rfqs/${rfq.id}`);
       const fullRfq = rfqRes?.data || rfqRes || rfq;
-      const nextSeq = Math.floor(1000 + Math.random() * 9000);
-      const code = `QT-${new Date().getFullYear()}-${nextSeq}`;
-
       quoteForm.setFieldsValue({
-        quotationCode: code,
         rfqId: fullRfq.id,
         supplierId: preferredSupplierId || fullRfq.supplierId,
         purchaseType: fullRfq.purchaseType || 'LOCAL',
@@ -474,14 +465,14 @@ const RfqManagement: React.FC = () => {
         validUntil: values.validUntil ? dayjs(values.validUntil).format('YYYY-MM-DD') : undefined,
         lines: formattedLines,
       };
-      await apiService.post('/procurement/quotations', payload);
-      message.success(`Supplier quotation ${values.quotationCode} saved successfully!`);
+      const res = await apiService.post<{ data: { quotationCode: string } }>('/procurement/quotations', payload);
+      message.success(`Supplier quotation ${res.data.quotationCode} saved`);
       setQuoteModalVisible(false);
       fetchData(page);
       fetchCounts();
     } catch (error: any) {
       const msg = error?.response?.data?.message;
-      message.error(Array.isArray(msg) ? msg[0] : 'Failed to save quotation');
+      message.error(Array.isArray(msg) ? msg[0] : msg || 'Failed to save quotation');
     } finally {
       setQuoteSubmitting(false);
     }

@@ -20,6 +20,7 @@ import dayjs from 'dayjs';
 import { accentInk } from '../../theme/colorUtils';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import apiService from '../../services/api';
+import { useDocumentNumber } from '../../hooks/useDocumentNumber';
 import { triggerTabRefresh } from '../../services/tabSessionCache';
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
 import { PurchaseRequisitionSheetForm, PurchaseRequisitionSheetTitle } from '../../components/procurement/PurchaseRequisitionSheetForm';
@@ -220,6 +221,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
   const [pageSize] = useState(20);
   const [lineItems, setLineItems] = useState<RequisitionLine[]>([]);
   const [companyId, setCompanyId] = useState('');
+  useDocumentNumber({ form, field: 'requisitionCode', type: 'PR', active: modalVisible && !editingItem, companyId });
 
   // Automated Replenishment & System PR State
   const [activeTab, setActiveTab] = useState<'STANDARD' | 'AUTO_SYSTEM'>('STANDARD');
@@ -484,41 +486,15 @@ const PurchaseRequisitionManagement: React.FC = () => {
     fetchSuppliers();
   }, [fetchSystemPrs, fetchSuppliers]);
 
-  const generateRequisitionCode = useCallback(() => {
-    const currentYear = new Date().getFullYear();
-    const nextSeq = (total || data.length || 0) + 1;
-    return `PR-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
-  }, [total, data.length]);
-
-  /**
-   * Replaces the provisional code with the next free PR-YYYY-NNNN number. The
-   * count of listed requisitions is not enough: it changes with the filters.
-   */
-  const numberRequisition = useCallback(async (provisional: string) => {
-    const prefix = `PR-${new Date().getFullYear()}-`;
-    try {
-      const res = await apiService.get<{ data: PurchaseRequisition[] }>(
-        '/procurement/requisitions', { page: 1, limit: 100, search: prefix }, { silent: true },
-      );
-      const used = (res.data || []).map((pr) => pr.requisitionCode.startsWith(prefix) ? pr.requisitionCode.slice(prefix.length) : '')
-        .filter((rest) => /^\d{4}$/.test(rest)).map(Number);
-      // Keep a code the user has typed, and the code of another form opened meanwhile.
-      if (form.getFieldValue('requisitionCode') !== provisional) return;
-      form.setFieldValue('requisitionCode', prefix + String(Math.max(0, ...used) + 1).padStart(4, '0'));
-    } catch { /* the provisional code stays */ }
-  }, [form]);
-
   const handleCreate = useCallback((draft?: RequisitionDraft) => {
     setEditingItem(null);
     setRequisitionDraft(draft);
     form.resetFields();
-    const autoCode = draft ? `PR-${dayjs().format('YYYY-MMDD-HHmmss-SSS')}` : generateRequisitionCode();
     const supplier = sharedParty(draft?.lines.map((l) => 'supplier' in l ? l.supplier : undefined) ?? []);
     setSavedSupplier(supplier);
     const userCompanyId = draft?.companyId || companyId || useUserStore.getState().user?.defaultCompanyId || '';
     form.setFieldsValue({
       companyId: userCompanyId,
-      requisitionCode: autoCode,
       requestType: 'STANDARD',
       purchaseType: draft?.planner ? 'IMPORT' : 'LOCAL',
       currencyCode: draft?.planner ? undefined : 'PKR',
@@ -544,8 +520,7 @@ const PurchaseRequisitionManagement: React.FC = () => {
       lineTotal: 0,
     })) ?? []);
     setModalVisible(true);
-    if (!draft?.planner) void numberRequisition(autoCode);
-  }, [companyId, form, generateRequisitionCode, numberRequisition]);
+  }, [companyId, form]);
 
   const showRequisition = useCallback((code: string) => {
     setActiveTab('STANDARD');

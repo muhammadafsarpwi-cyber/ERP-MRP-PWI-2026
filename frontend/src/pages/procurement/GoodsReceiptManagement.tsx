@@ -21,6 +21,7 @@ import { EngineeringSheetModal } from '../../components/procurement/EngineeringS
 import { GoodsReceiptSheetForm } from '../../components/procurement/GoodsReceiptSheetForm';
 import { ProcurementSheetTitle, alignStore } from '../../components/procurement/ProcurementSheet';
 import apiService from '../../services/api';
+import { useDocumentNumber } from '../../hooks/useDocumentNumber';
 import { ProcurementAdminActions, ProcurementDocActions } from '../../components/procurement/procurementActions';
 import { buildGoodsReceiptDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
@@ -236,6 +237,7 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   const [lineItems, setLineItems] = useState<ERPLine[]>([]);
   const [companyId, setCompanyId] = useState('');
   const [editingItem, setEditingItem] = useState<GoodsReceipt | null>(null);
+  useDocumentNumber({ form, field: 'receiptCode', type: 'GRN', active: modalVisible && !editingItem, companyId });
   // Receipt rates are in the purchase order's currency.
   const [sheetCurrency, setSheetCurrency] = useState('PKR');
   const [viewModalVisible, setViewModalVisible] = useState(false);
@@ -500,21 +502,12 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
   const filterControlStyle: React.CSSProperties = { width: '100%', fontSize: 12, fontWeight: 700, color: token.colorTextHeading };
   const currentPage = Math.min(page, Math.max(1, Math.ceil(filteredReceipts.length / pageSize)));
 
-  // Compute auto-generated CGR receipt code (e.g. CGR-2026-0001)
-  const generateReceiptCode = useCallback(() => {
-    const currentYear = new Date().getFullYear();
-    const nextSeq = data.length + 1;
-    return `CGR-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
-  }, [data.length]);
-
   const handleCreate = () => {
     setEditingItem(null);
     setSheetCurrency('PKR');
     form.resetFields();
     loadReferences();
-    const autoCode = generateReceiptCode();
     form.setFieldsValue({
-      receiptCode: autoCode,
       receiptDate: dayjs(),
       purchaseType: 'LOCAL',
     });
@@ -530,7 +523,6 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
       form.resetFields();
       loadReferences();
       form.setFieldsValue({
-        receiptCode: generateReceiptCode(),
         receiptDate: dayjs(),
         purchaseType: 'LOCAL',
         referenceKey: `PO:${poId}`,
@@ -727,8 +719,8 @@ const GoodsReceiptManagement: React.FC<{ store?: boolean }> = ({ store = false }
           ? `Goods Receipt ${values.receiptCode} updated and its stock moved`
           : `Goods Receipt ${values.receiptCode} updated successfully`);
       } else {
-        await apiService.post(receiptEndpoint, payload);
-        message.success(`Goods Receipt ${values.receiptCode} created successfully`);
+        const res = await apiService.post<{ data: GoodsReceipt }>(receiptEndpoint, payload);
+        message.success(`Goods Receipt ${res.data?.receiptCode || values.receiptCode} created successfully`);
       }
       setModalVisible(false);
       setEditingItem(null);

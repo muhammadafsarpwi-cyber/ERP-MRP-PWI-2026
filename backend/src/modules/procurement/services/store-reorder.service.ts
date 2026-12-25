@@ -6,6 +6,7 @@ import { assertDivisionInScope, isUnrestricted, toDivisionList } from '../../../
 import { storeItemCondition } from '../../../common/store-item-scope.util';
 import { CreateReorderRequisitionsDto, ReorderWorkbenchQueryDto, UNLINKED, UpdateItemLinksDto } from '../dto/store-reorder.dto';
 import { PurchaseRequisition, PurchaseRequisitionLine } from '../entities';
+import { assignDocumentNumber } from '../utils/document-number.util';
 
 /** Divisions the caller may use. `undefined` means every division. */
 type DivisionScope = string[] | undefined;
@@ -516,8 +517,6 @@ export class StoreReorderService implements OnModuleInit {
       const byStore = new Map<string, typeof lines>();
       for (const entry of lines) byStore.set(entry.row.storeId, [...(byStore.get(entry.row.storeId) || []), entry]);
 
-      const year = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' }).slice(0, 4);
-      let sequence = await this.lastSequence(manager, actor.companyId, `PR-ST-${year}-`);
       const stamp = `${now.toLocaleString('en-GB', {
         timeZone: 'Asia/Karachi', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
       }).replace(',', '')} PKT`;
@@ -526,7 +525,7 @@ export class StoreReorderService implements OnModuleInit {
 
       for (const entries of byStore.values()) {
         const store = entries[0].row;
-        const requisitionCode = `PR-ST-${year}-${String(++sequence).padStart(4, '0')}`;
+        const requisitionCode = await assignDocumentNumber(manager, { type: 'PR', companyId: actor.companyId, warehouseId: store.warehouseId });
         const saved = await manager.getRepository(PurchaseRequisition).save(manager.getRepository(PurchaseRequisition).create({
           companyId: actor.companyId,
           requisitionCode,
@@ -601,15 +600,6 @@ export class StoreReorderService implements OnModuleInit {
       open.length ? `Open for quotation comparison: ${open.join(', ')}` : '',
       notes?.trim() || '',
     ].filter(Boolean).join('\n');
-  }
-
-  private async lastSequence(manager: EntityManager, companyId: string, prefix: string): Promise<number> {
-    const [row] = await manager.query(
-      `SELECT MAX(SUBSTRING(requisition_code FROM $3::int)::int) AS last FROM purchase_requisitions
-        WHERE company_id = $1 AND requisition_code ~ ('^' || $2 || '[0-9]{1,9}$')`,
-      [companyId, prefix, prefix.length + 1],
-    );
-    return Number(row?.last) || 0;
   }
 
   private async requireSuppliers(manager: EntityManager, companyId: string, ids: string[]): Promise<Map<string, Party>> {

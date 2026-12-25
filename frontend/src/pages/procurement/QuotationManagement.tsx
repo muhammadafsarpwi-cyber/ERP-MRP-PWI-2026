@@ -12,6 +12,7 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import apiService from '../../services/api';
+import { useDocumentNumber } from '../../hooks/useDocumentNumber';
 import { ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
 import { loadProcurementDoc } from '../../utils/procurementDocBuilders';
 import { usePermission } from '../../hooks/usePermission';
@@ -70,6 +71,7 @@ const QuotationManagement: React.FC = () => {
   const [pageSize] = useState(20);
   const [lineItems, setLineItems] = useState<ERPLine[]>([]);
   const [companyId, setCompanyId] = useState('');
+  useDocumentNumber({ form, field: 'quotationCode', type: 'QT', active: modalVisible && !editingItem, companyId });
   const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
   const [divisions, setDivisions] = useState<DivisionOption[]>([]);
   const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseType?: string }>>([]);
@@ -138,12 +140,6 @@ const QuotationManagement: React.FC = () => {
   useEffect(() => { fetchCounts(); }, [fetchCounts]);
   useEffect(() => { fetchData(page); }, [page, fetchData]);
 
-  const generateQuotationCode = useCallback(() => {
-    const currentYear = new Date().getFullYear();
-    const nextSeq = (total || data.length || 0) + 1;
-    return `QT-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
-  }, [total, data.length]);
-
   const handleRfqChange = async (rfqId: string | null) => {
     setLineItems([]);
     if (!rfqId) return;
@@ -197,7 +193,6 @@ const QuotationManagement: React.FC = () => {
     setEditingItem(null);
     form.resetFields();
     form.setFieldsValue({
-      quotationCode: generateQuotationCode(),
       purchaseType: 'LOCAL',
       quotationDate: dayjs(),
       validUntil: dayjs().add(30, 'day'),
@@ -268,15 +263,15 @@ const QuotationManagement: React.FC = () => {
         await apiService.patch(`/procurement/quotations/${editingItem.id}`, payload);
         message.success('Quotation updated');
       } else {
-        await apiService.post('/procurement/quotations', payload);
-        message.success(`Quotation ${values.quotationCode} created`);
+        const res = await apiService.post<{ data: Quotation }>('/procurement/quotations', payload);
+        message.success(`Quotation ${res.data.quotationCode} created`);
       }
       setModalVisible(false);
       fetchData(page);
       fetchCounts();
     } catch (error: any) {
       const msg = error?.response?.data?.message;
-      message.error(Array.isArray(msg) ? msg[0] : 'Failed to save quotation');
+      message.error(Array.isArray(msg) ? msg[0] : msg || 'Failed to save quotation');
     } finally {
       setSubmitting(false);
     }

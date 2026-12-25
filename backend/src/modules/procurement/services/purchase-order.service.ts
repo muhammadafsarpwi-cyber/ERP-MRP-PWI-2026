@@ -7,7 +7,8 @@ import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
 import { Item, Uom } from '../../item/entities';
 import { normalizeCurrency, resolveExchangeRate, isBaseCurrency, BASE_CURRENCY } from '../utils/procurement-fx.util';
 import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
-import { generateDivisionPoNumber, normalizePoNumber } from '../utils/po-number.util';
+import { normalizePoNumber } from '../utils/po-number.util';
+import { previewDocumentNumber, saveNumbered } from '../utils/document-number.util';
 import { closeSupersededInterDivisionPos } from '../utils/inter-division-po.util';
 import { requisitionWarehouseId } from '../utils/requisition-warehouse.util';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
@@ -103,12 +104,11 @@ export class PurchaseOrderService {
   }
 
   /**
-   * Suggested next PO number for a division: PO-<DIV>-YYYY-XXXX
-   * (e.g. PO-SPD-2026-0007). The sequence continues from the highest number
-   * already used with the same prefix in the company.
+   * Suggested next PO number for a division, e.g. PO-SPD-20261225-0007. The
+   * sequence continues from the division's highest number, whatever its date.
    */
-  async suggestPoNumber(companyId: string, divisionId?: string | null, year = new Date().getFullYear()): Promise<string> {
-    return generateDivisionPoNumber(this.repo.manager, companyId, divisionId, year);
+  async suggestPoNumber(companyId: string, divisionId?: string | null): Promise<string> {
+    return previewDocumentNumber(this.repo.manager, { type: 'PO', companyId, divisionId });
   }
 
   /** Rejects a PO number already used by another purchase order of the same company. */
@@ -147,18 +147,13 @@ export class PurchaseOrderService {
   }
 
   async create(dto: CreatePurchaseOrderDto, userId?: string): Promise<PurchaseOrder> {
-    const entered = normalizePoNumber(dto.poNumber ?? dto.poCode);
-    if (entered) await this.assertPoNumberFree(entered, dto.companyId);
     // No warehouse chosen: take the one the linked requisition asked for.
     dto.warehouseId = dto.warehouseId?.trim()
       || (await requisitionWarehouseId(this.repo.manager, dto.requisitionId, dto.divisionId))
       || undefined;
     dto.divisionId = await this.resolveRequiredDivisionId(dto.divisionId, dto.warehouseId);
-    const poCode = entered || (await this.suggestPoNumber(dto.companyId, dto.divisionId));
-    if (!entered) await this.assertPoNumberFree(poCode, dto.companyId);
 
-    const { lines, purchaseType, divisionId, purchaseOrigin, poNumber: _poNumber, ...rest } = dto;
-    const restDto = { ...rest, poCode };
+    const { lines, purchaseType, divisionId, purchaseOrigin, poNumber: _poNumber, ...restDto } = dto;
     const origin = (purchaseOrigin || purchaseType || 'LOCAL').toUpperCase();
     if (origin === 'IMPORT' && !restDto.currencyCode) {
       throw new BadRequestException('Select the currency for an import purchase order.');
@@ -178,7 +173,12 @@ export class PurchaseOrderService {
       createdBy: userId || null,
       updatedBy: userId || null,
     });
-    const saved = await this.repo.save(po);
+    const saved = await saveNumbered(
+      this.repo.manager,
+      { type: 'PO', companyId: dto.companyId, divisionId: dto.divisionId },
+      dto.poNumber ?? dto.poCode,
+      (manager, poCode) => manager.save(PurchaseOrder, Object.assign(po, { poCode })),
+    );
 
     if (origin === 'IMPORT') {
       const initialLogs: Array<Partial<PurchaseOrderImportUpdate>> = [];

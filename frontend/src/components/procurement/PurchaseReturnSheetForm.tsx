@@ -32,7 +32,7 @@ export function PurchaseReturnSheetForm(props: Props) {
       <DivisionStoreFields form={form} onDivision={props.onDivision} divisions={props.divisions} stores={props.stores} storeRequired />
       <Form.Item name="returnCode" label="Return code"
         rules={[{ required: true, whitespace: true, message: 'Enter a return code.' }]}>
-        <Input placeholder="e.g. PRT-2026-0001" style={{ fontWeight: 700 }} />
+        <Input placeholder="e.g. PRET-SPD-20261225-0001" style={{ fontWeight: 700 }} />
       </Form.Item>
       <Form.Item name="supplierId" label="Supplier" rules={[{ required: true, message: 'Select a supplier.' }]}>
         <Select showSearch optionFilterProp="label" placeholder="Select a supplier" options={props.suppliers}

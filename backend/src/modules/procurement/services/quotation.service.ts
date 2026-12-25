@@ -15,7 +15,8 @@ import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../uti
 import { describeDbError } from '../utils/db-error.util';
 import { requisitionWarehouseId } from '../utils/requisition-warehouse.util';
 import { applySourcingTarget } from '../utils/sourcing-target.util';
-import { generateDivisionPoNumber, resolvePoDivisionId } from '../utils/po-number.util';
+import { assignDocumentNumber, saveNumbered } from '../utils/document-number.util';
+import { resolvePoDivisionId } from '../utils/po-number.util';
 
 const QUOTATION_OPEN = ['RECEIVED', 'EVALUATED'];
 
@@ -39,13 +40,6 @@ export class QuotationService {
   ) {}
 
   async create(dto: CreateQuotationDto, userId?: string): Promise<Quotation> {
-    const existing = await this.repo.findOne({
-      where: { quotationCode: dto.quotationCode, companyId: dto.companyId },
-    });
-    if (existing) {
-      throw new ConflictException(`Quotation code '${dto.quotationCode}' already exists`);
-    }
-
     const { lines, purchaseType, ...restDto } = dto;
     const computedSubtotal = (dto.lines || []).reduce((sum, l) => {
       const qty = Number(l.quantity || 0);
@@ -65,7 +59,12 @@ export class QuotationService {
       createdBy: userId || null,
       updatedBy: userId || null,
     });
-    const saved = await this.repo.save(quotation);
+    const saved = await saveNumbered(
+      this.repo.manager,
+      { type: 'QT', companyId: dto.companyId, divisionId: dto.divisionId, warehouseId: dto.warehouseId },
+      dto.quotationCode,
+      (manager, quotationCode) => manager.save(Quotation, Object.assign(quotation, { quotationCode })),
+    );
 
     if (dto.lines && dto.lines.length > 0) {
       for (const lineDto of dto.lines) {
@@ -474,9 +473,9 @@ export class QuotationService {
       if (incomplete) throw new BadRequestException(`Line ${incomplete.lineNumber} has no item or unit. Edit the quotation first.`);
       if (quotation.status !== 'SELECTED') await this.awardBid(manager, quotation, userId);
 
-      // Same PO-<DIV>-YYYY-XXXX numbering as a manually created PO.
+      // Same numbering as a manually created PO.
       const { warehouseId, divisionId } = await this.resolvePoTarget(manager, quotation, options?.warehouseId);
-      const poCode = await generateDivisionPoNumber(manager, quotation.companyId, divisionId);
+      const poCode = await assignDocumentNumber(manager, { type: 'PO', companyId: quotation.companyId, divisionId });
 
       let subtotal = 0;
       const lineValues = (quotation.lines || []).map((ql) => {

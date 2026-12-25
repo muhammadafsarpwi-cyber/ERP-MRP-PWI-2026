@@ -167,7 +167,8 @@ describe('PurchaseInvoiceService - three-way matching, GL clearing, FX, locks & 
 
   describe('create', () => {
     it('rejects a duplicate invoice code within the company', async () => {
-      repo.findOne.mockResolvedValue({ id: 'other' });
+      managerStub.query.mockImplementation(async (sql: string) =>
+        String(sql).includes('"codeUsed"') ? [{ last: 0, codeUsed: true, sequenceUsed: false }] : []);
       await expect(service.create({ companyId: COMPANY, invoiceCode: 'INV-001', poId: PO, supplierId: 's-1' } as any, COMPANY))
         .rejects.toBeInstanceOf(ConflictException);
     });

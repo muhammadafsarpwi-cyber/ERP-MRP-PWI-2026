@@ -11,6 +11,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
+import { useDocumentNumber } from '../../hooks/useDocumentNumber';
 import { apiErrorMessage, ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
@@ -73,6 +74,7 @@ const PurchaseReturnManagement: React.FC = () => {
   const [pageSize] = useState(20);
   const [lineItems, setLineItems] = useState<ERPLine[]>([]);
   const [companyId, setCompanyId] = useState('');
+  useDocumentNumber({ form, field: 'returnCode', type: 'PRET', active: modalVisible, companyId });
   const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
   const [divisions, setDivisions] = useState<DivisionOption[]>(DEFAULT_DIVISIONS);
   const [warehouses, setWarehouses] = useState<Array<{ id: string; warehouseCode: string; name: string; warehouseType?: string; divisionId?: string | null }>>([]);
@@ -139,16 +141,9 @@ const PurchaseReturnManagement: React.FC = () => {
 
   useEffect(() => { fetchData(page); }, [page, fetchData]);
 
-  const generateReturnCode = useCallback(() => {
-    const currentYear = new Date().getFullYear();
-    const nextSeq = (total || data.length || 0) + 1;
-    return `PRT-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
-  }, [total, data.length]);
-
   const handleCreate = () => {
     form.resetFields();
     form.setFieldsValue({
-      returnCode: generateReturnCode(),
       purchaseType: 'LOCAL',
       returnDate: dayjs(),
     });
@@ -284,8 +279,8 @@ const PurchaseReturnManagement: React.FC = () => {
           reason: l.itemName || l.itemCode,
         })),
       };
-      await apiService.post('/procurement/returns', payload);
-      message.success(`Purchase Return ${values.returnCode} created`);
+      const res = await apiService.post<{ data: { returnCode: string } }>('/procurement/returns', payload);
+      message.success(`Purchase Return ${res.data.returnCode} created`);
       setModalVisible(false);
       fetchData(page);
     } catch (error: any) {

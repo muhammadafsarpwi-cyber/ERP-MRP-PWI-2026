@@ -49,7 +49,7 @@ export function GoodsReceiptSheetForm(props: Props) {
       {props.onDivision && locationFields}
       <Form.Item name="receiptCode" label="Receipt code"
         rules={[{ required: true, whitespace: true, message: 'Enter a receipt code.' }]}>
-        <Input placeholder="e.g. CGR-2026-0001" style={{ fontWeight: 700 }} />
+        <Input placeholder="e.g. GRN-SPD-20261225-0024" style={{ fontWeight: 700 }} />
       </Form.Item>
       <Form.Item name="referenceKey" label="Purchase order / Requisition">
         <Select showSearch allowClear placeholder="Select a PO or PR to load its items" options={props.references}

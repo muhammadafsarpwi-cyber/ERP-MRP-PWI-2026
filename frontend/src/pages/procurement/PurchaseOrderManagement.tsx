@@ -441,7 +441,7 @@ const PurchaseOrderManagement: React.FC = () => {
     [requisitionsList, watchedDivisionId, requisitionBelongsToDivision],
   );
 
-  // PO Number: suggested from the division (PO-<DIV>-YYYY-XXXX) until the user edits it.
+  // PO Number: suggested from the division (PO-<DIV>-YYYYMMDD-NNNN) until the user edits it.
   const poNumberEditedRef = useRef(false);
   const poSuggestSeqRef = useRef(0);
   const [poNumberSuggesting, setPoNumberSuggesting] = useState(false);
@@ -1135,8 +1135,8 @@ const PurchaseOrderManagement: React.FC = () => {
     const seq = ++poSuggestSeqRef.current;
     const div = draft?.division.id === divisionId ? draft?.division : divisions.find((d) => d.id === divisionId);
     const prefix = div ? divisionPoPrefix(div.name, div.code) : '';
-    const year = dayjs().format('YYYY');
-    let suggested = prefix ? `PO-${prefix}-${year}-0001` : `PO-${year}-0001`;
+    const date = dayjs().format('YYYYMMDD');
+    let suggested = prefix ? `PO-${prefix}-${date}-0001` : `PO-${date}-0001`;
     setPoNumberSuggesting(true);
     try {
       const params = new URLSearchParams();

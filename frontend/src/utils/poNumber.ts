@@ -1,5 +1,5 @@
 /**
- * Division prefix for purchase order numbers (PO-<DIV>-YYYY-XXXX).
+ * Division prefix for purchase order numbers (PO-<DIV>-YYYYMMDD-NNNN).
  * Mirrors backend `po-number.util.ts`; the server's suggestion wins when available.
  */
 const KNOWN_DIVISION_PREFIXES: Array<{ match: RegExp; prefix: string }> = [

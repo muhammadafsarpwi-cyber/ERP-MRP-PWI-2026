@@ -1,5 +1,5 @@
 /**
- * Division-prefixed purchase order numbers: PO-<DIV>-YYYY-XXXX.
+ * Division prefix used in procurement document numbers (see document-number.util).
  *
  * Known divisions use a fixed, recognizable prefix. Any other division uses
  * the letter part of its division code (e.g. DIV-003-NB -> NB), or the
@@ -34,23 +34,7 @@ export function divisionPoPrefix(name?: string | null, code?: string | null): st
   return initials ? initials.slice(0, 6) : '';
 }
 
-/** "PO-SPD-2026-" (or "PO-2026-" when there is no division). */
-export function poNumberStem(divisionPrefix: string, year: number): string {
-  return divisionPrefix ? `PO-${divisionPrefix}-${year}-` : `PO-${year}-`;
-}
-
-/** Next number after the highest existing sequence that uses this stem. */
-export function nextPoNumber(stem: string, existingCodes: string[]): string {
-  let max = 0;
-  for (const code of existingCodes) {
-    if (!code || !code.toUpperCase().startsWith(stem.toUpperCase())) continue;
-    const tail = code.slice(stem.length);
-    if (/^\d+$/.test(tail)) max = Math.max(max, Number(tail));
-  }
-  return `${stem}${String(max + 1).padStart(4, '0')}`;
-}
-
-/** Trimmed, upper-case-insensitive comparable form of a user-entered PO number. */
+/** User-entered document number without stray spaces. */
 export function normalizePoNumber(value?: string | null): string {
   return String(value ?? '').trim().replace(/\s+/g, ' ');
 }
@@ -61,7 +45,7 @@ export interface PoNumberQueryable {
 }
 
 /**
- * Division of a new PO: the explicit division, otherwise the division of the
+ * Division of a new document: the explicit division, otherwise the division of the
  * target warehouse. Returns null when neither is known.
  */
 export async function resolvePoDivisionId(
@@ -78,36 +62,4 @@ export async function resolvePoDivisionId(
   } catch {
     return null;
   }
-}
-
-/**
- * The single PO number generator used by EVERY purchase-order creation path
- * (manual PO, quotation award, automated requisition conversion):
- * `PO-<DIV>-YYYY-XXXX`, or `PO-YYYY-XXXX` when the PO has no division.
- *
- * Inside a transaction it takes a transaction-scoped advisory lock on the
- * company + stem, so two concurrent conversions cannot receive the same number.
- */
-export async function generateDivisionPoNumber(
-  db: PoNumberQueryable,
-  companyId: string,
-  divisionId?: string | null,
-  year = new Date().getFullYear(),
-): Promise<string> {
-  let prefix = '';
-  if (divisionId) {
-    const rows: any[] = await db
-      .query('SELECT name, division_code FROM divisions WHERE id = $1 LIMIT 1', [divisionId])
-      .catch(() => []);
-    if (rows?.[0]) prefix = divisionPoPrefix(rows[0].name, rows[0].division_code);
-  }
-  const stem = poNumberStem(prefix, year);
-  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`po-number:${companyId}:${stem.toUpperCase()}`]).catch(() => undefined);
-  const rows: any[] = await db
-    .query('SELECT po_code FROM purchase_orders WHERE company_id = $1 AND UPPER(po_code) LIKE $2', [
-      companyId,
-      `${stem.toUpperCase()}%`,
-    ])
-    .catch(() => []);
-  return nextPoNumber(stem, (rows || []).map((r) => String(r.po_code)));
 }

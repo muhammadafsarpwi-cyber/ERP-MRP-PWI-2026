@@ -1,5 +1,5 @@
 import {
-  Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Logger,
+  Injectable, NotFoundException, BadRequestException, ForbiddenException, Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, EntityManager } from 'typeorm';
@@ -12,6 +12,7 @@ import { FinanceAutoPostingService } from '../../finance/services/finance-auto-p
 import { normalizeCurrency, requireExchangeRate, round2, round4, toBase } from '../utils/procurement-fx.util';
 import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
+import { saveNumbered } from '../utils/document-number.util';
 
 /** Exact three-way matching uses no arbitrary tolerance. */
 const MATCH_EPSILON = 0.01;
@@ -299,20 +300,14 @@ export class PurchaseInvoiceService {
     if (dto.companyId !== companyId) {
       throw new ForbiddenException('Company ID is outside your organization scope');
     }
-    const existing = await this.repo.findOne({
-      where: { invoiceCode: dto.invoiceCode, companyId },
-    });
-    if (existing) {
-      throw new ConflictException(`Invoice code '${dto.invoiceCode}' already exists`);
-    }
-
     const po = await this.poRepo.findOne({ where: { id: dto.poId, companyId } });
     if (!po) throw new NotFoundException(`Purchase order with ID '${dto.poId}' not found in this company`);
 
     // Header + lines + matching status are written in ONE transaction. Line
     // validation runs BEFORE anything is persisted, so a rejected invoice can
     // never leave an orphan, line-less DRAFT header behind.
-    const savedId = await this.repo.manager.transaction(async (manager: EntityManager) => {
+    const number = { type: 'INV' as const, companyId, divisionId: po.divisionId, warehouseId: po.warehouseId, date: dto.invoiceDate };
+    const savedId = await saveNumbered(this.repo.manager, number, dto.invoiceCode, async (manager: EntityManager, invoiceCode) => {
       const invRepo = manager.getRepository(PurchaseInvoice);
       const invLineRepo = manager.getRepository(PurchaseInvoiceLine);
 
@@ -323,6 +318,7 @@ export class PurchaseInvoiceService {
       const currencyCode = normalizeCurrency(dto.currencyCode || po.currencyCode);
       const invoice = invRepo.create({
         ...dto,
+        invoiceCode,
         companyId,
         currencyCode,
         exchangeRate: Number(dto.exchangeRate) > 0 ? Number(dto.exchangeRate) : (po.exchangeRate ?? null),

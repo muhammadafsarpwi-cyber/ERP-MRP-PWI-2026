@@ -10,6 +10,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import apiService from '../../services/api';
+import { useDocumentNumber } from '../../hooks/useDocumentNumber';
 import { apiErrorMessage, ProcurementAdminActions, ProcurementDocActions, useConfirmedAction } from '../../components/procurement/procurementActions';
 import { SheetCancelButton } from '../../components/procurement/SheetCloseGuard';
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
@@ -96,6 +97,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
   const [paymentInvoice, setPaymentInvoice] = useState<PurchaseInvoice | null>(null);
   const [paymentForm] = Form.useForm();
   const [companyId, setCompanyId] = useState('');
+  useDocumentNumber({ form, field: 'invoiceCode', type: 'INV', active: modalVisible, companyId, dateField: 'invoiceDate' });
   const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
   const [divisions, setDivisions] = useState<DivisionOption[]>(DEFAULT_DIVISIONS);
   const [purchaseOrders, setPurchaseOrders] = useState<any[]>([]);
@@ -159,12 +161,6 @@ const PurchaseInvoiceManagement: React.FC = () => {
   }, [search, filterStatus, pageSize, message]);
 
   useEffect(() => { fetchData(page); }, [page, fetchData]);
-
-  const generateInvoiceCode = useCallback(() => {
-    const currentYear = new Date().getFullYear();
-    const nextSeq = (total || data.length || 0) + 1;
-    return `PINV-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
-  }, [total, data.length]);
 
   const syncSubtotalFromLines = (lines: InvoiceLineRow[]) => {
     const sum = lines.reduce((acc, r) => acc + Number(r.invoicedQty || 0) * Number(r.unitPrice || 0), 0);
@@ -299,7 +295,6 @@ const PurchaseInvoiceManagement: React.FC = () => {
     setInvoiceLines([]);
     setSourceLines([]);
     form.setFieldsValue({
-      invoiceCode: generateInvoiceCode(),
       companyId,
       currencyCode: 'PKR',
       purchaseType: 'LOCAL',
@@ -314,7 +309,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
     try {
       const values = await form.validateFields();
       setSubmitting(true);
-      await apiService.post('/procurement/invoices', {
+      const res = await apiService.post<{ data: { invoiceCode: string } }>('/procurement/invoices', {
         ...values,
         warehouseId: undefined, // Stock check only; an invoice has no warehouse.
         invoiceDate: values.invoiceDate?.format('YYYY-MM-DD'),
@@ -334,7 +329,7 @@ const PurchaseInvoiceManagement: React.FC = () => {
             }))
           : undefined,
       });
-      message.success(`Purchase Invoice ${values.invoiceCode} created`);
+      message.success(`Purchase Invoice ${res.data.invoiceCode} created`);
       setModalVisible(false);
       fetchData(page);
     } catch (error: any) {

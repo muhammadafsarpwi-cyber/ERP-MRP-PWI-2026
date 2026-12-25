@@ -70,7 +70,7 @@ export class PurchaseOrderController {
   @Get('next-number')
   @UseGuards(PermissionGuard)
   @RequirePermission('procurement.order.view')
-  @ApiOperation({ summary: 'Suggested division-prefixed PO number (PO-<DIV>-YYYY-XXXX)' })
+  @ApiOperation({ summary: 'Suggested division-prefixed PO number (PO-<DIV>-YYYYMMDD-NNNN)' })
   async nextNumber(@Req() req: any, @Query('divisionId') divisionId?: string, @Query('companyId') companyId?: string) {
     const scopedCompanyId = resolveScopedCompanyId(req, companyId);
     const poNumber = await this.service.suggestPoNumber(scopedCompanyId, divisionId || null);

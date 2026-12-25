@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger, Optional } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { PurchaseReturn, PurchaseReturnLine, PurchaseOrder, PurchaseOrderLine, GoodsReceipt } from '../entities';
@@ -10,6 +10,7 @@ import { Item, UomConversion } from '../../item/entities';
 import { normalizeCurrency, requireExchangeRate, round2, round4 } from '../utils/procurement-fx.util';
 import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
+import { saveNumbered } from '../utils/document-number.util';
 
 const RETURN_REFERENCE_TYPE = 'PURCHASE_RETURN';
 const QTY_EPSILON = 0.000001;
@@ -30,12 +31,6 @@ export class PurchaseReturnService {
   ) { }
 
   async create(dto: CreatePurchaseReturnDto, userId?: string): Promise<PurchaseReturn> {
-    const existing = await this.repo.findOne({
-      where: { returnCode: dto.returnCode, companyId: dto.companyId },
-    });
-    if (existing) {
-      throw new ConflictException(`Return code '${dto.returnCode}' already exists`);
-    }
     for (const l of dto.lines || []) {
       if (!(Number(l.quantity) > 0)) {
         throw new BadRequestException('Every return line needs a quantity greater than zero.');
@@ -56,7 +51,12 @@ export class PurchaseReturnService {
       createdBy: userId || null,
       updatedBy: userId || null,
     });
-    const saved = await this.repo.save(purchaseReturn);
+    const saved = await saveNumbered(
+      this.repo.manager,
+      { type: 'PRET', companyId: dto.companyId, warehouseId: dto.warehouseId },
+      dto.returnCode,
+      (manager, returnCode) => manager.save(PurchaseReturn, Object.assign(purchaseReturn, { returnCode })),
+    );
 
     if (dto.lines && dto.lines.length > 0) {
       for (const lineDto of dto.lines) {

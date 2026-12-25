@@ -78,7 +78,7 @@ export function PurchaseRequisitionSheetForm({ form, divisions, warehouses, depa
         </Form.Item>
         <Form.Item name="requisitionCode" label="Requisition code"
           rules={[{ required: true, whitespace: true, message: 'Enter a requisition code.' }]}>
-          <Input placeholder="e.g. PR-2026-0001" style={{ fontWeight: 700 }} />
+          <Input placeholder="e.g. PR-SPD-20261225-0046" style={{ fontWeight: 700 }} />
         </Form.Item>
         <Form.Item name="title" label="Title / Subject"><Input placeholder="e.g. Monthly wire drawing lubricants" /></Form.Item>
         <Form.Item name="purchaseType" label="Origin" initialValue="LOCAL">

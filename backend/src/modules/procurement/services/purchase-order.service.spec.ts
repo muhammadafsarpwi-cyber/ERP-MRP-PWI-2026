@@ -48,6 +48,8 @@ describe('PurchaseOrderService - totals & import stage', () => {
       manager: {
         query: jest.fn().mockResolvedValue([]),
         findOne: jest.fn().mockResolvedValue(null),
+        save: jest.fn((_entity: any, po: any) => repo.save(po)),
+        transaction: jest.fn(async (run: any) => run(repo.manager)),
       },
     };
     const lineRepo: any = {
@@ -135,16 +137,18 @@ describe('PurchaseOrderService - totals & import stage', () => {
     it('create() accepts a custom PO Number, trimming whitespace', async () => {
       const { service, repo } = makeService({});
       await service.create({ companyId: 'c-1', divisionId: 'd-1', poNumber: '  PO-SPD-2026-0042  ', supplierId: 's-1' } as any);
-      expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ poCode: 'PO-SPD-2026-0042' }));
+      expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({ poCode: 'PO-SPD-2026-0042' }));
       expect(repo.create.mock.calls[0][0]).not.toHaveProperty('poNumber');
     });
 
     it('create() rejects a PO Number already used in the same company', async () => {
       const { service, repo } = makeService({});
-      repo.duplicate = { id: 'po-other', poCode: 'PO-SPD-2026-0042' };
+      repo.manager.query.mockImplementation(async (sql: string) =>
+        sql.includes('FROM purchase_orders') ? [{ last: 0, codeUsed: true, sequenceUsed: false }] : [],
+      );
       await expect(
-        service.create({ companyId: 'c-1', poNumber: 'PO-SPD-2026-0042', supplierId: 's-1' } as any),
-      ).rejects.toThrow(/already used by another purchase order in this company/);
+        service.create({ companyId: 'c-1', divisionId: 'd-1', poNumber: 'PO-SPECIAL', supplierId: 's-1' } as any),
+      ).rejects.toThrow(/already in use/);
       expect(repo.save).not.toHaveBeenCalled();
     });
 
@@ -152,12 +156,11 @@ describe('PurchaseOrderService - totals & import stage', () => {
       const { service, repo } = makeService({});
       repo.manager.query.mockImplementation(async (sql: string) => {
         if (sql.includes('FROM divisions')) return [{ name: 'Spoke Division', division_code: 'DIV-001-SPI' }];
-        if (sql.includes('FROM purchase_orders')) return [{ po_code: 'PO-SPD-2026-0007' }, { po_code: 'PO-SPD-2026-0003' }];
+        if (sql.includes('FROM purchase_orders')) return [{ last: 7, codeUsed: false, sequenceUsed: false }];
         return [];
       });
       await service.create({ companyId: 'c-1', divisionId: 'd-1', supplierId: 's-1' } as any);
-      const year = new Date().getFullYear();
-      expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ poCode: `PO-SPD-${year}-${year === 2026 ? '0008' : '0001'}` }));
+      expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({ poCode: expect.stringMatching(/^PO-SPD-\d{8}-0008$/) }));
     });
 
     it('update() rejects changing to a PO Number used by another order', async () => {

@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { RequestForQuotation, RfqLine, RfqSupplier } from '../entities';
@@ -6,6 +6,7 @@ import { CreateRfqDto, RfqFilterDto } from '../dto';
 import { SOURCING_DIVISION_WAREHOUSE_SQL } from '../../../database/migrations/1843000000000-SourcingDivisionWarehouse';
 import { SOURCING_STATUS_CHECK_SQL } from '../utils/sourcing-status.util';
 import { applySourcingTarget } from '../utils/sourcing-target.util';
+import { saveNumbered } from '../utils/document-number.util';
 import { ProcurementActorContext, assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
 
 @Injectable()
@@ -52,13 +53,6 @@ export class RfqService implements OnModuleInit {
   }
 
   async create(dto: CreateRfqDto, userId?: string): Promise<RequestForQuotation> {
-    const existing = await this.repo.findOne({
-      where: { rfqCode: dto.rfqCode, companyId: dto.companyId },
-    });
-    if (existing) {
-      throw new ConflictException(`RFQ code '${dto.rfqCode}' already exists`);
-    }
-
     const supplierIds = Array.from(
       new Set([
         ...(Array.isArray(dto.supplierIds) ? dto.supplierIds.filter(Boolean) : []),
@@ -77,7 +71,12 @@ export class RfqService implements OnModuleInit {
       createdBy: userId || null,
       updatedBy: userId || null,
     });
-    const saved = await this.repo.save(rfq);
+    const saved = await saveNumbered(
+      this.repo.manager,
+      { type: 'RFQ', companyId: dto.companyId, divisionId: dto.divisionId, warehouseId: dto.warehouseId },
+      dto.rfqCode,
+      (manager, rfqCode) => manager.save(RequestForQuotation, Object.assign(rfq, { rfqCode })),
+    );
 
     for (const sId of supplierIds) {
       const rs = this.rfqSupplierRepo.create({

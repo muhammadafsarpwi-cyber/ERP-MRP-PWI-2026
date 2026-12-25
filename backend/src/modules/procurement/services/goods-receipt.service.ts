@@ -18,6 +18,7 @@ import {
 } from '../utils/procurement-fx.util';
 import { derivePoReceiptStatus } from '../utils/po-receipt-sync.util';
 import { assertAdmin, auditAdminOverride } from '../utils/procurement-actor.util';
+import { saveNumbered } from '../utils/document-number.util';
 import {
   AdminAuditActor,
   extractAuditActor,
@@ -231,13 +232,6 @@ export class GoodsReceiptService {
     userId?: string,
     ctx?: GrnOverrideContext,
   ): Promise<GoodsReceipt> {
-    const existing = await this.repo.findOne({
-      where: { receiptCode: dto.receiptCode, companyId: dto.companyId },
-    });
-    if (existing) {
-      throw new ConflictException(`Receipt code '${dto.receiptCode}' already exists`);
-    }
-
     const { divisionId, purchaseType, lines, poId, ...restDto } = dto;
 
     // Combine division, origin, and user notes
@@ -263,7 +257,12 @@ export class GoodsReceiptService {
       createdBy: userId || null,
       updatedBy: userId || null,
     });
-    const saved = await this.repo.save(receipt);
+    const saved = await saveNumbered(
+      this.repo.manager,
+      { type: 'GRN', companyId: dto.companyId, divisionId, warehouseId: dto.warehouseId },
+      dto.receiptCode,
+      (manager, receiptCode) => manager.save(GoodsReceipt, Object.assign(receipt, { receiptCode })),
+    );
 
     if (lines && lines.length > 0) {
       for (const lineDto of lines) {

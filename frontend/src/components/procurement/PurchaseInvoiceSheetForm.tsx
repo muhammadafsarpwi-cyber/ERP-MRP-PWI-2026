@@ -101,7 +101,7 @@ export function PurchaseInvoiceSheetForm(props: Props) {
         storeNote="Used for the stock check only. An invoice does not move stock." />
       <Form.Item name="invoiceCode" label="Invoice code"
         rules={[{ required: true, whitespace: true, message: 'Enter an invoice code.' }]}>
-        <Input placeholder="e.g. PINV-2026-0001" style={{ fontWeight: 700 }} />
+        <Input placeholder="e.g. INV-SPD-20261225-0001" style={{ fontWeight: 700 }} />
       </Form.Item>
       <Form.Item name="supplierInvoiceNumber" label="Supplier bill number"
         rules={[{ required: true, whitespace: true, message: 'Enter the supplier bill number.' }]}>
