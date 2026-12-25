@@ -1,7 +1,7 @@
 import React from 'react';
 import { EmptyState, SectionCard, SkeletonChart } from './dashboardShared';
 import { fmtFigure, fmtInt, fmtPct, ThinBar, toneClass } from './dashboardHomeUi';
-import { productionByUnit, productionRows, sumKg } from './productionUnits';
+import { productionByUnit, productionRows } from './productionUnits';
 import type { ProductionSummary } from '../../services/dashboardService';
 
 interface AchievementCardProps {
@@ -21,7 +21,7 @@ const AchievementCard: React.FC<AchievementCardProps> = ({ data, loading }) => {
     );
   }
 
-  const rejectionKg = sumKg(productionRows(data).map(row => row.rejectedKg));
+  const rejectionKg = productionRows(data).reduce((sum, row) => sum + row.rejectedKg, 0);
   const running = Number(data.summary.totalRunningHours) || 0;
   const downtime = Number(data.summary.totalDowntimeHours) || 0;
 
@@ -38,7 +38,7 @@ const AchievementCard: React.FC<AchievementCardProps> = ({ data, loading }) => {
           </div>
         ))}
         <dl className="dh-list">
-          <div><dt>Part Rejection</dt><dd>{rejectionKg == null ? 'Unavailable' : `${fmtFigure(rejectionKg)} KG`}</dd></div>
+          <div><dt>Part Rejection</dt><dd>{fmtFigure(rejectionKg)} KG</dd></div>
           <div><dt>Cutting Scrap</dt><dd>{fmtFigure(data.summary.processCuttingScrap ?? 0)} KG</dd></div>
           <div title={`${fmtFigure(running)} h running, ${fmtFigure(downtime)} h down`}>
             <dt>Running Time</dt>

@@ -4,7 +4,7 @@ import { MoreOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { SectionCard, SkeletonRows, EmptyState } from './dashboardShared';
 import { fmtFigure, fmtInt, fmtPct, ReportActions, ThinBar, toneClass, type ReportScope } from './dashboardHomeUi';
-import { departmentUnit, rejectedQuantity, rejectionKg, isSpokeScope, isStoreDepartment, SPOKE_DIVISION_ID } from './productionUnits';
+import { departmentUnit, isSpokeScope, isStoreDepartment, SPOKE_DIVISION_ID } from './productionUnits';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
 import type { ProductionSummary } from '../../services/dashboardService';
 import { hasRawWord, isRawMaterialName } from '../../utils/rawMaterialName';
@@ -27,17 +27,17 @@ interface ScorecardDeptRow {
   reportingUom: string;
   secondaryUom: string;
   enableConversionBridge: boolean;
-  targetKg: number | null;
-  outputM: number | null;
-  targetM: number | null;
+  avgWeightPerMeter: number;
+  avgWeightPerPiece: number;
   target: number;
   actual: number;
   actualPcs: number;
-  actualKg: number | null;
+  actualKg: number;
   scrapPcs: number;
   scrapPcsPct: number;
-  scrapKg: number | null;
-  scrapKgPct: number | null;
+  scrapKg: number;
+  scrapKgPct: number;
+  scrapPct: number;
   runningHours: number;
   downHours: number;
   totalHours: number;
@@ -64,17 +64,15 @@ const isMetres = (uom: string): boolean => METRE_UOMS.includes((uom || '').toUpp
 const isKilograms = (uom: string): boolean => (uom || '').toUpperCase() === 'KG';
 
 /** Quantity in the department's reporting unit, with its second unit when the master defines one. */
-function toUnitFigure(qty: number, d: ScorecardDeptRow, target = false): UnitFigure {
+function toUnitFigure(qty: number, d: ScorecardDeptRow): UnitFigure {
   const reporting = (d.reportingUom || 'PCS').toUpperCase();
   const secondary = (d.secondaryUom || 'NONE').toUpperCase();
   if (reporting === 'GRS') return { value: qty / 144, unit: 'GRS', also: `${fmtInt(qty)} PCS` };
   if (isKilograms(reporting)) {
-    const metres = target ? d.targetM : d.outputM;
-    return { value: qty, unit: 'KG', also: isMetres(secondary) ? (metres == null ? 'M unavailable' : `${fmtFigure(metres, 2)} M`) : undefined };
+    return { value: qty, unit: 'KG', also: isMetres(secondary) ? `${fmtInt(qty / d.avgWeightPerMeter)} M` : undefined };
   }
   if (isMetres(reporting)) {
-    const kg = target ? d.targetKg : d.actualKg;
-    return { value: qty, unit: 'M', also: isKilograms(secondary) ? (kg == null ? 'KG unavailable' : `${fmtFigure(kg, 2)} KG`) : undefined };
+    return { value: qty, unit: 'M', also: isKilograms(secondary) ? `${fmtFigure(qty * d.avgWeightPerMeter)} KG` : undefined };
   }
   return { value: qty, unit: reporting };
 }
@@ -106,18 +104,43 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
         secondaryUom = 'NONE';
       }
       const enableConversionBridge = Boolean(d.enableConversionBridge);
+      const avgWeightPerMeter = Number(d.avgWeightPerMeter) || 0.035;
+      const avgWeightPerPiece = Number(d.avgWeightPerPiece) || 0.008;
+
       const target = Number(d.targetQuantity || 0);
       const actual = Number(d.actualQuantity || 0);
-      const unit = departmentUnit(d);
-      if (!isStoreDepartment(name) && !(unit === 'PCS' && reportingUom === 'GRS')) reportingUom = unit;
+
+      // Cable Packing is set up in PCS but records metres.
+      if (reportingUom.toUpperCase() === 'PCS') reportingUom = departmentUnit(d);
       const isWeightBased = isKilograms(reportingUom);
+      const unitWeight = isMetres(reportingUom) ? avgWeightPerMeter : avgWeightPerPiece;
+
+      // ── Good Production in PCS and KG ──
       const actualPcs = isWeightBased ? 0 : actual;
-      const actualKg = isWeightBased ? actual : actual ? d.outputKg ?? null : 0;
-      const scrapPcs = isWeightBased ? 0 : rejectedQuantity(d);
-      const scrapPcsPct = actualPcs > 0 ? 100 * scrapPcs / actualPcs : 0;
-      const rejected = isWeightBased ? Number(d.scrapQuantity || 0) : rejectionKg(d);
-      const scrapKg = rejected == null ? null : rejected + Number(d.processCuttingScrap ?? d.processScrapKg ?? 0);
-      const scrapKgPct = actualKg == null || scrapKg == null ? null : actualKg > 0 ? 100 * scrapKg / actualKg : 0;
+      const actualKg = isWeightBased
+        ? actual
+        : Math.round(actual * unitWeight * 10) / 10;
+
+      // ── Scrap / Rejection in PCS ──
+      const scrapPcs = isWeightBased
+        ? 0
+        : Math.round(Number(d.productRejectionPieces ?? d.productRejection ?? d.scrapQuantity ?? 0));
+      // Rejection % strictly calculated against production PCS
+      const scrapPcsPct = actualPcs > 0 ? Math.round((scrapPcs / actualPcs) * 10000) / 100 : 0.0;
+
+      // ── Scrap / Rejection in KG ──
+      let scrapKg = 0;
+      if (isWeightBased) {
+        scrapKg = Math.round(Number(d.scrapQuantity || 0) * 10) / 10;
+      } else {
+        const procCuttingScrap = Number(d.processCuttingScrap ?? d.processScrapKg ?? 0);
+        const partRejKg = isMetres(reportingUom)
+          ? scrapPcs * unitWeight
+          : Number(d.productRejectionKg ?? (scrapPcs * unitWeight));
+        scrapKg = Math.round((procCuttingScrap + partRejKg) * 10) / 10;
+      }
+      // Scrap % strictly calculated against production KG
+      const scrapKgPct = actualKg > 0 ? Math.round((scrapKg / actualKg) * 10000) / 100 : 0.0;
 
       const runningHours = Math.round(Number(d.runningHours || 0) * 10) / 10;
       const downHours = Math.round(Number(d.downtimeHours || 0) * 10) / 10;
@@ -134,9 +157,8 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
         reportingUom,
         secondaryUom,
         enableConversionBridge,
-        outputM: actual ? d.outputM ?? null : 0,
-        targetM: target ? d.targetM ?? null : 0,
-        targetKg: target ? d.targetKg ?? null : 0,
+        avgWeightPerMeter,
+        avgWeightPerPiece,
         target,
         actual,
         actualPcs,
@@ -145,6 +167,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
         scrapPcsPct,
         scrapKg,
         scrapKgPct,
+        scrapPct: isWeightBased ? scrapKgPct : scrapPcsPct,
         runningHours,
         downHours,
         totalHours,
@@ -177,7 +200,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
         });
 
         if (match) {
-          resultRows.push(...rawDepts.filter(d => d.departmentId === match.departmentId).map(mapRow));
+          resultRows.push(mapRow(match));
         } else {
           resultRows.push(
             mapRow({
@@ -222,8 +245,10 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
     }
     const rest = [...rawDepts].sort((x, y) => stageRank(x.departmentName || '') - stageRank(y.departmentName || ''));
     for (const d of rest) {
-      const row = mapRow(d);
-      if (!resultRows.some(r => r.id === row.id && r.reportingUom === row.reportingUom)) resultRows.push(row);
+      const alreadyIn = resultRows.some((r) => r.id === d.departmentId);
+      if (!alreadyIn) {
+        resultRows.push(mapRow(d));
+      }
     }
     return resultRows;
   }, [data, divisionId, divisionCode]);
@@ -255,18 +280,18 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
         { title: 'Achievement', format: 'pct' as const },
         { title: 'Rejected Qty', format: 'qty' as const },
         { title: 'Rejected Unit' },
-        { title: 'Scrap (KG)', format: 'qty' as const, total: rows.every(r => r.scrapKg != null) ? 'sum' as const : undefined },
+        { title: 'Scrap (KG)', format: 'qty' as const, total: 'sum' as const },
         { title: 'Running (h)', format: 'qty' as const, total: 'sum' as const },
         { title: 'Down (h)', format: 'qty' as const, total: 'sum' as const },
         { title: 'Overtime (h)', format: 'qty' as const, total: 'sum' as const },
       ],
       rows: rows.map((d) => {
-        const target = toUnitFigure(d.target, d, true);
+        const target = toUnitFigure(d.target, d);
         const weighed = isKilograms(d.reportingUom);
         return [
           d.name, target.unit, target.value, toUnitFigure(d.actual, d).value, d.target > 0 ? d.eff : '',
           weighed ? '' : d.scrapPcs, weighed ? '' : isMetres(d.reportingUom) ? 'M' : 'PCS',
-          d.scrapKg ?? 'Unavailable', d.runningHours, d.downHours, d.otHours,
+          d.scrapKg, d.runningHours, d.downHours, d.otHours,
         ];
       }),
     });
@@ -319,12 +344,12 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
                 const weighed = isKilograms(d.reportingUom);
                 const actions = shortcuts(d);
                 return (
-                  <tr key={`${d.id}:${d.reportingUom}`}>
+                  <tr key={d.id}>
                     <td className="dh-stage">
                       <span className="dh-strong">{d.name}</span>
                       {d.poCode && <small className="dh-sub">PO {d.poCode}</small>}
                     </td>
-                    {quantity(toUnitFigure(d.target, d, true))}
+                    {quantity(toUnitFigure(d.target, d))}
                     {quantity(
                       {
                         ...toUnitFigure(d.actual, d),
@@ -339,16 +364,14 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
                     <td className="is-num dh-dept-metric">
                       {weighed ? '—' : (
                         <>
-                          {fmtFigure(d.scrapPcs, 2)} <small>{isMetres(d.reportingUom) ? 'M' : 'PCS'}</small>
+                          {fmtInt(d.scrapPcs)} <small>{isMetres(d.reportingUom) ? 'M' : 'PCS'}</small>
                           <small className="dh-sub">{fmtFigure(d.scrapPcsPct, 2)}%</small>
                         </>
                       )}
                     </td>
                     <td className="is-num dh-dept-metric" title={isStoreDepartment(d.name) ? 'Returned to supplier' : undefined}>
-                      {d.scrapKg == null ? 'Unavailable' : <>{fmtFigure(d.scrapKg, 2)} <small>KG</small></>}
-                      {d.scrapKg != null && (
-                        <small className="dh-sub">{d.scrapKgPct == null ? 'Unavailable' : `${fmtFigure(d.scrapKgPct, 2)}%`}{isStoreDepartment(d.name) ? ' returned' : ''}</small>
-                      )}
+                      {fmtFigure(d.scrapKg)} <small>KG</small>
+                      <small className="dh-sub">{fmtFigure(d.scrapKgPct, 2)}%{isStoreDepartment(d.name) ? ' returned' : ''}</small>
                     </td>
                     <td className="is-num dh-dept-metric">
                       {fmtFigure(d.runningHours)} / {fmtFigure(d.downHours)} <small>h</small>

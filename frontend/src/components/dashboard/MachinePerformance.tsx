@@ -43,9 +43,9 @@ const MachinePerformance: React.FC<MachinePerformanceProps> = ({ items, unitByDe
         <ul className={`dh-rows${topCount > 8 ? ' dh-rows--scroll' : ''}`}>
           {ranked.map((m) => {
             const pct = Number.isFinite(m.avgAchievement) ? m.avgAchievement : 0;
-            const unit = m.recordedUom ?? unitByDepartment?.get(m.departmentName ?? '') ?? '';
+            const unit = unitByDepartment?.get(m.departmentName ?? '') ?? '';
             return (
-              <li key={`${m.id}:${unit}`}>
+              <li key={m.id}>
                 <button type="button" className="dh-row dh-row--machine" title={m.machineName} onClick={() => nav('/production/machines')}>
                   <span className="dh-row__main">
                     <strong>{m.machineCode}</strong>

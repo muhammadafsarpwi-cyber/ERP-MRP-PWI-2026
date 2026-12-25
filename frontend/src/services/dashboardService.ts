@@ -64,11 +64,9 @@ export interface ProductionSummary {
     totalScrap: number;
     productRejection?: number;
     productRejectionPieces?: number;
-    productRejectionKg?: number | null;
-    outputKg?: number | null;
-    legacyScrapKg?: number;
+    productRejectionKg?: number;
     processCuttingScrap?: number;
-    /** Target and actual per physical unit. Scalar totals apply only to single-unit scopes. */
+    /** Target and actual per physical unit. `totalTarget` and `totalActual` mix units: do not display them. */
     byUom?: Partial<Record<'PCS' | 'M' | 'KG', { target: number; actual: number; departments: number }>>;
     totalRunningHours: number;
     totalDowntimeHours: number;
@@ -85,14 +83,9 @@ export interface ProductionSummary {
     processScrapKg?: number;
     productRejection?: number;
     productRejectionPieces?: number;
-    productRejectionKg?: number | null;
-    outputKg?: number | null;
-    legacyScrapKg?: number;
+    productRejectionKg?: number;
     processCuttingScrap?: number;
-    targetKg?: number | null;
-    outputM?: number | null;
-    targetM?: number | null;
-    totalScrapKg?: number | null;
+    totalScrapKg?: number;
     runningHours: number;
     downtimeHours: number;
     overtimeHours?: number;
@@ -116,8 +109,7 @@ export interface ProductionTrendDay {
   actualQuantity: number;
   scrapQuantity: number;
   scrapPieces?: number;
-  scrapKg?: number | null;
-  legacyScrapKg?: number;
+  scrapKg?: number;
   runningHours: number;
   downtimeHours: number;
   achievementPercentage: number;
@@ -126,8 +118,6 @@ export interface ProductionTrendDay {
 }
 
 export interface MachinePerformanceItem {
-  recordedUom?: string;
-  legacyScrapKg?: number;
   id: string;
   machineCode: string;
   machineName: string;

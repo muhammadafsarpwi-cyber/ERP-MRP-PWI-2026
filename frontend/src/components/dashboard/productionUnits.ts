@@ -9,6 +9,8 @@ export const PRODUCTION_UNITS: ProductionUnit[] = ['PCS', 'M', 'KG'];
 export const SPOKE_DIVISION_ID = 'd1000000-0000-0000-0000-000000000001';
 
 const METRE_UOMS = ['M', 'MTR', 'METER', 'METRE'];
+/** Fallback piece weight used across the production reports, in KG. */
+const DEFAULT_PIECE_KG = 0.008;
 
 export const isSpokeScope = (divisionId?: string, divisionCode?: string): boolean => {
   const code = (divisionCode ?? '').toUpperCase();
@@ -24,9 +26,9 @@ export const departmentUnit = (
   d: Pick<ProductionDepartment, 'reportingUom' | 'recordedUom' | 'departmentName'>,
 ): ProductionUnit => {
   const master = (d.reportingUom ?? 'PCS').toUpperCase();
+  if (master === 'GRS') return 'PCS';
   const recorded = (d.recordedUom ?? '').toUpperCase() as ProductionUnit;
   if (PRODUCTION_UNITS.includes(recorded)) return recorded;
-  if (master === 'GRS') return 'PCS';
   if (master === 'KG') return 'KG';
   // Spiral, PVC and both cable packing stages run in metres even before their first entry.
   const rank = stageRank(d.departmentName ?? '');
@@ -72,41 +74,23 @@ export interface ProductionRow {
   pct: number;
   /** Rejected quantity in `unit`. */
   rejected: number;
-  rejectedKg: number | null;
+  rejectedKg: number;
   cuttingKg: number;
   entries: number;
 }
 
-/** A missing weight must not be silently skipped or treated as zero. */
-export const sumKg = (weights: (number | null | undefined)[]): number | null =>
-  weights.reduce<number | null>((sum, w) =>
-    sum == null || w == null || !Number.isFinite(w) ? null : sum + w, 0);
-
-export const rejectedQuantity = (d: ProductionDepartment): number =>
-  Number(d.scrapQuantity ?? d.productRejection ?? d.productRejectionPieces ?? 0);
-
-export const rejectionKg = (d: ProductionDepartment): number | null => {
-  const qty = rejectedQuantity(d);
-  if (!qty || departmentUnit(d) === 'KG') return qty;
-  return d.outputKg === undefined ? null : d.productRejectionKg ?? null;
-};
-
-export const lossMetrics = (data: ProductionSummary, units = productionByUnit(data)) => {
-  const departments = data.departments.filter(d => !isStoreDepartment(d.departmentName));
-  const losses = PRODUCTION_UNITS.map(unit => {
-    const rows = departments.filter(d => departmentUnit(d) === unit);
-    const actual = units.find(u => u.unit === unit)?.actual ?? 0;
-    const rejected = rows.reduce((sum, d) => sum + rejectedQuantity(d), 0);
-    return { unit, actual, rejected, rejectedKg: sumKg(rows.map(rejectionKg)) };
-  }).filter(row => row.rejected > 0 || units.some(u => u.unit === row.unit));
-  return { losses, outputKg: data.summary.outputKg ?? null };
+/** Weight of rejected parts: per piece for pieces, per metre for metres. */
+const rejectionKg = (d: ProductionDepartment, unit: ProductionUnit, rejected: number): number => {
+  if (unit === 'KG') return rejected;
+  if (unit === 'M') return rejected * (Number(d.avgWeightPerMeter) || 0);
+  return Number(d.productRejectionKg ?? rejected * (Number(d.avgWeightPerPiece) || DEFAULT_PIECE_KG)) || 0;
 };
 
 const toRow = (d: ProductionDepartment, spokeScope: boolean, scoped: boolean): ProductionRow => {
   const unit = departmentUnit(d);
   const target = Number(d.targetQuantity) || 0;
   const actual = Number(d.actualQuantity) || 0;
-  const rejected = rejectedQuantity(d);
+  const rejected = Number(unit === 'KG' ? d.scrapQuantity : d.productRejectionPieces ?? d.productRejection ?? d.scrapQuantity) || 0;
   return {
     id: d.departmentId,
     name: d.departmentName || 'Unknown',
@@ -116,7 +100,7 @@ const toRow = (d: ProductionDepartment, spokeScope: boolean, scoped: boolean): P
     actual,
     pct: percentOf(actual, target),
     rejected,
-    rejectedKg: rejectionKg(d),
+    rejectedKg: rejectionKg(d, unit, rejected),
     cuttingKg: Number(d.processCuttingScrap ?? d.processScrapKg) || 0,
     entries: Number(d.entryCount) || 0,
   };
@@ -151,7 +135,7 @@ export const productionRows = (
         packing.actual += row.actual;
         packing.pct = percentOf(packing.actual, packing.target);
         packing.rejected += row.rejected;
-        packing.rejectedKg = sumKg([packing.rejectedKg, row.rejectedKg]);
+        packing.rejectedKg += row.rejectedKg;
         packing.cuttingKg += row.cuttingKg;
         packing.entries += row.entries;
         return;
