@@ -163,6 +163,84 @@ interface ConfirmModalState {
   isDanger?: boolean;
 }
 
+type PoSource = {
+  id: string;
+  status: string;
+  divisionId?: string;
+  division_id?: string;
+  division?: { id: string };
+};
+type PoQuotation = PoSource & {
+  quotationCode: string;
+  createdAt: string;
+  supplier?: { name: string };
+  supplierName?: string;
+  totalAmount?: number;
+  rfq?: { requisitionId?: string; divisionId?: string };
+};
+type PoRequisition = PoSource & { requisitionCode: string; title?: string };
+type PoLinks = {
+  id: string;
+  quotationId?: string;
+  quotationCode?: string;
+  quotation?: { id: string; quotationCode?: string };
+  requisitionId?: string;
+  requisitionCode?: string;
+  requisition?: { id: string; requisitionCode?: string };
+  notes?: string;
+};
+
+// The register page and its search/date filters cannot establish whether a source is unused.
+async function allSourcePages<T>(resource: string, signal?: AbortSignal, status?: string): Promise<T[]> {
+  const rows: T[] = [];
+  for (let page = 1; ; page++) {
+    const result = await apiService.get<{ data: T[]; total: number }>(
+      '/procurement/' + resource, { page, limit: 200, status }, { signal },
+    );
+    if (!Array.isArray(result.data) || !Number.isFinite(result.total)) throw new Error('Invalid purchase order source list.');
+    rows.push(...result.data);
+    if (rows.length >= result.total) return rows;
+    if (!result.data.length) throw new Error('Incomplete purchase order source list.');
+  }
+}
+
+const eligibleQuote = (q: PoQuotation) => ['APPROVED', 'SELECTED'].includes(q.status);
+const quoteInDivision = (q: PoQuotation, divisionId?: string) => {
+  const assigned = q.divisionId || q.division_id || q.division?.id || q.rfq?.divisionId;
+  return !divisionId || !assigned || assigned === divisionId;
+};
+
+async function pendingPoSources(editingId?: string, signal?: AbortSignal) {
+  const [orders, quotes, requests] = await Promise.all([
+    allSourcePages<PoLinks>('orders', signal),
+    allSourcePages<PoQuotation>('quotations', signal),
+    allSourcePages<PoRequisition>('requisitions', signal, 'APPROVED'),
+  ]);
+  const usedQuotes = new Set<string>();
+  const usedRequests = new Set<string>();
+  const key = (value?: string) => value?.trim().toUpperCase() || '';
+  for (const po of orders) {
+    if (po.id === editingId) continue;
+    // Older orders may only carry the generated reference in their notes.
+    const quoteCode = po.notes?.match(/^(?:Generated|Converted) from Quotation\s+([^\s:]+)/im)?.[1];
+    const requestCode = po.notes?.match(/^Generated from (?:Approved System )?PR\s+([^\s:]+)/im)?.[1];
+    for (const ref of [po.quotationId, po.quotation?.id, po.quotationCode, po.quotation?.quotationCode, quoteCode]) {
+      if (ref) usedQuotes.add(key(ref));
+    }
+    for (const ref of [po.requisitionId, po.requisition?.id, po.requisitionCode, po.requisition?.requisitionCode, requestCode]) {
+      if (ref) usedRequests.add(key(ref));
+    }
+  }
+  const quotations = quotes.filter(q => {
+    const ordered = usedQuotes.has(key(q.id)) || usedQuotes.has(key(q.quotationCode));
+    if (ordered && q.rfq?.requisitionId) usedRequests.add(key(q.rfq.requisitionId));
+    return !ordered && eligibleQuote(q);
+  }).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const requisitions = requests.filter(r => r.status === 'APPROVED'
+    && !usedRequests.has(key(r.id)) && !usedRequests.has(key(r.requisitionCode)));
+  return { quotations, requisitions };
+}
+
 const PurchaseOrderManagement: React.FC = () => {
   const { message } = App.useApp();
   const { can, isAdmin } = usePermission();
@@ -208,8 +286,9 @@ const PurchaseOrderManagement: React.FC = () => {
     store.claimActionsSlot(routeTabId);
     return () => store.releaseActionsSlot(routeTabId);
   }, [routeTabId]);
-  const [quotationsList, setQuotationsList] = useState<any[]>([]);
-  const [requisitionsList, setRequisitionsList] = useState<any[]>([]);
+  const [sources, setSources] = useState<Awaited<ReturnType<typeof pendingPoSources>>>();
+  const { quotations: quotationsList = [], requisitions: requisitionsList = [] } = sources ?? {};
+  const requestedSource = useRef<{ quotationId?: string; requisitionId?: string }>();
 
   // Reference data
   const [suppliers, setSuppliers] = useState<Array<{ id: string; supplierCode: string; name: string }>>([]);
@@ -327,7 +406,7 @@ const PurchaseOrderManagement: React.FC = () => {
       if (!divisionId) return true;
       const prDivId = r?.divisionId || r?.division_id || r?.division?.id;
       if (prDivId) return prDivId === divisionId;
-      const div = divisions.find((d) => d.id === divisionId);
+      const div = formDivisions.find((d) => d.id === divisionId);
       if (!div) return false;
       const divName = (div.name || '').toLowerCase();
       const prDivName = String(r?.divisionName || '').toLowerCase();
@@ -339,7 +418,7 @@ const PurchaseOrderManagement: React.FC = () => {
       const code = String(r?.requisitionCode || '').toUpperCase();
       return prefixes.some((p) => code.includes(`-${p}-`) || code.startsWith(`PR-${p}-`));
     },
-    [divisions, getDivisionPrefixes],
+    [formDivisions, getDivisionPrefixes],
   );
 
   const filteredWarehouses = useMemo(
@@ -557,19 +636,23 @@ const PurchaseOrderManagement: React.FC = () => {
         setLatestRatesMap(rMap);
       } catch { /* ignore */ }
 
-      try {
-        const qRes = await apiService.get<any>('/procurement/quotations', { limit: 200 });
-        const qList = Array.isArray(qRes) ? qRes : qRes?.data || [];
-        setQuotationsList(qList);
-      } catch { /* ignore */ }
-
-      try {
-        const prRes = await apiService.get<any>('/procurement/requisitions', { limit: 200 });
-        const prList = Array.isArray(prRes) ? prRes : prRes?.data || [];
-        setRequisitionsList(prList);
-      } catch { /* ignore */ }
     })();
   }, []);
+
+  useEffect(() => {
+    if (!modalVisible) return;
+    const controller = new AbortController();
+    pendingPoSources(editingItem?.id, controller.signal).then(result => {
+      if (!controller.signal.aborted) setSources(result);
+    }).catch(() => {
+      if (!controller.signal.aborted) message.error('Could not verify pending quotations and requisitions. Reopen the order to retry.');
+    });
+    return () => {
+      controller.abort();
+      referenceRequest.current++;
+      setSources(undefined);
+    };
+  }, [modalVisible, editingItem?.id, message]);
 
   // Fetch real available stock from inventory balances
   const stockRequestRef = useRef(0);
@@ -855,13 +938,18 @@ const PurchaseOrderManagement: React.FC = () => {
   );
 
   const handleQuotationSelect = async (quotationId: string | null) => {
-    setLinkedQtId(quotationId || undefined);
+    setLinkedQtId(undefined);
     const request = ++referenceRequest.current;
     if (!quotationId) return;
     try {
       const res = await apiService.get<any>(`/procurement/quotations/${quotationId}`);
       const q = res?.data || res;
       if (!q || request !== referenceRequest.current) return;
+      if (!eligibleQuote(q) || !quoteInDivision(q, form.getFieldValue('divisionId'))) {
+        message.warning('This quotation is no longer eligible for this division.');
+        return;
+      }
+      setLinkedQtId(quotationId);
 
       const updates: any = {};
       if (q.supplierId) updates.supplierId = q.supplierId;
@@ -912,13 +1000,18 @@ const PurchaseOrderManagement: React.FC = () => {
   };
 
   const handleRequisitionSelect = async (requisitionId: string | null) => {
-    setLinkedPrId(requisitionId || undefined);
+    setLinkedPrId(undefined);
     const request = ++referenceRequest.current;
     if (!requisitionId) return;
     try {
       const res = await apiService.get<any>(`/procurement/requisitions/${requisitionId}`);
       const pr = res?.data || res;
       if (!pr || request !== referenceRequest.current) return;
+      if (pr.status !== 'APPROVED' || !requisitionBelongsToDivision(pr, form.getFieldValue('divisionId'))) {
+        message.warning('This requisition is no longer eligible for this division.');
+        return;
+      }
+      setLinkedPrId(requisitionId);
 
       const rawNotes = pr.notes || '';
       const divMatch = rawNotes.match(/\[Division:\s*([^\]]+)\]/i);
@@ -1012,17 +1105,28 @@ const PurchaseOrderManagement: React.FC = () => {
     const qId = searchParams.get('quotationId');
     const rId = searchParams.get('requisitionId');
     const sId = searchParams.get('supplierId');
-    if (qId) {
+    if (qId || rId) {
       handleOpenCreateModal();
-      handleQuotationSelect(qId);
-    } else if (rId) {
-      handleOpenCreateModal();
-      handleRequisitionSelect(rId);
+      requestedSource.current = qId ? { quotationId: qId } : { requisitionId: rId! };
     } else if (sId && searchParams.get('create') === '1') {
       handleOpenCreateModal();
       form.setFieldsValue({ supplierId: sId });
     }
   }, [searchParams, divisionsLoading]);
+
+  // A direct link must pass the same pending-order check as a picker selection.
+  useEffect(() => {
+    const source = requestedSource.current;
+    if (!modalVisible || editingItem || !sources || !source) return;
+    requestedSource.current = undefined;
+    if (source.quotationId && sources.quotations.some(q => q.id === source.quotationId)) {
+      void handleQuotationSelect(source.quotationId);
+    } else if (source.requisitionId && sources.requisitions.some(r => r.id === source.requisitionId)) {
+      void handleRequisitionSelect(source.requisitionId);
+    } else {
+      message.warning('The requested document is not pending a purchase order.');
+    }
+  }, [modalVisible, editingItem, sources, searchParams]);
 
   // Open Create PO Modal
   /** Fill the PO Number with the next division-prefixed number, unless the user has edited it. */
@@ -1053,6 +1157,7 @@ const PurchaseOrderManagement: React.FC = () => {
   }, [companyId, divisions, form, plannerDraft]);
 
   const handleOpenCreateModal = useCallback((draft?: PlannerImportDraft) => {
+    requestedSource.current = undefined;
     setEditingItem(null);
     setPlannerDraft(draft);
     form.resetFields();
@@ -1513,6 +1618,17 @@ const PurchaseOrderManagement: React.FC = () => {
       if (editingItem) {
         res = await apiService.patch(`/procurement/orders/${editingItem.id}`, payload);
       } else {
+        // Another user may have converted a source since this modal opened.
+        if (linkedQtId || linkedPrId) {
+          const fresh = await pendingPoSources();
+          setSources(fresh);
+          if ((linkedQtId && !fresh.quotations.some(q => q.id === linkedQtId && quoteInDivision(q, values.divisionId)))
+            || (linkedPrId && !fresh.requisitions.some(r => r.id === linkedPrId && requisitionBelongsToDivision(r, values.divisionId)))) {
+            setPendingPoSave(null);
+            message.warning('A linked document is no longer pending for this division. Review the order before saving.');
+            return;
+          }
+        }
         res = await apiService.post('/procurement/orders', payload);
       }
       const savedPo = res?.data || res || {};
@@ -2053,7 +2169,7 @@ const PurchaseOrderManagement: React.FC = () => {
             const supplier = suppliers.find(s => s.id === form.getFieldValue('supplierId'));
             if (!inDivision(supplier, nextDivId, formDivisions)) form.setFieldValue('supplierId', undefined);
             const quote = quotationsList.find(q => q.id === linkedQtId);
-            if (!inDivision(quote, nextDivId, formDivisions, formWarehouses)) setLinkedQtId(undefined);
+            if (quote && !quoteInDivision(quote, nextDivId)) setLinkedQtId(undefined);
             if (nextDivId && nextDivId !== watchedDivisionId) {
               setLines(current => current.filter(line => {
                 const item = itemsCatalog.find(it => it.id === line.itemId);
@@ -2077,7 +2193,7 @@ const PurchaseOrderManagement: React.FC = () => {
             return saved && warehouseLabel(saved);
           }}
           quotationId={linkedQtId}
-          quotations={quotationsList.filter(q => inDivision(q, watchedDivisionId, formDivisions, formWarehouses)).map((q) => ({
+          quotations={quotationsList.filter(q => quoteInDivision(q, watchedDivisionId)).map((q) => ({
             value: q.id,
             label: `${q.quotationCode} · ${q.supplier?.name || q.supplierName || 'Supplier'} · PKR ${formatDecimal(q.totalAmount || 0)} (${q.status})`,
           }))}
