@@ -30,7 +30,9 @@ import {
   EmptyState, SectionCard, SkeletonChart, SkeletonRows,
 } from '../../components/dashboard/dashboardShared';
 import { fmtFigure, fmtInt, fmtPct, ThinBar, toneClass } from '../../components/dashboard/dashboardHomeUi';
-import { departmentUnit, isStoreDepartment, productionByUnit, PRODUCTION_UNITS } from '../../components/dashboard/productionUnits';
+import {
+  cuttingScrapKg, departmentUnit, isStoreDepartment, lossRate, productionByUnit, PRODUCTION_UNITS,
+} from '../../components/dashboard/productionUnits';
 import './dashboard.css';
 import './dashboardHome.css';
 import { DashboardTheme } from '../../theme/DashboardTheme';
@@ -219,23 +221,30 @@ const AchievementCard: React.FC<{ data: ProductionSummary | null; loading: boole
 
   const { summary } = data;
   const departments = data.departments.filter(d => !isStoreDepartment(d.departmentName));
+  // Cutting scrap is rated against the output of the departments that recorded it, as in
+  // Production by Department. Other stages would only dilute the rate.
+  const cutting = departments.filter(d => cuttingScrapKg(d) > 0);
+  const cuttingKg = departments.length
+    ? cutting.reduce((sum, d) => sum + cuttingScrapKg(d), 0)
+    : Number(summary.processCuttingScrap ?? 0);
+  // A missing conversion gives NaN, which shows no rate instead of a wrong one.
+  const cuttingOutputKg = cutting.reduce((sum, d) => {
+    const unit = departmentUnit(d);
+    const output = Number(d.actualQuantity) || 0;
+    const weight = unit === 'KG' ? 1 : Number(unit === 'M' ? d.avgWeightPerMeter : d.avgWeightPerPiece);
+    return sum + (output ? output * (weight > 0 ? weight : NaN) : 0);
+  }, 0);
+  const cuttingRate = cuttingKg > 0 ? lossRate(cuttingKg, cuttingOutputKg) : lossRate(0, 1);
+
   const losses = PRODUCTION_UNITS.map(unit => {
     const rows = departments.filter(d => departmentUnit(d) === unit);
     const actual = units.find(u => u.unit === unit)?.actual ?? 0;
     let rejected = 0;
     let rejectedKg = 0;
-    let outputKg = unit === 'KG' ? actual : 0;
-    let weightKnown = unit === 'KG' || !actual || rows.length > 0;
     for (const d of rows) {
       const quantity = Number(unit === 'KG' ? d.scrapQuantity : d.productRejectionPieces ?? d.productRejection ?? d.scrapQuantity) || 0;
       const weight = unit === 'KG' ? 1 : Number(unit === 'M' ? d.avgWeightPerMeter : d.avgWeightPerPiece);
-      const output = Number(d.actualQuantity) || 0;
       rejected += quantity;
-      // A missing conversion must not silently reduce the weight denominator.
-      if (unit !== 'KG' && output) {
-        if (weight > 0) outputKg += output * weight;
-        else weightKnown = false;
-      }
       if (quantity) {
         rejectedKg += unit === 'PCS' && d.productRejectionKg != null
           ? Number(d.productRejectionKg) : weight > 0 ? quantity * weight : NaN;
@@ -246,14 +255,11 @@ const AchievementCard: React.FC<{ data: ProductionSummary | null; loading: boole
       rejectedKg = Number(summary.productRejectionKg ?? 0);
       rejected = unit === 'KG' ? rejectedKg : Number(summary.productRejectionPieces ?? summary.productRejection ?? 0);
     }
-    return { unit, actual, rejected, rejectedKg, outputKg, weightKnown };
+    return { unit, actual, rejected, rejectedKg };
   }).filter(row => row.rejected > 0 || units.some(u => u.unit === row.unit));
 
-  const outputKg = losses.every(row => row.weightKnown) ? losses.reduce((sum, row) => sum + row.outputKg, 0) : 0;
-  const cuttingKg = Number(summary.processCuttingScrap ?? 0);
   const running = Number(summary.totalRunningHours) || 0;
   const downtime = Number(summary.totalDowntimeHours) || 0;
-  const percentage = (loss: number, output: number) => output > 0 ? `${fmtFigure(100 * loss / output, 2)}%` : '—';
   const kg = (value: number) => Number.isFinite(value) ? `${fmtFigure(value, 2)} KG` : '— KG';
 
   return (
@@ -269,20 +275,20 @@ const AchievementCard: React.FC<{ data: ProductionSummary | null; loading: boole
           </div>
         ))}
         <dl className="dh-list" style={{ fontVariantNumeric: 'tabular-nums' }}>
-          <div>
+          <div title="Rejected quantity as a share of the output of all departments, per unit">
             <dt>Part Rejection</dt>
             <dd style={{ textAlign: 'right', fontWeight: 700 }}>
               {losses.map(row => (
                 <div key={row.unit}>
                   {row.unit !== 'KG' && <span style={{ whiteSpace: 'nowrap' }}>{fmtFigure(row.rejected, 2)} {row.unit} · </span>}
-                  <span style={{ whiteSpace: 'nowrap' }}>{kg(row.rejectedKg)} ({percentage(row.rejected, row.actual)})</span>
+                  <span style={{ whiteSpace: 'nowrap' }}>{kg(row.rejectedKg)} ({lossRate(row.rejected, row.actual)})</span>
                 </div>
               ))}
             </dd>
           </div>
-          <div>
+          <div title={cutting.length ? `Share of output weight in ${cutting.map(d => d.departmentName).join(', ')}` : undefined}>
             <dt>Cutting Scrap</dt>
-            <dd style={{ fontWeight: 700 }}>{kg(cuttingKg)} ({percentage(cuttingKg, outputKg)})</dd>
+            <dd style={{ fontWeight: 700 }}>{kg(cuttingKg)} ({cuttingRate})</dd>
           </div>
           <div title={`${fmtFigure(running)} h running, ${fmtFigure(downtime)} h down`}>
             <dt>Running Time</dt>

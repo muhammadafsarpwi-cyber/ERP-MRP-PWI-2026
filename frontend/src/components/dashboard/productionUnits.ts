@@ -38,6 +38,16 @@ export const departmentUnit = (
 export const percentOf = (actual: number, target: number): number =>
   target > 0 ? Math.round((actual / target) * 1000) / 10 : 0;
 
+/** Loss as a share of good output in the same unit. Always 2 decimals, so cards can be compared. */
+export const lossRate = (loss: number, output: number | null): string =>
+  output != null && output > 0
+    ? `${(100 * loss / output).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`
+    : '—';
+
+/** Cutting scrap in KG. Packing and plating have none: the API reports theirs as part rejection. */
+export const cuttingScrapKg = (d: Pick<ProductionDepartment, 'processScrapKg' | 'processCuttingScrap'>): number =>
+  Number(d.processScrapKg ?? d.processCuttingScrap) || 0;
+
 export interface UnitOutput { unit: ProductionUnit; target: number; actual: number; pct: number }
 
 /** Output per unit. Falls back to the department rows when the API has no `byUom`. */
@@ -101,7 +111,7 @@ const toRow = (d: ProductionDepartment, spokeScope: boolean, scoped: boolean): P
     pct: percentOf(actual, target),
     rejected,
     rejectedKg: rejectionKg(d, unit, rejected),
-    cuttingKg: Number(d.processCuttingScrap ?? d.processScrapKg) || 0,
+    cuttingKg: cuttingScrapKg(d),
     entries: Number(d.entryCount) || 0,
   };
 };

@@ -7,7 +7,7 @@ import {
   fmtFigure, fmtInt, fmtPct, PillTrack, ReportActions, ThinBar, toneClass, type ReportScope,
 } from './dashboardHomeUi';
 import {
-  departmentUnit, isSpokeScope, isStoreDepartment, percentOf, productionRows, SPOKE_DIVISION_ID,
+  departmentUnit, isSpokeScope, isStoreDepartment, lossRate, percentOf, productionRows, SPOKE_DIVISION_ID,
   type ProductionRow, type ProductionUnit,
 } from './productionUnits';
 import TargetActualChart, { TrendLegend, trendUnits, useTrendView } from './TargetActualChart';
@@ -28,9 +28,6 @@ interface ProductionPerformanceProps {
 }
 
 type View = 'output' | 'scrap' | 'weekday' | 'trend';
-
-const scrapRate = (loss: number, output: number | null) =>
-  output != null && output > 0 ? `${fmtFigure(100 * loss / output, 2)}%` : '—';
 
 function scrapWeights(row: ProductionRow, data: ProductionSummary | null, divisionId?: string, divisionCode?: string) {
   if (row.unit === 'KG') return { outputKg: row.actual, rejectedKg: row.rejectedKg };
@@ -200,10 +197,10 @@ function ScrapMetrics({ row, max, outputKg, rejectedKg }: {
       }}>
         <span style={{ color: token.colorPrimary }}>
           Part Rejection: {row.unit !== 'KG' && `${fmtFigure(row.rejected, 2)} ${row.unit} · `}
-          {rejectedKg == null ? '—' : fmtFigure(rejectedKg, 2)} KG ({scrapRate(row.rejected, row.actual)})
+          {rejectedKg == null ? '—' : fmtFigure(rejectedKg, 2)} KG ({lossRate(row.rejected, row.actual)})
         </span>
         <span style={{ color: token.colorWarning }}>
-          Cutting Scrap: {fmtFigure(row.cuttingKg, 2)} KG ({scrapRate(row.cuttingKg, outputKg)})
+          Cutting Scrap: {fmtFigure(row.cuttingKg, 2)} KG ({lossRate(row.cuttingKg, outputKg)})
         </span>
       </span>
       <span className="dh-depts__pct" style={{ fontVariantNumeric: 'tabular-nums' }}>
