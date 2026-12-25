@@ -1,3 +1,4 @@
+import { dashboardProduction, completeSum, pieceFactor, physicalUnit } from './dashboard-production.sql';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, IsNull, Not, ObjectLiteral, SelectQueryBuilder } from 'typeorm';
@@ -491,7 +492,6 @@ export class DashboardService {
     const prodFrom = `
       FROM production_entries pe
       INNER JOIN departments dep ON dep.id = pe.department_id AND dep.is_active = true AND dep.status = 'ACTIVE'
-      LEFT JOIN uoms u ON u.id = pe.uom_id
       WHERE ${prodWhere}`;
 
     // ── 2. Dispatch (period) and ready FG stock (now) ──
@@ -560,24 +560,19 @@ export class DashboardService {
         // shift, the same rule as the production trend. Other targets are per machine.
         `SELECT uom, COALESCE(SUM(actual), 0) AS actual, COALESCE(SUM(target), 0) AS target
          FROM (
-           SELECT UPPER(COALESCE(u.code, dep.reporting_uom, 'PCS')) AS uom,
-                  SUM(COALESCE(pe.actual_quantity, 0)) AS actual,
-                  CASE WHEN dep.name ILIKE '%pack%'
-                    THEN MAX(COALESCE(pe.target_quantity, 0))
-                    ELSE SUM(COALESCE(pe.target_quantity, 0))
-                  END AS target
-           ${prodFrom}
-           GROUP BY 1, pe.entry_date, pe.department_id, pe.shift_id, dep.name
+           SELECT f.unit AS uom, SUM(f.actual) AS actual,
+                  CASE WHEN f.stage ILIKE '%pack%' THEN MAX(f.goal) ELSE SUM(f.goal) END AS target
+           FROM (${dashboardProduction('SELECT pe.*, dep.name AS stage ' + prodFrom)}) f
+           GROUP BY 1, f.entry_date, f.department_id, f.shift_id, f.stage
          ) shift_output
          GROUP BY uom`,
         prod.values,
       ) as Promise<UomRow[]>,
       manager.query(
-        `SELECT COUNT(*) AS entries, COUNT(DISTINCT pe.item_id) AS items,
-                COALESCE(SUM(pe.actual_quantity), 0) AS actual
+        `SELECT COUNT(*) AS entries, COUNT(DISTINCT pe.item_id) AS items
          ${prodFrom}`,
         prod.values,
-      ) as Promise<Array<{ entries: string; items: string; actual: string }>>,
+      ) as Promise<Array<{ entries: string; items: string }>>,
       manager.query(
         `SELECT UPPER(COALESCE(u.code, su.code, bu.code, 'GRS')) AS uom, COALESCE(SUM(sdl.quantity), 0) AS qty,
                 i.packaging_size::float AS packaging_size, i.packaging_unit
@@ -638,8 +633,9 @@ export class DashboardService {
       prodUnits[unit] = cur;
     }
     const pt = prodTotals[0];
-    const prodActual = num(pt?.actual);
-    const prodTarget = prodRows.reduce((sum, r) => sum + num(r.target), 0);
+    const singleUnit = Object.keys(prodUnits).length === 1 ? Object.values(prodUnits)[0] : undefined;
+    const prodActual = singleUnit?.actual ?? 0;
+    const prodTarget = singleUnit?.target ?? 0;
 
     const dispatched: ExecutiveUnitTotals = {};
     let cartons = 0;
@@ -725,12 +721,7 @@ export class DashboardService {
   }
 
   async getProductionSummary(companyId: string, filters?: DashboardFilters) {
-    /**
-     * This endpoint is an AGGREGATE, not a list. It used to hydrate every
-     * matching production entry (four joined relations) and reduce it in JS —
-     * an unbounded full scan that grew with company history. Both queries below
-     * push the same work into SQL: one totals row, one GROUP BY department.
-     */
+    // Aggregate the scoped, normalized entries in SQL. Keep each physical unit separate.
     const applyScope = <T extends ObjectLiteral>(qb: SelectQueryBuilder<T>): SelectQueryBuilder<T> => {
       qb.innerJoin(Department, 'depScope', "depScope.id = pe.department_id AND depScope.is_active = true AND depScope.status = 'ACTIVE'")
         .where('pe.company_id = :companyId', { companyId }).andWhere('pe.is_active = true');
@@ -753,76 +744,15 @@ export class DashboardService {
       return qb;
     };
 
-    const totals = await applyScope(this.entryRepo.createQueryBuilder('pe'))
-      .select('COUNT(*)', 'entryCount')
-      .addSelect('COALESCE(SUM(pe.target_quantity), 0)', 'totalTarget')
-      .addSelect('COALESCE(SUM(pe.actual_quantity), 0)', 'totalActual')
-      .addSelect('COALESCE(SUM(pe.scrap_quantity), 0)', 'totalScrap')
-      .addSelect('COALESCE(SUM(pe.process_scrap_kg), 0)', 'totalProcessScrap')
-      .addSelect('COALESCE(SUM(pe.running_hours), 0)', 'totalRunningHours')
-      .addSelect('COALESCE(SUM(pe.downtime_hours), 0)', 'totalDowntimeHours')
-      .addSelect(`COALESCE(SUM(
-        CASE
-          WHEN COALESCE(pe.overtime_hours, 0) > 0 THEN pe.overtime_hours
-          WHEN pe.remarks ~* 'OT:\\s*([0-9]+(?:\\.[0-9]+)?)' THEN
-            CAST(SUBSTRING(pe.remarks FROM '(?i)OT:\\s*([0-9]+(?:\\.[0-9]+)?)') AS NUMERIC)
-          ELSE 0
-        END
-      ), 0)`, 'totalOvertimeHours')
-      .getRawOne<{
-        entryCount: string;
-        totalTarget: string;
-        totalActual: string;
-        totalScrap: string;
-        totalProcessScrap: string;
-        totalRunningHours: string;
-        totalDowntimeHours: string;
-        totalOvertimeHours: string;
-      }>();
-
-    const deptRows = await applyScope(this.entryRepo.createQueryBuilder('pe'))
-      .select('pe.department_id', 'departmentId')
-      .addSelect('dep.name', 'departmentName')
-      .addSelect('dep.division_id', 'divisionId')
-      .addSelect('COALESCE(dep.reporting_uom, \'PCS\')', 'reportingUom')
-      .addSelect('COALESCE(dep.secondary_uom, \'NONE\')', 'secondaryUom')
-      .addSelect('COALESCE(dep.enable_conversion_bridge, false)', 'enableConversionBridge')
-      .addSelect('COUNT(*)', 'entryCount')
-      .addSelect('COALESCE(SUM(pe.target_quantity), 0)', 'targetQuantity')
-      .addSelect('COALESCE(SUM(pe.actual_quantity), 0)', 'actualQuantity')
-      .addSelect('COALESCE(SUM(pe.scrap_quantity), 0)', 'scrapQuantity')
-      .addSelect('COALESCE(SUM(pe.process_scrap_kg), 0)', 'processScrapKg')
-      .addSelect('COALESCE(SUM(pe.running_hours), 0)', 'runningHours')
-      .addSelect('COALESCE(SUM(pe.downtime_hours), 0)', 'downtimeHours')
-      .addSelect(`COALESCE(SUM(
-        CASE
-          WHEN COALESCE(pe.overtime_hours, 0) > 0 THEN pe.overtime_hours
-          WHEN pe.remarks ~* 'OT:\\s*([0-9]+(?:\\.[0-9]+)?)' THEN
-            CAST(SUBSTRING(pe.remarks FROM '(?i)OT:\\s*([0-9]+(?:\\.[0-9]+)?)') AS NUMERIC)
-          ELSE 0
-        END
-      ), 0)`, 'overtimeHours')
-      .addSelect('COALESCE(AVG(it.weight_per_meter), 0)', 'avgWeightPerMeter')
-      .addSelect('COALESCE(AVG(it.weight_per_piece), 0.008)', 'avgWeightPerPiece')
-      // Unit actually recorded on this department's entries (dominant class).
-      // Masters can disagree with the floor (e.g. CCD Packing master = PCS,
-      // entries = M), and the dashboard must show the physical unit used.
-      .addSelect(`MODE() WITHIN GROUP (ORDER BY CASE
-          WHEN UPPER(TRIM(COALESCE(uDep.code, ''))) IN ('KG','KGS','KGM','KILOGRAM','KILOGRAMS') THEN 'KG'
-          WHEN UPPER(TRIM(COALESCE(uDep.code, ''))) IN ('M','MTR','METER','METRE','METERS','METRES') THEN 'M'
-          WHEN UPPER(TRIM(COALESCE(uDep.code, ''))) IN ('PCS','PC','PIECE','PIECES','EA','NOS','NO','UNIT','GRS','GROSS') THEN 'PCS'
-          ELSE NULL END)`, 'recordedUom')
-      .leftJoin(Department, 'dep', 'dep.id = pe.department_id')
-      .leftJoin(Item, 'it', 'it.id = pe.item_id')
-      .leftJoin(Uom, 'uDep', 'uDep.id = pe.uom_id')
-      .groupBy('pe.department_id')
-      .addGroupBy('dep.name')
-      .addGroupBy('dep.division_id')
-      .addGroupBy('dep.reporting_uom')
-      .addGroupBy('dep.secondary_uom')
-      .addGroupBy('dep.enable_conversion_bridge')
-      .orderBy('dep.name', 'ASC')
-      .getRawMany<{
+    const [scopeSql, scopeArgs] = applyScope(this.entryRepo.createQueryBuilder('pe'))
+      .select('pe.*').addSelect('depScope.name', 'stage').getQueryAndParameters();
+    const deptRows: Array<{
+        outputKg?: string | null;
+        targetKg?: string | null;
+        outputM?: string | null;
+        targetM?: string | null;
+        rejectionKg?: string | null;
+        legacyKg?: string;
         departmentId: string;
         departmentName: string | null;
         divisionId: string | null;
@@ -840,7 +770,30 @@ export class DashboardService {
         avgWeightPerMeter: string;
         avgWeightPerPiece: string;
         recordedUom: string | null;
-      }>();
+    }> = await this.entryRepo.query(`
+      SELECT f.department_id AS "departmentId", dep.name AS "departmentName",
+        dep.division_id AS "divisionId", COALESCE(dep.reporting_uom,'PCS') AS "reportingUom",
+        COALESCE(dep.secondary_uom,'NONE') AS "secondaryUom",
+        COALESCE(dep.enable_conversion_bridge,false) AS "enableConversionBridge",
+        f.unit AS "recordedUom", SUM(f.entry_count) AS "entryCount",
+        SUM(f.goal) AS "targetQuantity", SUM(f.actual) AS "actualQuantity",
+        SUM(f.rejected) AS "scrapQuantity", SUM(f.cutting_kg) AS "processScrapKg",
+        SUM(f.legacy_kg) AS "legacyKg", ${completeSum('f.output_kg')} AS "outputKg",
+        ${completeSum('f.reject_kg')} AS "rejectionKg",
+        CASE WHEN f.unit = 'M' THEN ${completeSum('f.target_kg')} END AS "targetKg",
+        CASE WHEN f.unit = 'KG' THEN ${completeSum('f.actual_m')} END AS "outputM",
+        CASE WHEN f.unit = 'KG' THEN ${completeSum('f.target_m')} END AS "targetM",
+        SUM(f.running_hours * f.entry_count) AS "runningHours",
+        SUM(f.downtime_hours * f.entry_count) AS "downtimeHours",
+        SUM(f.entry_count * CASE WHEN f.overtime_hours > 0 THEN f.overtime_hours
+          WHEN f.remarks ~* 'OT:\\s*([0-9]+(?:\\.[0-9]+)?)' THEN
+            CAST(SUBSTRING(f.remarks FROM '(?i)OT:\\s*([0-9]+(?:\\.[0-9]+)?)') AS NUMERIC)
+          ELSE 0 END) AS "overtimeHours",
+        CASE WHEN f.unit = 'M' THEN ${completeSum('f.output_kg')} / NULLIF(SUM(f.actual),0) END AS "avgWeightPerMeter",
+        CASE WHEN f.unit = 'PCS' THEN ${completeSum('f.output_kg')} / NULLIF(SUM(f.actual),0) END AS "avgWeightPerPiece"
+      FROM (${dashboardProduction(scopeSql)}) f JOIN departments dep ON dep.id = f.department_id
+      GROUP BY f.department_id, dep.id, f.unit ORDER BY dep.name, f.unit
+    `, scopeArgs);
 
     const num = (v: string | number | null | undefined) => Number(v ?? 0);
     const round4 = (v: number) => Math.round(v * 10000) / 10000;
@@ -848,13 +801,14 @@ export class DashboardService {
     // every 2-dp value 100× — achievement showed 8265.5% instead of 82.66%.)
     const round2 = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
 
-    const totalTarget = num(totals?.totalTarget);
-    const totalActual = num(totals?.totalActual);
-    const totalScrap = num(totals?.totalScrap);
-    const totalProcessScrap = num(totals?.totalProcessScrap);
-    const totalRunningHours = num(totals?.totalRunningHours);
-    const totalDowntimeHours = num(totals?.totalDowntimeHours);
-    const totalOvertimeHours = num(totals?.totalOvertimeHours);
+    const sumRows = (key: keyof typeof deptRows[number]) =>
+      deptRows.reduce((sum, row) => sum + Number(row[key] ?? 0), 0);
+    const totalRunningHours = sumRows('runningHours');
+    const totalDowntimeHours = sumRows('downtimeHours');
+    const totalOvertimeHours = sumRows('overtimeHours');
+    const totalEntries = sumRows('entryCount');
+    const addWeight = (a?: string | null, b?: string | null) =>
+      a == null || b == null ? null : String(Number(a) + Number(b));
 
     // If no single department filter is applied, guarantee all canonical floor-line
     // departments are present on the floor line with 0 baseline even when 0 entries exist on that date.
@@ -921,7 +875,7 @@ export class DashboardService {
         nameLower === 'hand packing' ||
         nameLower === 'spoke packing department';
 
-      if (isSpokePack) {
+      if (isSpokePack && r.recordedUom === 'PCS') {
         if (!spokePackingAcc) {
           spokePackingAcc = {
             ...r,
@@ -932,6 +886,9 @@ export class DashboardService {
             enableConversionBridge: true,
           };
         } else {
+          spokePackingAcc.outputKg = addWeight(spokePackingAcc.outputKg, r.outputKg);
+          spokePackingAcc.rejectionKg = addWeight(spokePackingAcc.rejectionKg, r.rejectionKg);
+          spokePackingAcc.legacyKg = String(num(spokePackingAcc.legacyKg) + num(r.legacyKg));
           spokePackingAcc.entryCount = String(Number(spokePackingAcc.entryCount || 0) + Number(r.entryCount || 0));
           spokePackingAcc.targetQuantity = String(Number(spokePackingAcc.targetQuantity || 0) + Number(r.targetQuantity || 0));
           spokePackingAcc.actualQuantity = String(Number(spokePackingAcc.actualQuantity || 0) + Number(r.actualQuantity || 0));
@@ -957,17 +914,14 @@ export class DashboardService {
       try {
         const packingDailyTargetRes = await this.entryRepo.query(`
           SELECT pe.entry_date,
-                 MAX(COALESCE(pe.target_quantity, 0)) AS "dayTargetPcs",
+                 MAX(COALESCE(pe.target_quantity, 0) * ${pieceFactor('UPPER(TRIM(u.code))')}) AS "dayTargetPcs",
                  MAX(COALESCE(pe.overtime_hours, 0)) AS "maxOt"
-          FROM production_entries pe
-          JOIN departments dep ON dep.id = pe.department_id
-          WHERE (pe.company_id = $1 OR pe.company_id IS NULL)
-            AND pe.is_active = true
-            AND (pe.department_id = 'd3000000-0000-0000-0000-000000000008' OR dep.name ILIKE '%spoke pack%' OR dep.name ILIKE '%hand pack%')
-            AND ($2::date IS NULL OR pe.entry_date >= $2)
-            AND ($3::date IS NULL OR pe.entry_date <= $3)
+          FROM (${scopeSql}) pe
+          JOIN uoms u ON u.id = pe.uom_id
+          WHERE (pe.department_id = 'd3000000-0000-0000-0000-000000000008' OR pe.stage ILIKE '%spoke pack%' OR pe.stage ILIKE '%hand pack%')
+            AND ${physicalUnit('UPPER(TRIM(u.code))')} = 'PCS'
           GROUP BY pe.entry_date
-        `, [companyId, filters?.dateFrom || null, filters?.dateTo || null]);
+        `, scopeArgs);
 
         if (packingDailyTargetRes && packingDailyTargetRes.length > 0) {
           let calculatedPackingTargetPcs = 0;
@@ -997,7 +951,7 @@ export class DashboardService {
       if (r.departmentId) rowMap.set(r.departmentId, r);
     }
 
-    const combinedRows = [...normalizedDeptRows];
+    const combinedRows = normalizedDeptRows.map(row => ({ ...row }));
     for (const bd of baselineDepts) {
       if (!rowMap.has(bd.id)) {
         combinedRows.push({
@@ -1016,7 +970,7 @@ export class DashboardService {
           downtimeHours: '0',
           overtimeHours: '0',
           avgWeightPerMeter: '0',
-          avgWeightPerPiece: '0.008',
+          avgWeightPerPiece: '0',
           recordedUom: null,
         });
       }
@@ -1139,7 +1093,7 @@ export class DashboardService {
         return n.includes('straight') || n.includes('flat') || n.includes('spiral');
       });
       const firstTargetPcs = num(firstLineRow?.targetQuantity);
-      const pieceWeight = num(firstLineRow?.avgWeightPerPiece) > 0 ? num(firstLineRow?.avgWeightPerPiece) : 0.0114;
+      const pieceWeight = num(firstLineRow?.avgWeightPerPiece);
       const plannedWireKg = firstTargetPcs > 0 ? Math.round(firstTargetPcs * pieceWeight * 10) / 10 : 0;
       rmTargetKg = plannedWireKg > 0 ? plannedWireKg : rmReceivedKg;
     }
@@ -1211,43 +1165,43 @@ export class DashboardService {
       combinedRows.map((r) => {
         const targetQuantity = num(r.targetQuantity);
         const actualQuantity = num(r.actualQuantity);
-        const rawScrap = num(r.scrapQuantity);
-        const rawProcScrap = num(r.processScrapKg);
-        const deptLower = (r.departmentName ?? '').toLowerCase();
-        const isNoCuttingDept = deptLower.includes('pack') || deptLower.includes('plat');
-        // Packing and Plating departments have NO process cutting scrap — all scrap is Product Rejection (Part Reject)
-        const scrapQuantity = isNoCuttingDept ? rawScrap + rawProcScrap : rawScrap;
-        const processScrapKg = isNoCuttingDept ? 0 : rawProcScrap;
-        const repUom = ((r as any).reportingUom || (r as any).reporting_uom || 'PCS').toUpperCase();
-        const isWeightBased = repUom === 'KG';
-        const productRejectionPieces = isWeightBased ? 0 : scrapQuantity;
-        const productRejectionKg = isWeightBased
-          ? scrapQuantity
-          : round2(scrapQuantity * (num((r as any).avgWeightPerPiece) || 0.008));
-        const processCuttingScrap = isNoCuttingDept || isWeightBased ? 0 : rawProcScrap;
-        const totalScrapKg = isWeightBased ? scrapQuantity : round2(processCuttingScrap + productRejectionKg);
+        const receipt = r.departmentName === 'Raw Material (RM)';
+        const unit = receipt ? 'KG' : r.recordedUom;
+        const scrapQuantity = num(r.scrapQuantity);
+        const processScrapKg = num(r.processScrapKg);
+        const outputKg = unit === 'KG' ? actualQuantity : !actualQuantity ? 0
+          : r.outputKg == null ? null : num(r.outputKg);
+        const productRejectionKg = unit === 'KG' ? scrapQuantity : !scrapQuantity ? 0
+          : r.rejectionKg == null ? null : num(r.rejectionKg);
+        const productRejectionPieces = unit === 'PCS' ? scrapQuantity : 0;
+        const totalScrapKg = productRejectionKg == null ? null : processScrapKg + productRejectionKg;
 
         return {
           departmentId: r.departmentId,
           departmentName: r.departmentName ?? 'Unknown',
           divisionId: (r as any).divisionId ?? null,
           primaryUom: (r as any).primaryUom || (r as any).primary_uom || (r as any).reportingUom || (r as any).reporting_uom || 'PCS',
-          reportingUom: (r as any).reportingUom || (r as any).reporting_uom || 'PCS',
+          reportingUom: unit === 'PCS' && r.reportingUom === 'GRS' ? 'GRS' : unit || r.reportingUom,
           secondaryUom: (r as any).secondaryUom || (r as any).secondary_uom || 'NONE',
           bridgeConversion: Boolean((r as any).bridgeConversion ?? (r as any).bridge_conversion ?? (r as any).enableConversionBridge ?? (r as any).enable_conversion_bridge),
           enableConversionBridge: Boolean((r as any).enableConversionBridge ?? (r as any).enable_conversion_bridge),
           avgWeightPerMeter: num((r as any).avgWeightPerMeter),
-          avgWeightPerPiece: num((r as any).avgWeightPerPiece) || 0.008,
+          avgWeightPerPiece: num(r.avgWeightPerPiece),
           /** Physical unit recorded on the entries: PCS (GRS folded in), M or KG. */
-          recordedUom: (r as any).recordedUom || null,
+          recordedUom: unit,
+          outputKg,
+          targetKg: r.targetKg == null ? null : num(r.targetKg),
+          outputM: r.outputM == null ? null : num(r.outputM),
+          targetM: r.targetM == null ? null : num(r.targetM),
+          legacyScrapKg: num(r.legacyKg),
           targetQuantity,
           actualQuantity,
           scrapQuantity,
           processScrapKg,
-          productRejection: productRejectionPieces,
+          productRejection: scrapQuantity,
           productRejectionPieces,
           productRejectionKg,
-          processCuttingScrap,
+          processCuttingScrap: processScrapKg,
           totalScrapKg,
           runningHours: num(r.runningHours),
           downtimeHours: num(r.downtimeHours),
@@ -1263,9 +1217,12 @@ export class DashboardService {
       (d) => d.departmentName,
     );
 
-    const totalProductRejectionKg = round2(
-      departments.reduce((acc, d: any) => acc + (d.productRejectionKg || 0), 0)
-    );
+    const floor = departments.filter(d => !/raw material|\bstores?\b/i.test(d.departmentName));
+    const totalKg = (key: 'outputKg' | 'productRejectionKg') => floor.some(d => d[key] == null)
+      ? null : floor.reduce((sum, d) => sum + (d[key] ?? 0), 0);
+    const totalScrapPcs = floor.reduce((sum, d) => sum + d.productRejectionPieces, 0);
+    const totalProcessScrap = floor.reduce((sum, d) => sum + d.processCuttingScrap, 0);
+    const legacyScrapKg = floor.reduce((sum, d) => sum + d.legacyScrapKg, 0);
 
     // Target and actual per physical unit. Pieces, metres and kilograms are
     // never added together. Raw Material receipts are not production output.
@@ -1273,14 +1230,10 @@ export class DashboardService {
     for (const r of normalizedDeptRows) {
       const target = num(r.targetQuantity);
       const actual = num(r.actualQuantity);
-      if (target <= 0 && actual <= 0) continue;
-      const name = (r.departmentName || '').toLowerCase();
-      if (name.includes('raw material')) continue;
-      const master = String(r.reportingUom || 'PCS').toUpperCase();
-      // Spoke Plating and Spoke Packing are always reported in pieces (see above).
-      const recorded = master === 'GRS' ? 'PCS' : r.recordedUom;
-      const uom = (recorded
-        || (master === 'KG' ? 'KG' : ['M', 'MTR', 'METER', 'METRE'].includes(master) ? 'M' : 'PCS')) as 'PCS' | 'M' | 'KG';
+      if (target <= 0 && actual <= 0 && !num(r.scrapQuantity)) continue;
+      if (/raw material|\bstores?\b/i.test(r.departmentName ?? '')) continue;
+      const uom = r.recordedUom;
+      if (uom !== 'PCS' && uom !== 'KG' && uom !== 'M') continue;
       const row = byUom[uom] ?? { target: 0, actual: 0, departments: 0 };
       row.target = round4(row.target + target);
       row.actual = round4(row.actual + actual);
@@ -1288,20 +1241,25 @@ export class DashboardService {
       byUom[uom] = row;
     }
 
+    const single = Object.values(byUom).length === 1 ? Object.values(byUom)[0] : undefined;
+    const totalActual = single?.actual ?? 0;
+    const totalTarget = single?.target ?? 0;
+    const scalarUnit = single ? Object.keys(byUom)[0] : null;
+    const totalScrap = floor.reduce((sum, d) =>
+      sum + (scalarUnit && d.recordedUom === scalarUnit ? d.scrapQuantity : 0), 0);
     return {
       dateRange: { dateFrom: filters?.dateFrom ?? null, dateTo: filters?.dateTo ?? null },
-      totalEntries: num(totals?.entryCount),
+      totalEntries,
       summary: {
-        totalTarget: round4(
-          normalizedDeptRows.length > 0
-            ? normalizedDeptRows.reduce((acc, d) => acc + num(d.targetQuantity), 0)
-            : totalTarget
-        ),
+        // Scalar compatibility fields are meaningful only for single-unit scopes.
+        totalTarget: round4(totalTarget),
         totalActual: round4(totalActual),
         totalScrap: round4(totalScrap),
         productRejection: round4(totalScrap),
-        productRejectionPieces: round4(totalScrap),
-        productRejectionKg: totalProductRejectionKg,
+        productRejectionPieces: round4(totalScrapPcs),
+        productRejectionKg: totalKg('productRejectionKg'),
+        outputKg: totalKg('outputKg'),
+        legacyScrapKg: round4(legacyScrapKg),
         processCuttingScrap: round4(totalProcessScrap),
         byUom,
         totalRunningHours: round2(totalRunningHours),
@@ -1309,12 +1267,7 @@ export class DashboardService {
         totalOvertimeHours: round2(totalOvertimeHours),
         // Overall achievement = Actual ÷ Target × 100 with a
         // division-by-zero guard (no target ⇒ 0%, never Infinity/NaN).
-        achievementPercentage: (() => {
-          const effectiveTarget = normalizedDeptRows.length > 0
-            ? normalizedDeptRows.reduce((acc, d) => acc + num(d.targetQuantity), 0)
-            : totalTarget;
-          return effectiveTarget > 0 ? round2((totalActual / effectiveTarget) * 100) : 0;
-        })(),
+        achievementPercentage: totalTarget > 0 ? round2((totalActual / totalTarget) * 100) : 0,
         efficiencyPercentage: (totalRunningHours + totalDowntimeHours) > 0
           ? round2((totalRunningHours / (totalRunningHours + totalDowntimeHours)) * 100)
           : 0,
@@ -1456,48 +1409,26 @@ export class DashboardService {
       params.push(filters.allowedDivisionIds);
     }
 
+    const scopedEntries = `
+      SELECT pe.*, depTrend.name AS stage, depTrend.department_code AS stage_code
+      FROM production_entries pe
+      INNER JOIN departments depTrend ON depTrend.id = pe.department_id AND depTrend.is_active = true AND depTrend.status = 'ACTIVE'
+      WHERE pe.is_active = true AND (pe.company_id = $1 OR pe.company_id IS NULL)
+        ${dateWhere} ${filterWheres}`;
     const sql = `
       WITH daily_dept_shift AS (
-        SELECT 
-          pe.entry_date,
-          pe.department_id,
-          depTrend.name AS department_name,
-          depTrend.department_code,
-          pe.shift_id,
-          -- Physical unit class: quantities are stored in each entry's own UOM,
-          -- so the trend keeps PCS / M / KG apart instead of adding meters to pieces.
-          CASE
-            WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('KG','KGS','KGM','KILOGRAM','KILOGRAMS') THEN 'KG'
-            WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('M','MTR','METER','METRE','METERS','METRES') THEN 'M'
-            WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('PCS','PC','PIECE','PIECES','EA','NOS','NO','UNIT','GRS','GROSS') THEN 'PCS'
-            ELSE 'OTHER'
-          END AS uom_class,
-          CASE 
-            WHEN depTrend.name ILIKE '%pack%' OR pe.department_id = 'd3000000-0000-0000-0000-000000000008' THEN
-              -- Packing: target is per shift/day, NOT multiplied per part entry
-              MAX(COALESCE(pe.target_quantity, 0) * CASE WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('GRS','GROSS') THEN 144 ELSE 1 END)
-            ELSE
-              -- Non-packing: sum across machines/lines
-              SUM(COALESCE(pe.target_quantity, 0) * CASE WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('GRS','GROSS') THEN 144 ELSE 1 END)
-          END AS target_qty,
-          SUM(COALESCE(pe.actual_quantity, 0) * CASE WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('GRS','GROSS') THEN 144 ELSE 1 END) AS actual_qty,
-          SUM(COALESCE(pe.scrap_quantity, 0)) AS scrap_qty_pcs,
-          SUM(
-            COALESCE(pe.process_scrap_kg, 0) + 
-            (COALESCE(pe.scrap_quantity, 0) * COALESCE(itm.weight_per_piece, CASE WHEN itm.pieces_per_kg > 0 THEN 1.0 / itm.pieces_per_kg ELSE 0.008 END))
-          ) AS scrap_weight_kg,
-          COUNT(*) AS entry_count,
-          SUM(COALESCE(pe.running_hours, 0)) AS running_hours,
-          SUM(COALESCE(pe.downtime_hours, 0)) AS downtime_hours
-        FROM production_entries pe
-        INNER JOIN departments depTrend ON depTrend.id = pe.department_id AND depTrend.is_active = true AND depTrend.status = 'ACTIVE'
-        LEFT JOIN items itm ON itm.id = pe.item_id
-        LEFT JOIN uoms uTrend ON uTrend.id = pe.uom_id
-        WHERE pe.is_active = true
-          AND (pe.company_id = $1 OR pe.company_id IS NULL)
-          ${dateWhere}
-          ${filterWheres}
-        GROUP BY pe.entry_date, pe.department_id, pe.shift_id, depTrend.name, depTrend.department_code, uom_class
+        SELECT f.entry_date, f.department_id, f.stage AS department_name,
+          f.stage_code AS department_code, f.shift_id, f.unit AS uom_class,
+          CASE WHEN f.stage ILIKE '%pack%' OR f.department_id = 'd3000000-0000-0000-0000-000000000008'
+            THEN MAX(f.goal) ELSE SUM(f.goal) END AS target_qty,
+          SUM(f.actual) AS actual_qty,
+          SUM(CASE WHEN f.unit = 'PCS' THEN f.rejected ELSE 0 END) AS scrap_qty_pcs,
+          ${completeSum('f.cutting_kg + f.reject_kg')} AS scrap_weight_kg,
+          SUM(f.legacy_kg) AS legacy_kg, SUM(f.entry_count) AS entry_count,
+          SUM(f.running_hours * f.entry_count) AS running_hours,
+          SUM(f.downtime_hours * f.entry_count) AS downtime_hours
+        FROM (${dashboardProduction(scopedEntries)}) f
+        GROUP BY f.entry_date, f.department_id, f.shift_id, f.stage, f.stage_code, f.unit
       ),
       -- The same rows per department, so one department and the total can never disagree.
       daily_departments AS (
@@ -1511,7 +1442,7 @@ export class DashboardService {
             ROUND(SUM(actual_qty)::numeric, 2) AS actual_qty,
             SUM(entry_count) AS entry_count
           FROM daily_dept_shift
-          WHERE uom_class <> 'OTHER'
+          WHERE uom_class IN ('PCS','M','KG')
           GROUP BY entry_date, department_id, department_name, department_code, uom_class
         ) per_department
         GROUP BY entry_date
@@ -1520,11 +1451,12 @@ export class DashboardService {
         TO_CHAR(dds.entry_date, 'YYYY-MM-DD') AS date,
         (SELECT dd.departments FROM daily_departments dd WHERE dd.entry_date = dds.entry_date) AS departments,
         SUM(entry_count) AS "entryCount",
-        COALESCE(SUM(target_qty), 0) AS target,
-        COALESCE(SUM(actual_qty), 0) AS actual,
+        CASE WHEN COUNT(DISTINCT uom_class) = 1 THEN SUM(target_qty) ELSE 0 END AS target,
+        CASE WHEN COUNT(DISTINCT uom_class) = 1 THEN SUM(actual_qty) ELSE 0 END AS actual,
         COALESCE(SUM(scrap_qty_pcs), 0) AS scrap,
         COALESCE(SUM(scrap_qty_pcs), 0) AS "scrapPieces",
-        COALESCE(SUM(scrap_weight_kg), 0) AS "scrapKg",
+        ${completeSum('scrap_weight_kg')} AS "scrapKg",
+        SUM(legacy_kg) AS "legacyScrapKg",
         COALESCE(SUM(running_hours), 0) AS "runningHours",
         COALESCE(SUM(downtime_hours), 0) AS "downtimeHours",
         COALESCE(SUM(CASE WHEN uom_class = 'PCS' THEN target_qty END), 0) AS "targetPcs",
@@ -1547,7 +1479,8 @@ export class DashboardService {
       actualQuantity: Math.round(Number(e.actual) * 100) / 100,
       scrapQuantity: Math.round(Number(e.scrap) * 100) / 100,
       scrapPieces: Math.round(Number(e.scrapPieces ?? e.scrap) * 100) / 100,
-      scrapKg: Math.round(Number(e.scrapKg || 0) * 100) / 100,
+      scrapKg: e.scrapKg == null ? null : Math.round(Number(e.scrapKg) * 100) / 100,
+      legacyScrapKg: Number(e.legacyScrapKg ?? 0),
       runningHours: Math.round(Number(e.runningHours) * 100) / 100,
       downtimeHours: Math.round(Number(e.downtimeHours) * 100) / 100,
       achievementPercentage: Number(e.target) > 0 ? Math.round((Number(e.actual) / Number(e.target)) * 100 * 100) / 100 : 0,
@@ -1587,17 +1520,9 @@ export class DashboardService {
       .createQueryBuilder('pe')
       .innerJoin(Department, 'depPerf', "depPerf.id = pe.department_id AND depPerf.is_active = true AND depPerf.status = 'ACTIVE'")
       .leftJoin(Machine, 'm', 'm.id = pe.machine_id')
-      .select('COALESCE(pe.machine_id::text, m.id::text)', 'machineId')
-      .addSelect('COALESCE(m.machine_code, pe.machine_no)', 'machineCode')
-      .addSelect('pe.machine_no', 'machineNo')
-      .addSelect('COUNT(*)', 'entryCount')
-      .addSelect('SUM(pe.target_quantity)', 'target')
-      .addSelect('SUM(pe.actual_quantity)', 'actual')
-      .addSelect('SUM(pe.scrap_quantity)', 'scrap')
-      .addSelect('COALESCE(SUM(pe.process_scrap_kg), 0)', 'processScrap')
-      .addSelect('SUM(pe.running_hours)', 'runningHours')
-      .addSelect('SUM(pe.downtime_hours)', 'downtimeHours')
-      .addSelect('AVG(pe.achievement_percentage)', 'avgAchievement')
+      .select('pe.*')
+      .addSelect('depPerf.name', 'stage')
+      .addSelect('m.machine_code', 'machine_code')
       .where('pe.company_id = :companyId', { companyId })
       .andWhere('pe.is_active = true');
 
@@ -1607,48 +1532,53 @@ export class DashboardService {
     if (filters?.shiftId) entryQb.andWhere('pe.shift_id = :shiftId', { shiftId: filters.shiftId });
     applyDivisionScopeFilter(entryQb, 'pe.divisionId', filters?.allowedDivisionIds);
 
-    entryQb.groupBy('COALESCE(pe.machine_id::text, m.id::text)')
-      .addGroupBy('COALESCE(m.machine_code, pe.machine_no)')
-      .addGroupBy('pe.machine_no')
-      .orderBy('COALESCE(m.machine_code, pe.machine_no)', 'ASC');
-    const performance = await entryQb.getRawMany();
+    const [machineScope, machineArgs] = entryQb.getQueryAndParameters();
+    const performance = await this.entryRepo.query(`
+      SELECT machine_id AS "machineId", machine_code AS "machineCode", machine_no AS "machineNo", unit,
+        SUM(entry_count) AS "entryCount", SUM(goal) AS target, SUM(actual) AS actual,
+        SUM(rejected) AS scrap, SUM(cutting_kg) AS "processScrap", SUM(legacy_kg) AS "legacyScrapKg",
+        SUM(running_hours * entry_count) AS "runningHours", SUM(downtime_hours * entry_count) AS "downtimeHours",
+        AVG(achievement_percentage) FILTER (WHERE entry_count = 1) AS "avgAchievement"
+      FROM (${dashboardProduction(machineScope)}) facts
+      GROUP BY machine_id, machine_code, machine_no, unit ORDER BY COALESCE(machine_code, machine_no), unit
+    `, machineArgs);
 
     const normalizeKey = (k?: string | null) => (k || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-    const perfMap = new Map<string, any>();
+    const perfMap = new Map<string, any[]>();
     for (const p of performance) {
       const perfObj = {
+        recordedUom: p.unit,
         machineNo: p.machineCode || p.machineNo,
         entryCount: parseInt(p.entryCount, 10),
         targetQuantity: Math.round(Number(p.target) * 100) / 100,
         actualQuantity: Math.round(Number(p.actual) * 100) / 100,
         scrapQuantity: Math.round(Number(p.scrap) * 100) / 100,
         processScrapKg: Math.round(Number(p.processScrap) * 100) / 100,
+        legacyScrapKg: Number(p.legacyScrapKg ?? 0),
         runningHours: Math.round(Number(p.runningHours) * 100) / 100,
         downtimeHours: Math.round(Number(p.downtimeHours) * 100) / 100,
         avgAchievement: p.avgAchievement != null ? Math.round(Number(p.avgAchievement) * 100) / 100 : 0,
       };
 
-      if (p.machineId) perfMap.set(p.machineId.toLowerCase(), perfObj);
-      if (p.machineCode) {
-        perfMap.set(p.machineCode.toLowerCase().trim(), perfObj);
-        perfMap.set(normalizeKey(p.machineCode), perfObj);
+      const keys = new Set<string>();
+      if (p.machineId) keys.add(p.machineId.toLowerCase());
+      for (const code of [p.machineCode, p.machineNo]) {
+        if (code) {
+          keys.add(code.toLowerCase().trim());
+          keys.add(normalizeKey(code));
+        }
       }
-      if (p.machineNo) {
-        perfMap.set(p.machineNo.toLowerCase().trim(), perfObj);
-        perfMap.set(normalizeKey(p.machineNo), perfObj);
-      }
+      for (const key of keys) perfMap.set(key, [...(perfMap.get(key) ?? []), perfObj]);
     }
 
-    return machines.map(m => {
-      const deptLower = (m.department?.name || '').toLowerCase();
-      const isNoCuttingDept = deptLower.includes('pack') || deptLower.includes('plat');
-      const perf =
+    return machines.flatMap(m => {
+      const perf: any[] =
         (m.id && perfMap.get(m.id.toLowerCase())) ||
         (m.machineCode && perfMap.get(m.machineCode.toLowerCase().trim())) ||
         (m.machineCode && perfMap.get(normalizeKey(m.machineCode))) ||
         (m.machineNumber && perfMap.get(m.machineNumber.toLowerCase().trim())) ||
-        (m.name && perfMap.get(m.name.toLowerCase().trim())) || {
+        (m.name && perfMap.get(m.name.toLowerCase().trim())) || [{
           machineNo: m.machineCode,
           entryCount: 0,
           targetQuantity: 0,
@@ -1658,23 +1588,17 @@ export class DashboardService {
           runningHours: 0,
           downtimeHours: 0,
           avgAchievement: 0,
-        };
+        }];
 
-      // In packing and plating departments, all scrap is Part Reject with zero cutting scrap
-      const scrapQuantity = isNoCuttingDept ? Math.round((perf.scrapQuantity + perf.processScrapKg) * 100) / 100 : perf.scrapQuantity;
-      const processScrapKg = isNoCuttingDept ? 0 : perf.processScrapKg;
-
-      return {
+      return perf.map(row => ({
         id: m.id,
         machineCode: m.machineCode,
         machineName: m.name,
         departmentName: m.department?.name ?? null,
         status: m.status,
         criticality: m.criticality,
-        ...perf,
-        scrapQuantity,
-        processScrapKg,
-      };
+        ...row,
+      }));
     });
   }
 

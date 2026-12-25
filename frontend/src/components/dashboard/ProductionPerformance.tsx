@@ -45,7 +45,7 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
   const detail = weekdays.find(w => w.date === selectedWeekday);
   const overview = weekday && !detail;
   const trendView = { ...daily, points: detail ? detail.days : overview ? weekdays : daily.points };
-  const maxScrap = Math.max(0, ...rows.map((r) => r.rejectedKg + r.cuttingKg));
+  const maxScrap = Math.max(0, ...rows.map((r) => (r.rejectedKg ?? 0) + r.cuttingKg));
 
   const buildReport = () => ({
     tabTitle: 'Production Performance',
@@ -58,13 +58,13 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
         { title: 'Variance', format: 'qty' as const, total: 'unit' as const, unitColumn: 1 },
         { title: 'Achievement', format: 'pct' as const },
         { title: 'Rejected Qty', format: 'qty' as const, total: 'unit' as const, unitColumn: 1 },
-        { title: 'Part Rejection (KG)', format: 'qty' as const, total: 'sum' as const },
+        { title: 'Part Rejection (KG)', format: 'qty' as const, total: rows.every(r => r.rejectedKg != null) ? 'sum' as const : undefined },
         { title: 'Cutting Scrap (KG)', format: 'qty' as const, total: 'sum' as const },
         { title: 'Entries', format: 'int' as const, total: 'sum' as const },
       ],
       rows: rows.map((r) => [
         r.name, r.unit, r.target, r.actual, r.actual - r.target, r.target > 0 ? percentOf(r.actual, r.target) : '',
-        r.rejected, r.rejectedKg, r.cuttingKg, r.entries,
+        r.rejected, r.rejectedKg ?? 'Unavailable', r.cuttingKg, r.entries,
       ]),
     }],
   });
@@ -124,7 +124,7 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
       ) : (
         <ul className="dh-depts">
           {rows.map((r) => (
-            <li key={r.id} title={`${fmtInt(r.entries)} entries`}>
+            <li key={`${r.id}:${r.unit}`} title={`${fmtInt(r.entries)} entries`}>
               <span className="dh-depts__name">{r.name}</span>
               {view === 'output' ? (
                 <>
@@ -137,15 +137,15 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
               ) : (
                 <>
                   <ThinBar
-                    pct={maxScrap > 0 ? (r.rejectedKg / maxScrap) * 100 : 0}
+                    pct={maxScrap > 0 ? ((r.rejectedKg ?? 0) / maxScrap) * 100 : 0}
                     second={maxScrap > 0 ? (r.cuttingKg / maxScrap) * 100 : 0}
                   />
                   <span className="dh-depts__qty">
                     <span className="dh-muted">
-                      {r.unit === 'KG' ? fmtFigure(r.rejected) : fmtInt(r.rejected)} {r.unit} rejected, {fmtFigure(r.cuttingKg)} KG cutting
+                      {fmtFigure(r.rejected, 2)} {r.unit} rejected, {fmtFigure(r.cuttingKg, 2)} KG cutting
                     </span>
                   </span>
-                  <span className="dh-depts__pct">{fmtFigure(r.rejectedKg + r.cuttingKg)} KG</span>
+                  <span className="dh-depts__pct">{r.rejectedKg == null ? 'Unavailable' : `${fmtFigure(r.rejectedKg + r.cuttingKg, 2)} KG`}</span>
                 </>
               )}
             </li>
