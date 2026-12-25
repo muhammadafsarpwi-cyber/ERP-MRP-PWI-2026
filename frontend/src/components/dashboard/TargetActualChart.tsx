@@ -180,17 +180,21 @@ export const useTrendView = (
 };
 export type TrendView = ReturnType<typeof useTrendView>;
 
-/**
- * Each stage keeps one colour everywhere, in floor order. Neighbours in the
- * stack stay distinct for colour-blind readers in light and dark. The two lines
- * share the five colours: they use different units, so never share a chart.
- */
+/** Both production lines use the same five stages of the ramp, even when filtered. */
 const useDepartmentColor = (): ((name: string) => string) => {
   const { token } = theme.useToken();
-  return useCallback((name: string) => {
-    const colors = [token['blue-6'], token['magenta-6'], token['orange-6'], token['cyan-6'], token['green-5']];
-    const rank = stageRank(name);
-    return rank < colors.length * 2 ? colors[rank % colors.length] : token.colorTextTertiary;
+  return useMemo(() => {
+    const colors = [
+      `color-mix(in srgb, ${token.colorPrimary} 78%, ${token.colorText})`,
+      `color-mix(in srgb, ${token.colorInfo} 55%, ${token.colorTextTertiary})`,
+      `color-mix(in srgb, ${token.colorInfo} 54%, ${token.colorSuccess})`,
+      `color-mix(in srgb, ${token.colorSuccess} 65%, ${token.colorBgContainer})`,
+      `color-mix(in srgb, ${token.colorWarning} 84%, ${token.colorBgContainer})`,
+    ];
+    return (name: string) => {
+      const rank = stageRank(name);
+      return rank < colors.length * 2 ? colors[rank % colors.length] : token.colorTextTertiary;
+    };
   }, [token]);
 };
 
@@ -252,19 +256,16 @@ const roundedTop = (x: number, y: number, w: number, bottom: number): string => 
 
 /** Smallest margins. Longer axis and average labels widen the sides. */
 const PAD = { left: 56, right: 80, bottom: 32 };
-/** Space between a bar and its label, between quantity and share, and above the label. */
-const LABEL_GAP = { bar: 8, trend: 13, share: 5, edge: 6 };
-/** The Peak badge floats above every label, joined to its bar or point by a stem. */
-const BADGE = { height: 24, gap: 6 };
-/** Two flat lines of 11px text. */
-const FLAT_LABEL_HEIGHT = 26;
+const PILL_HEIGHT = 20;
+const PEAK_SPACE = 24;
 /** Widest likely size of a bold 11px label, so space is reserved before it is drawn. */
 const labelWidth = (text: string): number =>
   Array.from(text).reduce((sum, ch) => sum + (/[., ]/.test(ch) ? 4 : /[%K]/.test(ch) ? 10 : 7.5), 0);
-/** Narrowest day column that keeps upright labels apart. Longer periods scroll. */
-const MIN_STEP: Record<TrendGrouping, number> = { day: 14, month: 68, quarter: 104 };
+const MIN_STEP: Record<TrendGrouping, number> = { day: 44, month: 68, quarter: 104 };
 
-/** Target against actual: actual as stacked department bars or one trend line, target as a line, average as a dashed line. The highest period carries the Peak badge. */
+const quantityFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
+/** Actual output by department or as a trend, with target and average reference lines. */
 const TargetActualChart: React.FC<{
   view: TrendView;
   unit: ProductionUnit;
@@ -279,6 +280,7 @@ const TargetActualChart: React.FC<{
   const lineColor = useLineColor(view.visible);
   const { mode, points, highlighted } = view;
   const boxRef = useRef<HTMLDivElement>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
   const [boxWidth, setBoxWidth] = useState(720);
   const [hovered, setHovered] = useState<number | null>(null);
   const id = useId().replace(/:/g, '');
@@ -299,32 +301,23 @@ const TargetActualChart: React.FC<{
   const averageText = average === null ? '' : `Average ${axisLabel(average, average < 100000 ? 1 : 0)}`;
   const padLeft = Math.max(PAD.left, 16 + labelWidth(axisLabel(max)));
   const padRight = Math.max(PAD.right, 12 + labelWidth(averageText));
-  const width = Math.max(boxWidth, padLeft + padRight + points.length * MIN_STEP[grouping]);
-  const step = Math.max(1, (width - padLeft - padRight) / Math.max(1, points.length));
-  const shareOf = (p: TrendPoint) => (p.target > 0 ? `${Math.round(percentOf(p.actual, p.target))}%` : '');
-  const labelled = points.filter((p) => p.actual > 0);
-  const widest = (texts: string[]) => Math.max(0, ...texts.map(labelWidth));
-  const shareWidth = widest(labelled.map(shareOf));
-  // The fullest figure that fits its day column lies flat. When none fits, the full one stands upright.
-  const formats = [fmtInt, (v: number) => axisLabel(v), (v: number) => axisLabel(v, v < 100000 ? 1 : 0)];
-  const fitting = formats.find((f) => Math.max(shareWidth, widest(labelled.map((p) => f(p.actual)))) + 4 <= step);
-  const flat = fitting !== undefined;
-  const quantity = fitting ?? fmtInt;
-  const labelHeight = flat ? FLAT_LABEL_HEIGHT : widest(labelled.map((p) => quantity(p.actual))) + LABEL_GAP.share + shareWidth;
-  // Headroom comes from the longest label, so even a bar at the axis maximum keeps its label inside the chart.
-  const labelGap = mode === 'trend' ? LABEL_GAP.trend : LABEL_GAP.bar;
+  const shares = points.map((p) => p.actual > 0 && p.target > 0 ? `${Math.round(percentOf(p.actual, p.target))}%` : '');
+  const pillWidths = shares.map((share) => Math.max(36, Math.ceil(labelWidth(share)) + 10));
+  const minStep = Math.max(MIN_STEP[grouping], ...pillWidths.map((w) => w + 6));
+  const width = Math.max(boxWidth, padLeft + padRight + points.length * minStep);
+  const step = (width - padLeft - padRight) / Math.max(1, points.length);
+  const labelGap = mode === 'trend' ? 13 : 6;
   const highest = Math.max(0, ...points.map((p) => p.actual));
   // One period alone is not a peak.
-  const peak = labelled.length > 1 ? points.findIndex((p) => p.actual === highest) : -1;
-  // The badge brings its own height, so it never squeezes the plot.
-  const badgeSpace = peak === -1 ? 0 : BADGE.height + BADGE.gap;
-  const top = Math.ceil(labelGap + labelHeight + LABEL_GAP.edge + badgeSpace);
+  const peak = points.filter((p) => p.actual > 0).length > 1 ? points.findIndex((p) => p.actual === highest) : -1;
+  const badgeSpace = peak === -1 ? 0 : PEAK_SPACE;
+  const top = labelGap + PILL_HEIGHT + 6 + badgeSpace;
 
   const chartHeight = height + badgeSpace;
   const bottom = chartHeight - PAD.bottom;
   const plotH = bottom - top;
   const plotRight = width - padRight;
-  const barW = Math.min(grouping === 'day' ? 36 : 72, Math.max(3, step * 0.6));
+  const barW = Math.min(grouping === 'day' ? 42 : 72, step * 0.68);
   const y = (v: number) => bottom - (Math.max(0, v) / max) * plotH;
   const cx = (i: number) => padLeft + step * i + step / 2;
   // Month and fiscal quarter columns already reserve space for their full labels.
@@ -333,35 +326,53 @@ const TargetActualChart: React.FC<{
   const pick = grouping === 'day' ? onSelectDate : undefined;
   const chosen = grouping === 'day' ? points.findIndex((p) => p.date === selectedDate) : -1;
   const active = hovered !== null ? points[hovered] : undefined;
+  const tipAnchor = active && hovered !== null ? cx(hovered) : null;
+
+  // Position against the visible scroll window, including single-period views.
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    const tip = tipRef.current;
+    if (!box || !tip || tipAnchor === null) return;
+    const position = () => {
+      const left = box.scrollLeft + 4;
+      const right = box.scrollLeft + box.clientWidth - tip.offsetWidth - 4;
+      const gap = barW / 2 + 8;
+      const preferred = tipAnchor + gap <= right ? tipAnchor + gap : tipAnchor - gap - tip.offsetWidth;
+      tip.style.left = `${Math.max(left, Math.min(preferred, right))}px`;
+    };
+    position();
+    box.addEventListener('scroll', position);
+    return () => box.removeEventListener('scroll', position);
+  }, [tipAnchor, barW, boxWidth, active, unit, grouping]);
 
   const xs = points.map((_, i) => cx(i));
   const actualYs = points.map((p) => y(p.actual));
   const curve = smoothPath(xs, actualYs);
   const tangents = curveTangents(step, actualYs);
-  /** Baselines of a flat label's quantity and share, or the foot of an upright one, clear of the curve. */
-  const labelSpot = (p: TrendPoint, i: number): { quantityY: number; shareY: number } => {
-    const above = (foot: number) => ({ quantityY: shareOf(p) && flat ? foot - 13 : foot, shareY: foot });
-    if (mode === 'bar') return above(actualYs[i] - labelGap);
-    const half = flat ? Math.min(step, Math.max(labelWidth(quantity(p.actual)), labelWidth(shareOf(p)))) / 2 : 6;
-    // Between two points the curve only rises or falls, so its ends under the label are its extremes.
-    const under = [actualYs[i], curveBeside(step, actualYs, tangents, i, -half), curveBeside(step, actualYs, tangents, i, half)];
-    const [highestY, lowestY] = [Math.min(...under), Math.max(...under)];
-    const fitsBelow = flat && lowestY + labelGap + FLAT_LABEL_HEIGHT <= bottom;
-    if (fitsBelow && lowestY - actualYs[i] < actualYs[i] - highestY) {
-      const first = lowestY + labelGap + 9;
-      return { quantityY: first, shareY: first + 13 };
-    }
-    return above(highestY - labelGap);
-  };
-
-  const peakText = peak === -1 ? '' : ['Peak', fmtInt(points[peak].actual), unit, shareOf(points[peak])].filter(Boolean).join(' ');
-  const peakWidth = labelWidth(peakText) + 20;
-
+  const targetYs = points.map((p) => y(p.target));
+  const targetTangents = curveTangents(step, targetYs);
   const targetPath = points.length === 1
-    ? 'M' + (cx(0) - barW) + ' ' + y(points[0].target) + 'h' + (barW * 2)
-    : mode === 'trend'
-      ? smoothPath(xs, points.map((p) => y(p.target)))
-      : points.map((p, i) => (i ? 'L' : 'M') + cx(i) + ' ' + y(p.target)).join('');
+    ? `M${cx(0) - barW} ${targetYs[0]}h${barW * 2}`
+    : smoothPath(xs, targetYs);
+
+  // Each curve is monotone between samples. Check both edges of the pill and its centre.
+  const labelTop = (i: number) => {
+    const half = pillWidths[i] / 2 + 2;
+    const span = (ys: number[], slopes: number[]) => [
+      curveBeside(step, ys, slopes, i, -half), ys[i], curveBeside(step, ys, slopes, i, half),
+    ];
+    const actualTop = mode === 'trend' ? Math.min(...span(actualYs, tangents)) : Math.min(actualYs[i], bottom - 2);
+    let foot = actualTop - labelGap;
+    const height = (shares[i] ? PILL_HEIGHT : 0) + (i === peak ? PEAK_SPACE : 0);
+    const target = span(targetYs, targetTangents);
+    // Clear the lower reference first so moving up cannot introduce another overlap.
+    const references = [[Math.min(...target), Math.max(...target)]];
+    if (average !== null) references.push([y(average), y(average)]);
+    for (const [upper, lower] of references.sort((a, b) => b[0] - a[0])) {
+      if (upper < foot + 3 && lower > foot - height - 3) foot = upper - 3;
+    }
+    return foot - height;
+  };
 
   const bar = (p: TrendPoint, i: number) => {
     const x = cx(i) - barW / 2;
@@ -381,16 +392,15 @@ const TargetActualChart: React.FC<{
           const from = y(base);
           base += s.actual;
           const to = n === filled.length - 1 ? Math.min(y(base), bottom - 2) : y(base);
-          // A 1px gap above and below keeps touching segments apart.
-          const start = n > 0 && from - to > 3 ? from - 1 : from;
-          const end = n < filled.length - 1 && from - to > 3 ? to + 1 : to;
+          // Take a single pixel from the upper segment only, preserving thin slices.
+          const gap = n > 0 && from - to >= 2 ? 1 : 0;
           return (
             <rect
               key={s.id}
               x={x}
-              y={end}
+              y={to}
               width={barW}
-              height={Math.max(1, start - end)}
+              height={Math.max(0, from - to - gap)}
               fill={colorOf(s.name)}
               opacity={highlighted && highlighted !== s.id ? 0.25 : 1}
             />
@@ -426,19 +436,22 @@ const TargetActualChart: React.FC<{
     );
   };
 
-  /** Quantity and share sit in the badge, so the peak has no second label. */
-  const peakBadge = () => {
-    const x = cx(peak);
-    const badgeY = actualYs[peak] - labelGap - labelHeight - BADGE.gap - BADGE.height;
-    const left = Math.max(4, Math.min(x - peakWidth / 2, width - 4 - peakWidth));
-    const foot = actualYs[peak] - (mode === 'trend' ? 12 : 3);
+  const periodLabel = (p: TrendPoint, i: number) => {
+    if (!shares[i] && i !== peak) return null;
+    const w = pillWidths[i];
+    const topY = labelTop(i);
+    const pillY = topY + (i === peak ? PEAK_SPACE : 0);
     return (
-      <g>
-        <line x1={x} x2={x} y1={badgeY + BADGE.height} y2={foot} stroke={token.colorWarning} strokeWidth={1.5} strokeLinecap="round" />
-        <rect x={left} y={badgeY} width={peakWidth} height={BADGE.height} rx={BADGE.height / 2} fill={token.colorWarning} />
-        <text x={left + peakWidth / 2} y={badgeY + 16} textAnchor="middle" className="dh-chart__peak" fill={accentInk(token.colorWarning)}>
-          {peakText}
-        </text>
+      <g key={p.date} textAnchor="middle">
+        {i === peak && (
+          <text x={xs[i]} y={topY + 15} className="dh-chart__peak" fill={token.colorWarningText}>Peak</text>
+        )}
+        {shares[i] && (
+          <>
+            <rect x={xs[i] - w / 2} y={pillY} width={w} height={PILL_HEIGHT} rx={PILL_HEIGHT / 2} className="dh-chart__pill" />
+            <text x={xs[i]} y={pillY + 14} className="dh-chart__share">{shares[i]}</text>
+          </>
+        )}
       </g>
     );
   };
@@ -483,12 +496,13 @@ const TargetActualChart: React.FC<{
               d={targetPath}
               fill="none"
               stroke={token.colorTextSecondary}
+              strokeOpacity={0.65}
               strokeWidth={1.5}
               strokeLinejoin="round"
             />
             {average !== null && (
               <>
-                <line x1={padLeft} x2={plotRight} y1={y(average)} y2={y(average)} stroke={token.colorText} strokeWidth={1.5} strokeDasharray="6 4" />
+                <line x1={padLeft} x2={plotRight} y1={y(average)} y2={y(average)} stroke={token.colorTextSecondary} strokeOpacity={0.7} strokeWidth={1.5} strokeDasharray="6 4" />
                 <text x={plotRight + 8} y={y(average) + 4} className="dh-chart__average">{averageText}</text>
               </>
             )}
@@ -505,23 +519,7 @@ const TargetActualChart: React.FC<{
                 {points.map(node)}
               </>
             )}
-            {points.map((p, i) => {
-              if (p.actual <= 0 || i === peak) return null;
-              const share = shareOf(p);
-              const { quantityY, shareY } = labelSpot(p, i);
-              return flat ? (
-                <text key={p.date} textAnchor="middle" className="dh-chart__value">
-                  <tspan x={cx(i)} y={quantityY}>{quantity(p.actual)}</tspan>
-                  {share && <tspan x={cx(i)} y={shareY} className="dh-chart__share">{share}</tspan>}
-                </text>
-              ) : (
-                <text key={p.date} transform={`translate(${cx(i) + 4} ${shareY}) rotate(-90)`} className="dh-chart__value">
-                  {quantity(p.actual)}
-                  {share && <tspan dx={LABEL_GAP.share} className="dh-chart__share">{share}</tspan>}
-                </text>
-              );
-            })}
-            {peak !== -1 && peakBadge()}
+            {points.map(periodLabel)}
             {points.map((p, i) => {
               const selected = i === chosen;
               if (!selected && i % labelEvery !== 0) return null;
@@ -554,10 +552,7 @@ const TargetActualChart: React.FC<{
             ))}
           </svg>
           {active && hovered !== null && (
-            <div
-              className="dh-chart__tip"
-              style={cx(hovered) > width / 2 ? { right: width - cx(hovered) + step / 2 + 8 } : { left: cx(hovered) + step / 2 + 8 }}
-            >
+            <div ref={tipRef} className="dh-chart__tip" style={{ maxWidth: boxWidth - 8 }}>
               <b>
                 {bucketName(active.date, grouping)}
                 {hovered === peak && <em style={{ background: token.colorWarning, color: accentInk(token.colorWarning) }}>Peak</em>}
@@ -568,7 +563,7 @@ const TargetActualChart: React.FC<{
                   {active.segments.map((s) => (
                     <React.Fragment key={s.id}>
                       <span className="dh-chart__dept"><i className="dh-legend__bar" style={{ background: colorOf(s.name) }} />{s.name}</span>
-                      <strong>{fmtInt(s.actual)}</strong>
+                      <strong>{quantityFormat.format(s.actual)}</strong>
                       <strong className={toneClass(percentOf(s.actual, s.target), s.target > 0)}>
                         {s.target > 0 ? fmtPct(percentOf(s.actual, s.target)) : '—'}
                       </strong>
@@ -576,8 +571,8 @@ const TargetActualChart: React.FC<{
                   ))}
                 </div>
               )}
-              <span>Actual <strong>{fmtInt(active.actual)} {unit}</strong></span>
-              <span>Target <strong>{fmtInt(active.target)} {unit}</strong></span>
+              <span>Actual <strong>{quantityFormat.format(active.actual)} {unit}</strong></span>
+              <span>Target <strong>{quantityFormat.format(active.target)} {unit}</strong></span>
               <span>
                 Achievement
                 <strong className={toneClass(percentOf(active.actual, active.target), active.target > 0)}>
@@ -627,7 +622,7 @@ export const TrendLegend: React.FC<{ view: TrendView; grouping?: TrendGrouping }
           </button>
         );
       })}
-      <span><i className="dh-legend__line" />Target</span>
+      <span><i className="dh-legend__line dh-legend__line--target" />Target</span>
       <span title={`Average of the ${grouping}s with output`}><i className="dh-legend__line dh-legend__line--dashed" />Average</span>
     </span>
   );

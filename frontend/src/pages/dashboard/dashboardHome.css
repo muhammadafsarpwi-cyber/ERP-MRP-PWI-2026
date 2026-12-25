@@ -196,7 +196,8 @@ button.dh-kpi:hover, button.dh-tile:hover {
 .dh-legend__bar { width: 12px; height: 8px; border-radius: 2px; background: var(--dh-primary); }
 .dh-legend__line { width: 16px; height: 0; border-top: 2px solid var(--dh-text-2); }
 .dh-legend__line--actual { border-top-width: 3px; }
-.dh-legend__line--dashed { border-top: 2px dashed var(--dh-text); }
+.dh-legend__line--target { opacity: 0.65; }
+.dh-legend__line--dashed { border-top-style: dashed; opacity: 0.7; }
 .dh-legend .dh-legend__toggle {
   display: inline-flex; align-items: center; gap: 8px; min-height: 24px; padding: 0 4px; margin: 0 -4px; border: 0; border-radius: 4px;
   background: none; font-size: inherit; color: var(--dh-text); cursor: pointer;
@@ -212,16 +213,21 @@ button.dh-kpi:hover, button.dh-tile:hover {
 .dh-chart__plot { position: relative; }
 .dh-chart svg { display: block; }
 .dh-chart__tick { font-size: 11px; font-variant-numeric: tabular-nums; fill: var(--dh-text-2); }
-.dh-chart__value, .dh-chart__average {
+.dh-chart__average {
   font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; fill: var(--dh-text);
   paint-order: stroke; stroke: var(--dh-bg); stroke-width: 3px; stroke-linejoin: round;
 }
-.dh-chart__share { font-weight: 600; fill: var(--dh-text-2); }
+.dh-chart__pill {
+  fill: color-mix(in srgb, var(--dh-primary) 8%, var(--dh-bg));
+  stroke: color-mix(in srgb, var(--dh-primary) 20%, var(--dh-bg));
+}
+.dh-chart__share { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; fill: var(--dh-text); }
 .dh-chart__tick--selected { font-weight: 700; fill: var(--dh-text); }
 .dh-chart__peak { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .dh-chart__bar { transition: opacity 140ms var(--dh-ease); }
 .dh-chart__bar--dimmed { opacity: 0.5; }
 .dh-chart__tip {
+  width: max-content; box-sizing: border-box; font-variant-numeric: tabular-nums;
   position: absolute; top: 8px; z-index: 1; display: flex; flex-direction: column; gap: 4px; min-width: 176px; padding: 12px 16px;
   border: 1px solid var(--dh-border); border-radius: var(--dh-radius-lg); background: var(--dh-bg-elevated);
   box-shadow: var(--dh-shadow); font-size: var(--dh-xs); color: var(--dh-text-2); pointer-events: none;
@@ -240,7 +246,7 @@ button.dh-kpi:hover, button.dh-tile:hover {
 }
 .dh-chart__depts > :not(:nth-child(3n + 1)) { justify-content: flex-end; text-align: right; }
 .dh-chart__tip span { display: flex; justify-content: space-between; gap: 16px; }
-.dh-chart__tip .dh-chart__dept { align-items: center; justify-content: flex-start; gap: 8px; }
+.dh-chart__tip .dh-chart__dept { align-items: center; justify-content: flex-start; gap: 8px; white-space: normal; overflow-wrap: anywhere; }
 .dh-chart__tip strong { font-weight: 600; }
 .dh-chart__tip strong:not([class*='dh-']) { color: var(--dh-text); }
 .dh-moment__head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 16px; }
