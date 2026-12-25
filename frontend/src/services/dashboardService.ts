@@ -95,6 +95,8 @@ export interface ProductionSummary {
     enableConversionBridge?: boolean;
     avgWeightPerMeter?: number;
     avgWeightPerPiece?: number;
+    /** Weight per metre of the rejected items only. */
+    rejectedWeightPerMeter?: number;
     /** Unit actually recorded on this department's entries: PCS, M or KG. */
     recordedUom?: 'PCS' | 'M' | 'KG' | string | null;
     entryCount: number;

@@ -243,7 +243,8 @@ const AchievementCard: React.FC<{ data: ProductionSummary | null; loading: boole
     let rejectedKg = 0;
     for (const d of rows) {
       const quantity = Number(unit === 'KG' ? d.scrapQuantity : d.productRejectionPieces ?? d.productRejection ?? d.scrapQuantity) || 0;
-      const weight = unit === 'KG' ? 1 : Number(unit === 'M' ? d.avgWeightPerMeter : d.avgWeightPerPiece);
+      const weight = unit === 'KG' ? 1
+        : Number(unit === 'M' ? d.rejectedWeightPerMeter || d.avgWeightPerMeter : d.avgWeightPerPiece);
       rejected += quantity;
       if (quantity) {
         rejectedKg += unit === 'PCS' && d.productRejectionKg != null

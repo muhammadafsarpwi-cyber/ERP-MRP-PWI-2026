@@ -780,6 +780,11 @@ export class DashboardService {
         totalOvertimeHours: string;
       }>();
 
+    // Item weight averaged by quantity, so quantity × average equals the true weight.
+    // Items without a weight are left out and take the department average.
+    const weightedAverage = (weight: string, quantity: string) =>
+      `SUM(${quantity} * ${weight}) FILTER (WHERE ${weight} > 0) / NULLIF(SUM(${quantity}) FILTER (WHERE ${weight} > 0), 0)`;
+
     const deptRows = await applyScope(this.entryRepo.createQueryBuilder('pe'))
       .select('pe.department_id', 'departmentId')
       .addSelect('dep.name', 'departmentName')
@@ -802,8 +807,11 @@ export class DashboardService {
           ELSE 0
         END
       ), 0)`, 'overtimeHours')
-      .addSelect('COALESCE(AVG(it.weight_per_meter), 0)', 'avgWeightPerMeter')
-      .addSelect('COALESCE(AVG(it.weight_per_piece), 0.008)', 'avgWeightPerPiece')
+      .addSelect(`COALESCE(${weightedAverage('it.weight_per_meter', 'pe.actual_quantity')}, AVG(NULLIF(it.weight_per_meter, 0)), 0)`, 'avgWeightPerMeter')
+      .addSelect(`COALESCE(${weightedAverage('it.weight_per_piece', 'pe.actual_quantity')}, AVG(NULLIF(it.weight_per_piece, 0)), 0.008)`, 'avgWeightPerPiece')
+      // Rejected parts have their own item mix. Null when nothing was rejected.
+      .addSelect(weightedAverage('it.weight_per_piece', 'pe.scrap_quantity'), 'rejectedWeightPerPiece')
+      .addSelect(weightedAverage('it.weight_per_meter', 'pe.scrap_quantity'), 'rejectedWeightPerMeter')
       // Unit actually recorded on this department's entries (dominant class).
       // Masters can disagree with the floor (e.g. CCD Packing master = PCS,
       // entries = M), and the dashboard must show the physical unit used.
@@ -839,6 +847,8 @@ export class DashboardService {
         overtimeHours: string;
         avgWeightPerMeter: string;
         avgWeightPerPiece: string;
+        rejectedWeightPerPiece?: string | null;
+        rejectedWeightPerMeter?: string | null;
         recordedUom: string | null;
       }>();
 
@@ -932,6 +942,17 @@ export class DashboardService {
             enableConversionBridge: true,
           };
         } else {
+          // Merge the weights before the quantities they are averaged over.
+          const merged = (a: number, qtyA: number, b: number, qtyB: number) =>
+            String(qtyA + qtyB > 0 ? (a * qtyA + b * qtyB) / (qtyA + qtyB) : a);
+          spokePackingAcc.rejectedWeightPerPiece = merged(
+            num(spokePackingAcc.rejectedWeightPerPiece ?? spokePackingAcc.avgWeightPerPiece), num(spokePackingAcc.scrapQuantity),
+            num(r.rejectedWeightPerPiece ?? r.avgWeightPerPiece), num(r.scrapQuantity),
+          );
+          spokePackingAcc.avgWeightPerPiece = merged(
+            num(spokePackingAcc.avgWeightPerPiece), num(spokePackingAcc.actualQuantity),
+            num(r.avgWeightPerPiece), num(r.actualQuantity),
+          );
           spokePackingAcc.entryCount = String(Number(spokePackingAcc.entryCount || 0) + Number(r.entryCount || 0));
           spokePackingAcc.targetQuantity = String(Number(spokePackingAcc.targetQuantity || 0) + Number(r.targetQuantity || 0));
           spokePackingAcc.actualQuantity = String(Number(spokePackingAcc.actualQuantity || 0) + Number(r.actualQuantity || 0));
@@ -1223,7 +1244,7 @@ export class DashboardService {
         const productRejectionPieces = isWeightBased ? 0 : scrapQuantity;
         const productRejectionKg = isWeightBased
           ? scrapQuantity
-          : round2(scrapQuantity * (num((r as any).avgWeightPerPiece) || 0.008));
+          : round2(scrapQuantity * (num(r.rejectedWeightPerPiece) || num(r.avgWeightPerPiece) || 0.008));
         const processCuttingScrap = isNoCuttingDept || isWeightBased ? 0 : rawProcScrap;
         const totalScrapKg = isWeightBased ? scrapQuantity : round2(processCuttingScrap + productRejectionKg);
 
@@ -1238,6 +1259,8 @@ export class DashboardService {
           enableConversionBridge: Boolean((r as any).enableConversionBridge ?? (r as any).enable_conversion_bridge),
           avgWeightPerMeter: num((r as any).avgWeightPerMeter),
           avgWeightPerPiece: num((r as any).avgWeightPerPiece) || 0.008,
+          /** Weight per metre of the rejected items only. */
+          rejectedWeightPerMeter: num(r.rejectedWeightPerMeter) || num(r.avgWeightPerMeter),
           /** Physical unit recorded on the entries: PCS (GRS folded in), M or KG. */
           recordedUom: (r as any).recordedUom || null,
           targetQuantity,

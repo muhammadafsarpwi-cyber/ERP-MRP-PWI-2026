@@ -92,7 +92,7 @@ export interface ProductionRow {
 /** Weight of rejected parts: per piece for pieces, per metre for metres. */
 const rejectionKg = (d: ProductionDepartment, unit: ProductionUnit, rejected: number): number => {
   if (unit === 'KG') return rejected;
-  if (unit === 'M') return rejected * (Number(d.avgWeightPerMeter) || 0);
+  if (unit === 'M') return rejected * (Number(d.rejectedWeightPerMeter) || Number(d.avgWeightPerMeter) || 0);
   return Number(d.productRejectionKg ?? rejected * (Number(d.avgWeightPerPiece) || DEFAULT_PIECE_KG)) || 0;
 };
 

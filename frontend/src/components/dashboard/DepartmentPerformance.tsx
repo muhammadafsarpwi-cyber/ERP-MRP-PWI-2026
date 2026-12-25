@@ -135,7 +135,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
       } else {
         const procCuttingScrap = Number(d.processCuttingScrap ?? d.processScrapKg ?? 0);
         const partRejKg = isMetres(reportingUom)
-          ? scrapPcs * unitWeight
+          ? scrapPcs * (Number(d.rejectedWeightPerMeter) || unitWeight)
           : Number(d.productRejectionKg ?? (scrapPcs * unitWeight));
         scrapKg = Math.round((procCuttingScrap + partRejKg) * 10) / 10;
       }
