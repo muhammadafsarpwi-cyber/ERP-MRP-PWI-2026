@@ -29,6 +29,8 @@ interface CardSelectDropdownProps {
   badgeBg?: string;
   badgeColor?: string;
   style?: React.CSSProperties;
+  compact?: boolean;
+  clearSelection?: () => void;
 }
 
 export const CardSelectDropdown: React.FC<CardSelectDropdownProps> = ({
@@ -48,6 +50,8 @@ export const CardSelectDropdown: React.FC<CardSelectDropdownProps> = ({
   placeholder,
   badgeBg = '#fef9c3',
   badgeColor = '#854d0e',
+  compact,
+  clearSelection,
   style,
 }) => {
   const [open, setOpen] = useState(false);
@@ -314,7 +318,17 @@ export const CardSelectDropdown: React.FC<CardSelectDropdownProps> = ({
       disabled={disabled}
     >
       <div
-        title={disabled && disabledReason ? disabledReason : undefined}
+        role={compact ? 'button' : undefined}
+        tabIndex={compact && !disabled ? 0 : undefined}
+        onKeyDown={compact ? (e) => {
+          if (!disabled && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            setOpen(!open);
+          }
+        } : undefined}
+        aria-expanded={compact ? open : undefined}
+        aria-label={compact ? `${label}: ${displayLabel}` : undefined}
+        title={disabled && disabledReason ? disabledReason : compact ? displayLabel : undefined}
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -348,53 +362,66 @@ export const CardSelectDropdown: React.FC<CardSelectDropdownProps> = ({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
-          {/* Left Icon Badge */}
-          <div
-            style={{
-              width: 28,
-              height: 28,
-              borderRadius: 6,
-              background: badgeBg,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: badgeColor,
-              fontSize: 13,
-              flexShrink: 0,
-            }}
-          >
-            {icon}
-          </div>
+          {compact ? (
+            <>
+              {icon}
+              <span className="dh-filter-value">{activeOption?.name || allLabel}</span>
+            </>
+          ) : (
+            <>
+              {/* Left Icon Badge */}
+              <div
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 6,
+                  background: badgeBg,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: badgeColor,
+                  fontSize: 13,
+                  flexShrink: 0,
+                }}
+              >
+                {icon}
+              </div>
 
-          {/* Text Stack */}
-          <div style={{ flex: 1, minWidth: 0, textAlign: 'left', lineHeight: 1.15 }}>
-            <div
-              style={{
-                fontSize: 10,
-                fontWeight: 700,
-                color: 'var(--theme-text-muted, #64748b)',
-                textTransform: 'uppercase',
-                letterSpacing: '0.04em',
-              }}
-            >
-              {label}
-            </div>
-            <div
-              style={{
-                fontSize: 12,
-                fontWeight: 700,
-                color: 'var(--theme-heading, #0f172a)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                marginTop: 2,
-              }}
-            >
-              {displayLabel}
-            </div>
-          </div>
+              {/* Text Stack */}
+              <div style={{ flex: 1, minWidth: 0, textAlign: 'left', lineHeight: 1.15 }}>
+                <div
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 700,
+                    color: 'var(--theme-text-muted, #64748b)',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.04em',
+                  }}
+                >
+                  {label}
+                </div>
+                <div
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: 'var(--theme-heading, #0f172a)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    marginTop: 2,
+                  }}
+                >
+                  {displayLabel}
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
+        {clearSelection && (
+          <button type="button" className="dh-clear-division" aria-label="Remove division filter"
+            onClick={(e) => { e.stopPropagation(); clearSelection(); }}>×</button>
+        )}
         {/* Right Arrow */}
         <DownOutlined
           style={{

@@ -1,3 +1,4 @@
+import { industrial, industrialSeries } from '../../theme/DashboardTheme';
 import React, { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { theme } from 'antd';
 import dayjs from 'dayjs';
@@ -184,12 +185,11 @@ export type TrendView = ReturnType<typeof useTrendView>;
 const useDepartmentColor = (): ((name: string) => string) => {
   const { token } = theme.useToken();
   return useMemo(() => {
-    const colors = [
-      `color-mix(in srgb, ${token.colorPrimary} 78%, ${token.colorText})`,
-      `color-mix(in srgb, ${token.colorInfo} 55%, ${token.colorTextTertiary})`,
-      `color-mix(in srgb, ${token.colorInfo} 54%, ${token.colorSuccess})`,
-      `color-mix(in srgb, ${token.colorSuccess} 65%, ${token.colorBgContainer})`,
-      `color-mix(in srgb, ${token.colorWarning} 84%, ${token.colorBgContainer})`,
+    const colors = token.colorPrimary.toLowerCase() === industrial.colorPrimary ? industrialSeries : [
+      `color-mix(in srgb, ${token.colorPrimary} 65%, ${token.colorText})`,
+      token.colorPrimary,
+      ...[80, 60, 40].map(weight =>
+        `color-mix(in srgb, ${token.colorPrimary} ${weight}%, ${token.colorBgContainer})`),
     ];
     return (name: string) => {
       const rank = stageRank(name);
@@ -444,7 +444,7 @@ const TargetActualChart: React.FC<{
     return (
       <g key={p.date} textAnchor="middle">
         {i === peak && (
-          <text x={xs[i]} y={topY + 15} className="dh-chart__peak" fill={token.colorWarningText}>Peak</text>
+          <text x={xs[i]} y={topY + 15} className="dh-chart__peak" fill={token.colorPrimaryText}>Peak</text>
         )}
         {shares[i] && (
           <>

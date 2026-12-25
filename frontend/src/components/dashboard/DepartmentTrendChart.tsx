@@ -1,10 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { theme } from 'antd';
+import { BarChartOutlined, LineChartOutlined } from '@ant-design/icons';
+import { Select } from 'antd';
 import dayjs from 'dayjs';
 import type { ProductionTrendDay } from '../../services/dashboardService';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
 import { type DateRangePreset, EmptyState, SectionCard, SkeletonChart } from './dashboardShared';
-import { fmtInt, fmtPct, PillTrack, ReportActions, toneClass, type ReportScope } from './dashboardHomeUi';
+import { dashboardPeriod, fmtInt, fmtPct, PillTrack, ReportActions, toneClass, type ReportScope } from './dashboardHomeUi';
 import { isStoreDepartment, percentOf, type ProductionUnit } from './productionUnits';
 import TargetActualChart, {
   averageOutput, bucketName, groupTrend, TrendLegend, trendDepartments, trendPoints, trendUnits, useTrendView,
@@ -16,9 +17,9 @@ const GROUPINGS: Array<{ value: TrendGrouping; label: string }> = [
   { value: 'month', label: 'Month' },
   { value: 'quarter', label: 'Quarter' },
 ];
-const MODES: Array<{ value: TrendMode; label: string }> = [
-  { value: 'bar', label: 'Bar' },
-  { value: 'trend', label: 'Trend' },
+const MODES: Array<{ value: TrendMode; label: React.ReactNode }> = [
+  { value: 'bar', label: <><BarChartOutlined /> Bar</> },
+  { value: 'trend', label: <><LineChartOutlined /> Trend</> },
 ];
 const REPORT_TITLE: Record<TrendGrouping, string> = { day: 'Daily', month: 'Monthly', quarter: 'Quarterly' };
 
@@ -46,7 +47,6 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
   dateTo,
   reportScope,
 }) => {
-  const { token } = theme.useToken();
   // Selected department ID ('ALL' or department UUID)
   const [selectedDeptId, setSelectedDeptId] = useState<string>('ALL');
   const [pickedUnit, setPickedUnit] = useState<ProductionUnit>();
@@ -92,16 +92,6 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
   const scopeName = currentDept?.name ?? 'All Departments';
   const partly = visible.length < shownDepartments.length;
 
-  const control = (label: string, pills: React.ReactNode) => (
-    <div style={{ minWidth: 0, maxWidth: '100%' }}>
-      <div style={{
-        marginBottom: token.marginXXS, fontSize: 11, fontWeight: 600, letterSpacing: '.08em',
-        textTransform: 'uppercase', color: token.colorTextSecondary,
-      }}>{label}</div>
-      {pills}
-    </div>
-  );
-
   const buildReport = () => ({
     tabTitle: 'Production Trend',
     summary: [`Department: ${scopeName}`],
@@ -129,31 +119,29 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
     <SectionCard
       className="dh-moment"
       title="Target vs Actual Production"
-      subtitle={partly ? `${visible.length} of ${shownDepartments.length} departments` : scopeName}
-      extra={<ReportActions build={buildReport} scope={reportScope} disabled={units.length === 0} />}
-    >
-      <div className="dh-toolbar" style={{ alignItems: 'flex-start', gap: token.marginLG }}>
-        {control('Department',
-          <PillTrack
-            label="Department"
+      subtitle={[unit, 'Production filters', partly ? `${visible.length} of ${shownDepartments.length} departments` : '', dashboardPeriod(dateFrom, dateTo) || reportScope.period].filter(Boolean).join(' · ')}
+      extra={
+        <div className="dh-actions">
+          <Select
+            aria-label="Department"
+            style={{ width: 170 }}
             value={currentDept ? selectedDeptId : 'ALL'}
             onChange={setSelectedDeptId}
             options={[{ value: 'ALL', label: 'All Departments' }, ...floorDeptList.map((d) => ({ value: d.id, label: d.name }))]}
           />
-        )}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: token.marginLG, maxWidth: '100%' }}>
-          {longRange && control('Group by',
-            <PillTrack label="Group by" value={grouping} onChange={setPickedGrouping} options={GROUPINGS} />
-          )}
-          {units.length > 1 && unit && control('Unit',
+          <PillTrack label="Chart mode" value={mode} onChange={setMode} options={MODES} />
+          <ReportActions build={buildReport} scope={reportScope} disabled={units.length === 0} />
+        </div>
+      }
+    >
+      {(longRange || units.length > 1) && (
+        <div className="dh-toolbar">
+          {longRange && <PillTrack label="Group by" value={grouping} onChange={setPickedGrouping} options={GROUPINGS} />}
+          {units.length > 1 && unit && (
             <PillTrack label="Unit" value={unit} onChange={setPickedUnit} options={units.map((u) => ({ value: u, label: u }))} />
           )}
-          {control('Chart mode',
-            <PillTrack label="Chart mode" value={mode} onChange={setMode} options={MODES} />
-          )}
         </div>
-      </div>
-
+      )}
       {loading && trend.length === 0 ? (
         <SkeletonChart height={416} />
       ) : !unit ? (
@@ -169,13 +157,16 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
               {target > 0 && <><strong className={toneClass(pct)}>{fmtPct(pct)}</strong> of {fmtInt(target)} {unit} target</>}
               {average !== null && <>{target > 0 && ' · '}{REPORT_TITLE[grouping]} average {fmtInt(average)} {unit}</>}
             </span>
-            <TrendLegend view={view} grouping={grouping} />
+            <span className="dh-legend-line">
+              <TrendLegend view={view} grouping={grouping} />
+              <span>{REPORT_TITLE[grouping]}</span>
+            </span>
           </div>
           <TargetActualChart
             view={view}
             unit={unit}
             grouping={grouping}
-            height={360}
+            height={275}
             label={`${REPORT_TITLE[grouping]} production ${mode} chart in ${unit}, target against actual, ${scopeName}`}
             selectedDate={selectedDate}
             onSelectDate={onSelectDate}

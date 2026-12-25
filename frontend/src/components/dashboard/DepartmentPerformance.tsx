@@ -1,4 +1,6 @@
 import React, { useMemo } from 'react';
+import { Button, Dropdown } from 'antd';
+import { MoreOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { SectionCard, SkeletonRows, EmptyState } from './dashboardShared';
 import { fmtFigure, fmtInt, fmtPct, ReportActions, ThinBar, toneClass, type ReportScope } from './dashboardHomeUi';
@@ -74,24 +76,6 @@ function toUnitFigure(qty: number, d: ScorecardDeptRow): UnitFigure {
   }
   return { value: qty, unit: reporting };
 }
-
-/** Production line a row belongs to, or null when it is not a stage on a line. */
-const lineOf = (d: ScorecardDeptRow): 'spoke' | 'cable' | null => {
-  if (isStoreDepartment(d.name) || /nipple/i.test(d.name)) return null;
-  const rank = stageRank(d.name);
-  if (rank >= 10) return null;
-  if (d.divisionId === SPOKE_DIVISION_ID) return 'spoke';
-  return d.divisionId || rank >= 5 ? 'cable' : 'spoke';
-};
-
-/** Position on the wire: it runs from the first stage of a line to its last. */
-const wireOf = (rows: ScorecardDeptRow[], i: number): string => {
-  const line = lineOf(rows[i]);
-  if (!line) return '';
-  const before = i > 0 && lineOf(rows[i - 1]) === line;
-  const after = i < rows.length - 1 && lineOf(rows[i + 1]) === line;
-  return ` dh-wire${before ? ' dh-wire--in' : ''}${after ? ' dh-wire--out' : ''}`;
-};
 
 const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
   data,
@@ -332,7 +316,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
     <SectionCard
       className="dh-flush"
       title="Department Performance"
-      subtitle="In floor order"
+      subtitle="Production filters · In floor order"
       extra={<ReportActions build={buildReport} scope={reportScope} disabled={deptMatrix.length === 0} />}
     >
       {loading && !data ? (
@@ -356,11 +340,12 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
               </tr>
             </thead>
             <tbody>
-              {deptMatrix.map((d, i) => {
+              {deptMatrix.map((d) => {
                 const weighed = isKilograms(d.reportingUom);
+                const actions = shortcuts(d);
                 return (
                   <tr key={d.id}>
-                    <td className={`dh-stage${wireOf(deptMatrix, i)}`}>
+                    <td className="dh-stage">
                       <span className="dh-strong">{d.name}</span>
                       {d.poCode && <small className="dh-sub">PO {d.poCode}</small>}
                     </td>
@@ -373,8 +358,9 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
                       true,
                     )}
                     <td className="is-num">
-                      <span className={toneClass(d.eff, d.target > 0)}>{d.target > 0 ? fmtPct(d.eff) : '—'}</span>
-                      <ThinBar pct={d.eff} />
+                      <span className="dh-score"><ThinBar pct={d.eff} />
+                        <span className={toneClass(d.eff, d.target > 0)}>{d.target > 0 ? fmtPct(d.eff) : '—'}</span>
+                      </span>
                     </td>
                     <td className="is-num">
                       {weighed ? '—' : (
@@ -394,11 +380,15 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
                     </td>
                     <td className="is-num">{fmtFigure(d.otHours)} <small>h</small></td>
                     <td>
-                      <span className="dh-shortcuts">
-                        {shortcuts(d).map((x) => (
-                          <button key={x.label} type="button" aria-label={`${d.name}: ${x.label}`} onClick={x.go}>{x.label}</button>
-                        ))}
-                      </span>
+                      <Button type="link" size="small" onClick={actions[0].go}>{actions[0].label}</Button>
+                      <Dropdown
+                        trigger={['click']}
+                        menu={{ items: actions.map(({ label, go }) => ({ key: label, label, onClick: go })) }}
+                      >
+                        <Button type="link" size="small" title="Open department actions" aria-label={`Open ${d.name} actions`}>
+                          <MoreOutlined />
+                        </Button>
+                      </Dropdown>
                     </td>
                   </tr>
                 );

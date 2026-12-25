@@ -1,6 +1,7 @@
+import dayjs from 'dayjs';
 import React, { useState } from 'react';
 import { App, Button, Dropdown, theme } from 'antd';
-import { DownOutlined, FileExcelOutlined, FilePdfOutlined, PrinterOutlined } from '@ant-design/icons';
+import { DownloadOutlined, DownOutlined, FileExcelOutlined, FilePdfOutlined, PrinterOutlined } from '@ant-design/icons';
 import type { SalesAnalyticsReport } from '../../pages/sales/salesAnalyticsExport';
 import { achLevel } from './dashboardShared';
 
@@ -9,6 +10,7 @@ export const useDashboardVars = (): React.CSSProperties => {
   const { token } = theme.useToken();
   return {
     '--dh-bg': token.colorBgContainer,
+    '--dh-page': token.colorBgLayout,
     '--dh-bg-elevated': token.colorBgElevated,
     '--dh-fill': token.colorFillAlter,
     '--dh-track': token.colorFillSecondary,
@@ -42,6 +44,15 @@ export const fmtInt = (n: number): string => Math.round(Number(n) || 0).toLocale
 /** At most `digits` decimals, never abbreviated: "1.2M" would read as metres. */
 export const fmtFigure = (n: number, digits = 1): string =>
   (Number(n) || 0).toLocaleString('en-US', { maximumFractionDigits: digits });
+
+export const dashboardPeriod = (from?: string, to?: string): string => {
+  if (!from || !to) return '';
+  const start = dayjs(from);
+  const end = dayjs(to);
+  if (from === to) return start.format('DD MMM YYYY');
+  const first = start.format(start.isSame(end, 'month') ? 'DD' : 'DD MMM YYYY');
+  return `${first}–${end.format('DD MMM YYYY')}`;
+};
 
 export const fmtPct = (n: number): string => `${fmtFigure(n, 1)}%`;
 
@@ -146,7 +157,7 @@ export const ReportActions: React.FC<{
         onClick: ({ key }) => void run(key),
       }}
     >
-      <Button size="small" loading={busy}>Export <DownOutlined /></Button>
+      <Button icon={<DownloadOutlined />} loading={busy}>Export <DownOutlined /></Button>
     </Dropdown>
   );
 };

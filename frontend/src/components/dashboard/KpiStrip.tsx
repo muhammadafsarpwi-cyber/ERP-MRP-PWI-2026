@@ -1,5 +1,5 @@
 import React from 'react';
-import { BarChartOutlined, InboxOutlined, ShoppingCartOutlined, ToolOutlined, TruckOutlined } from '@ant-design/icons';
+import { CalendarOutlined, ClockCircleOutlined, BarChartOutlined, InboxOutlined, ShoppingCartOutlined, ToolOutlined, TruckOutlined } from '@ant-design/icons';
 import { DATE_RANGE_PRESET_OPTIONS, type DateRangePreset } from './dashboardShared';
 import { fmtFigure, fmtInt, fmtPct, toneClass } from './dashboardHomeUi';
 import { CompletionRing, Sparkline, SplitBar, type MarkTone } from './kpiVisuals';
@@ -23,6 +23,7 @@ interface Figure {
   unit: string;
   note?: string;
   /** Drawn under this figure, in the same unit. */
+  spark?: React.ReactNode;
   bar?: React.ReactNode;
   fact?: Fact;
 }
@@ -109,13 +110,8 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, t
           value: fmtInt(actual),
           unit,
           note: u === 'PCS' ? `${fmtInt(actual / PIECES_PER_GRS)} GRS` : undefined,
-          bar: (
-            <>
-              {/* The line shows the main unit only, so it sits with that unit's figure. */}
-              {i === 0 && <Sparkline values={daily} label={`Daily output in ${trendUnit}`} />}
-              {target > 0 && <SplitBar parts={[{ value: Math.min(actual, target), tone: 'accent' }]} total={target} />}
-            </>
-          ),
+          spark: i === 0 && <Sparkline values={daily} label={`Daily output in ${trendUnit}`} />,
+          bar: target > 0 && <SplitBar parts={[{ value: Math.min(actual, target), tone: 'accent' }]} total={target} />,
           fact: target > 0
             ? { text: `${fmtPct(pct)} of ${fmtInt(target)} ${unit} target`, tone: toneClass(pct) }
             : { text: `No ${unit} target set` },
@@ -137,7 +133,7 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, t
         return {
           ...dispatchFigure(u, dispatched[u] ?? 0, k?.dispatch.cartons),
           bar: <SplitBar parts={[{ value: dispatched[u] ?? 0, tone: 'accent' }, { value: ready[u] ?? 0, tone: 'soft' }]} />,
-          fact: { text: `${inStock.value} ${inStock.unit} ready stock`, mark: 'soft' as const },
+          fact: { text: `${inStock.value} ${inStock.unit} ready stock now`, mark: 'soft' as const },
         };
       }),
       facts: [
@@ -152,6 +148,7 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, t
       icon: <ToolOutlined />,
       accent: 'warning',
       figures: [{ value: fmtInt(created), unit: 'created' }],
+      visual: created > 0 && <SplitBar parts={[{ value: Math.min(100, k?.maintenance.completionPct ?? 0), tone: 'accent' }]} total={100} />,
       aside: created > 0 && <CompletionRing pct={k?.maintenance.completionPct ?? 0} text={fmtPct(k?.maintenance.completionPct ?? 0)} />,
       facts: [
         { text: `${fmtInt(closed)} closed`, mark: 'accent' },
@@ -177,7 +174,7 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, t
           ...(k && lowItems > outOfStock ? [{ text: `${fmtInt(lowItems - outOfStock)} Running Low`, tone: 'warning' as const }] : []),
         ],
       facts: [
-        ...(k && k.lowStock.bufferPercent > 0 ? [{ text: `Includes ${fmtPct(k.lowStock.bufferPercent)} buffer above minimum` }] : []),
+        ...(k && k.lowStock.bufferPercent > 0 ? [{ text: `${fmtPct(k.lowStock.bufferPercent)} buffer over minimum` }] : []),
       ],
       nav: '/inventory',
       navLabel: 'Store and Inventory',
@@ -228,30 +225,40 @@ const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, trend = [], loading,
               <span className="dh-capsule">{card.icon}</span>
               <span className="dh-label">{card.label}</span>
             </span>
-            <span className="dh-kpi__body">
-              <span className="dh-kpi__figures">
-                {card.figures.map((f, i) => (
-                  <React.Fragment key={f.unit}>
-                    <span className={i === 0 ? 'dh-figure' : 'dh-figure dh-figure--next'}>
-                      {f.value} <small>{f.unit}</small>
-                      {f.note && <small className="dh-sub">{f.note}</small>}
-                    </span>
-                    {f.bar}
+            {card.figures.map((f, i) => (
+              <React.Fragment key={f.unit}>
+                <span className="dh-kpi__value">
+                  <span className={i === 0 ? 'dh-figure' : 'dh-figure dh-figure--next'}>{f.value} <small>{f.unit}</small></span>
+                  {f.spark}
+                  {i === 0 && card.aside}
+                </span>
+                {(f.note || f.fact) && (
+                  <span className="dh-kpi__detail">
+                    {f.note && <span>{f.note}</span>}
                     {f.fact && <FactLine fact={f.fact} />}
-                  </React.Fragment>
-                ))}
-              </span>
-              {card.aside}
-            </span>
-            {card.visual}
+                  </span>
+                )}
+                {card.figures.length > 1 && f.bar}
+              </React.Fragment>
+            ))}
             {card.pills && card.pills.length > 0 && (
-              <span className="dh-pills">
-                {card.pills.map((p) => <span key={p.text} className={`dh-pill dh-pill--${p.tone}`}>{p.text}</span>)}
+              <span className="dh-kpi__detail">
+                {card.pills.map((p) => <span key={p.text}>{p.text}</span>)}
               </span>
             )}
-            {card.facts.length > 0 && (
-              <span className="dh-facts">{card.facts.map((fact) => <FactLine key={fact.text} fact={fact} />)}</span>
+            {card.key === 'maintenance' && (
+              <span className="dh-kpi__detail">{card.facts.map((fact) => <FactLine key={fact.text} fact={fact} />)}</span>
             )}
+            {card.figures.length === 1 && card.figures[0].bar}
+            {card.visual}
+            <span className="dh-kpi__footer">
+              {card.key !== 'maintenance' && card.facts.map((fact) => <FactLine key={fact.text} fact={fact} />)}
+              <span className="dh-muted dh-kpi__scope">
+                {card.key === 'lowstock' || card.key === 'po'
+                  ? <><ClockCircleOutlined /> Current</>
+                  : <><CalendarOutlined /> Period</>} · Division
+              </span>
+            </span>
           </button>
         </div>
       ))}
