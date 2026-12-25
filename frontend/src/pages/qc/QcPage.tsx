@@ -57,7 +57,7 @@ import { InProcessInspectionModal } from './InProcessInspectionModal';
 import { QmsPrintableSheet } from './QmsPrintableSheet';
 import { ItemQcSpecsMaster } from './ItemQcSpecsMaster';
 import { exportQmsToPdf } from './exportQmsPdf';
-import { shareQmsOnWhatsApp } from './exportQmsWhatsApp';
+import { useQmsWhatsAppPreview } from './QmsWhatsAppPreview';
 import { RunningInspectionsHistoryModal } from './RunningInspectionsHistoryModal';
 import { RunningInspectionsRegister } from './RunningInspectionsRegister';
 import { InspectionReviewInbox } from './InspectionReviewInbox';
@@ -743,10 +743,10 @@ const QcPage: React.FC = () => {
     setSheetModalVisible(true);
   };
 
-  // Quick WhatsApp Share for active inspection
+  const { openPreview, preview } = useQmsWhatsAppPreview();
   const handleShareActiveWhatsApp = () => {
     if (!currentHeroInspection) return;
-    shareQmsOnWhatsApp(currentHeroInspection);
+    openPreview(currentHeroInspection);
   };
 
   // Direct PDF Download
@@ -871,7 +871,7 @@ const QcPage: React.FC = () => {
               Export PDF
             </Button>
             <Button
-              style={{ color: '#25D366', borderColor: '#25D366' }}
+              style={{ color: token.colorSuccess, borderColor: token.colorSuccess }}
               icon={<WhatsAppOutlined />}
               onClick={handleShareActiveWhatsApp}
             >
@@ -1249,6 +1249,7 @@ const QcPage: React.FC = () => {
 
   return (
     <div className="qc-page-container">
+      {preview}
       <PageHeader
         icon={<CheckOutlined />}
         title="Quality Control &amp; Assurance"

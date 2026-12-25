@@ -14,10 +14,9 @@ import { exportQmsToPdf, exportBatchQmsToPdf } from './exportQmsPdf';
 import { getFixedQmsDocRef } from './qcSpecsStore';
 import {
   buildQmsWhatsAppMessage,
-  shareQmsOnWhatsApp,
   buildBatchQmsWhatsAppMessage,
-  shareBatchQmsOnWhatsApp,
 } from './exportQmsWhatsApp';
+import { useQmsWhatsAppPreview } from './QmsWhatsAppPreview';
 
 interface QmsPrintableSheetProps {
   visible: boolean;
@@ -392,13 +391,14 @@ export const QmsPrintableSheet: React.FC<QmsPrintableSheetProps> = ({
     }
   };
 
+  const { openPreview, preview } = useQmsWhatsAppPreview();
   const handleOpenWhatsApp = () => {
     if (isMultiBatch && selectedView === 'ALL') {
-      shareBatchQmsOnWhatsApp(batchInspections);
+      openPreview(batchInspections);
     } else {
       const target = activeSingleInspection || inspection;
       if (target) {
-        shareQmsOnWhatsApp(target);
+        openPreview(target);
       }
     }
   };
@@ -441,7 +441,7 @@ export const QmsPrintableSheet: React.FC<QmsPrintableSheetProps> = ({
         <Button
           key="wa"
           type="default"
-          style={{ color: '#25D366', borderColor: '#25D366' }}
+          style={{ color: token.colorSuccess, borderColor: token.colorSuccess }}
           icon={<WhatsAppOutlined />}
           onClick={handleOpenWhatsApp}
         >
@@ -455,6 +455,7 @@ export const QmsPrintableSheet: React.FC<QmsPrintableSheetProps> = ({
         </Button>,
       ]}
     >
+      {preview}
       <div id="qms-printable-area">
         {isMultiBatch && selectedView === 'ALL' ? (
           batchInspections.map((insp, idx) => (

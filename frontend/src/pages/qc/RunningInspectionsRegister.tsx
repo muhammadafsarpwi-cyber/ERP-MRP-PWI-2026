@@ -34,7 +34,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import { QmsInProcessInspection } from './types';
 import { exportQmsToPdf, exportBatchQmsToPdf } from './exportQmsPdf';
-import { shareQmsOnWhatsApp, shareBatchQmsOnWhatsApp } from './exportQmsWhatsApp';
+import { useQmsWhatsAppPreview } from './QmsWhatsAppPreview';
 
 interface RunningInspectionsRegisterProps {
   inspections: QmsInProcessInspection[];
@@ -136,10 +136,7 @@ export const RunningInspectionsRegister: React.FC<RunningInspectionsRegisterProp
     });
   }, [inspections, filterShift, filterResult, searchText]);
 
-  // Handle direct WhatsApp share
-  const handleShareWhatsApp = (insp: QmsInProcessInspection) => {
-    shareQmsOnWhatsApp(insp);
-  };
+  const { openPreview, preview } = useQmsWhatsAppPreview();
 
   const columns: ColumnsType<QmsInProcessInspection> = [
     {
@@ -292,9 +289,9 @@ export const RunningInspectionsRegister: React.FC<RunningInspectionsRegisterProp
             <Tooltip title="Share on WhatsApp">
               <Button
                 size="small"
-                style={{ color: '#25D366' }}
+                style={{ color: token.colorSuccess }}
                 icon={<WhatsAppOutlined />}
-                onClick={() => handleShareWhatsApp(r)}
+                onClick={() => openPreview(r)}
               />
             </Tooltip>
 
@@ -461,6 +458,7 @@ export const RunningInspectionsRegister: React.FC<RunningInspectionsRegisterProp
         boxShadow: '0 2px 10px rgba(0,0,0,0.03)',
       }}
     >
+      {preview}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -608,9 +606,9 @@ export const RunningInspectionsRegister: React.FC<RunningInspectionsRegisterProp
               </Button>
 
               <Button
-                style={{ color: '#25D366', borderColor: '#25D366', fontWeight: 600 }}
+                style={{ color: token.colorSuccess, borderColor: token.colorSuccess, fontWeight: 600 }}
                 icon={<WhatsAppOutlined />}
-                onClick={() => shareBatchQmsOnWhatsApp(selectedInspections)}
+                onClick={() => openPreview(selectedInspections)}
               >
                 WhatsApp Share Selected ({selectedRowKeys.length})
               </Button>

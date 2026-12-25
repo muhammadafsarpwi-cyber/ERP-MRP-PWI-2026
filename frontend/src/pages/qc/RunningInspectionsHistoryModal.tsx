@@ -38,7 +38,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import { QmsInProcessInspection, InspectionSampleRow } from './types';
 import { exportQmsToPdf, exportBatchQmsToPdf } from './exportQmsPdf';
-import { shareQmsOnWhatsApp, shareBatchQmsOnWhatsApp } from './exportQmsWhatsApp';
+import { useQmsWhatsAppPreview } from './QmsWhatsAppPreview';
 
 interface RunningInspectionsHistoryModalProps {
   visible: boolean;
@@ -142,10 +142,7 @@ export const RunningInspectionsHistoryModal: React.FC<RunningInspectionsHistoryM
     });
   }, [inspections, filterShift, filterResult, searchText]);
 
-  // Handle direct WhatsApp share
-  const handleShareWhatsApp = (insp: QmsInProcessInspection) => {
-    shareQmsOnWhatsApp(insp);
-  };
+  const { openPreview, preview } = useQmsWhatsAppPreview();
 
   const columns: ColumnsType<QmsInProcessInspection> = [
     {
@@ -296,9 +293,9 @@ export const RunningInspectionsHistoryModal: React.FC<RunningInspectionsHistoryM
           <Tooltip title="Share on WhatsApp">
             <Button
               size="small"
-              style={{ color: '#25D366' }}
+              style={{ color: token.colorSuccess }}
               icon={<WhatsAppOutlined />}
-              onClick={() => handleShareWhatsApp(r)}
+              onClick={() => openPreview(r)}
             />
           </Tooltip>
 
@@ -500,6 +497,7 @@ export const RunningInspectionsHistoryModal: React.FC<RunningInspectionsHistoryM
       centered
       destroyOnClose
     >
+      {preview}
       {/* Top Filter Bar */}
       <Card
         size="small"
@@ -628,9 +626,9 @@ export const RunningInspectionsHistoryModal: React.FC<RunningInspectionsHistoryM
               </Button>
 
               <Button
-                style={{ color: '#25D366', borderColor: '#25D366', fontWeight: 600 }}
+                style={{ color: token.colorSuccess, borderColor: token.colorSuccess, fontWeight: 600 }}
                 icon={<WhatsAppOutlined />}
-                onClick={() => shareBatchQmsOnWhatsApp(selectedInspections)}
+                onClick={() => openPreview(selectedInspections)}
               >
                 WhatsApp Share Selected ({selectedRowKeys.length})
               </Button>
