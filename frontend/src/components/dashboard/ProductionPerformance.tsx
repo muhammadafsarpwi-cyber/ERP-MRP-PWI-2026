@@ -7,7 +7,7 @@ import {
 } from './dashboardHomeUi';
 import { percentOf, productionRows, type ProductionUnit } from './productionUnits';
 import TargetActualChart, { TrendLegend, trendUnits, useTrendView } from './TargetActualChart';
-import { productionWeeks, weekLabel } from './productionWeeks';
+import { productionWeekdays } from './productionWeekdays';
 import type { ProductionSummary, ProductionTrendDay } from '../../services/dashboardService';
 
 interface ProductionPerformanceProps {
@@ -23,15 +23,15 @@ interface ProductionPerformanceProps {
   divisionCode?: string;
 }
 
-type View = 'output' | 'scrap' | 'week' | 'trend';
+type View = 'output' | 'scrap' | 'weekday' | 'trend';
 
 /** Department comparison in floor order. Bars show percent of target, so units are never compared with each other. */
 export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
   data, trend = [], dateFrom, dateTo, loading, nav, selectedDate, reportScope, divisionId, divisionCode,
 }) => {
   const [view, setView] = useState<View>('output');
-  const [weekStart, setWeekStart] = useState<string>();
-  React.useEffect(() => setWeekStart(undefined), [dateFrom, dateTo, divisionId]);
+  const [selectedWeekday, setSelectedWeekday] = useState<string>();
+  React.useEffect(() => setSelectedWeekday(undefined), [dateFrom, dateTo, divisionId]);
   const [pickedUnit, setPickedUnit] = useState<ProductionUnit>();
   const rows = useMemo(() => productionRows(data, divisionId, divisionCode), [data, divisionId, divisionCode]);
   // Single-day API responses may include the whole month for the main trend chart.
@@ -40,12 +40,11 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
   const units = useMemo(() => trendUnits(period), [period]);
   const unit = pickedUnit && units.includes(pickedUnit) ? pickedUnit : units[0];
   const daily = useTrendView(period, unit);
-  const weekly = view === 'week';
-  const weeks = useMemo(() => weekly ? productionWeeks(daily.points, dateFrom, dateTo) : [],
-    [weekly, daily.points, dateFrom, dateTo]);
-  const detail = weeks.find(w => w.date === weekStart);
-  const overview = weekly && !detail;
-  const trendView = { ...daily, points: detail ? detail.days : overview ? weeks : daily.points };
+  const weekday = view === 'weekday';
+  const weekdays = useMemo(() => weekday ? productionWeekdays(daily.points) : [], [weekday, daily.points]);
+  const detail = weekdays.find(w => w.date === selectedWeekday);
+  const overview = weekday && !detail;
+  const trendView = { ...daily, points: detail ? detail.days : overview ? weekdays : daily.points };
   const maxScrap = Math.max(0, ...rows.map((r) => r.rejectedKg + r.cuttingKg));
 
   const buildReport = () => ({
@@ -84,39 +83,39 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
         <PillTrack<View>
           label="Production view"
           value={view}
-          onChange={next => { setWeekStart(undefined); setView(next); }}
+          onChange={next => { setSelectedWeekday(undefined); setView(next); }}
           options={[
             { value: 'output', label: 'Output vs Target' },
             { value: 'scrap', label: 'Scrap (KG)' },
-            { value: 'week', label: 'Weekly' },
+            { value: 'weekday', label: 'Weekday' },
             { value: 'trend', label: 'Daily' },
           ]}
         />
-        {(weekly || view === 'trend') && units.length > 1 && unit && (
+        {(weekday || view === 'trend') && units.length > 1 && unit && (
           <PillTrack label="Unit" value={unit} onChange={setPickedUnit} options={units.map((u) => ({ value: u, label: u }))} />
         )}
       </div>
 
       {loading && !data ? (
         <SkeletonChart height={240} />
-      ) : weekly || view === 'trend' ? (
+      ) : weekday || view === 'trend' ? (
         unit ? (
           <>
-            {weekly && <div className="dh-muted">
-              {detail ? <>Daily · {weekLabel(detail.date, detail.endDate)} <Button type="link" size="small" onClick={() => setWeekStart(undefined)}>All weeks</Button></>
-                : 'Select a week to see daily production.'}
+            {weekday && <div className="dh-muted">
+              {detail ? <>Daily · {detail.date} <Button type="link" size="small" onClick={() => setSelectedWeekday(undefined)}>All weekdays</Button></>
+                : <>{unit} totals · Recorded dates · Select a weekday for details</>}
             </div>}
-            <TrendLegend view={trendView} grouping={overview ? 'week' : 'day'} />
-            {detail && !detail.days.length ? <EmptyState title="No daily records for this week" /> : (
-            <TargetActualChart
-              key={detail?.date ?? view}
-              view={trendView}
-              unit={unit}
-              height={304}
-              label={`${overview ? 'Weekly' : 'Daily'} production in ${unit}, target against actual`}
-              onSelectWeek={overview ? setWeekStart : undefined}
-              selectedDate={selectedDate}
-            />
+            <TrendLegend view={trendView} grouping={overview ? 'weekday' : 'day'} />
+            {detail && !detail.days.length ? <EmptyState title="No records for this weekday" /> : (
+              <TargetActualChart
+                key={detail?.date ?? view}
+                view={trendView}
+                unit={unit}
+                height={304}
+                label={`${overview ? 'Weekday' : 'Daily'} production in ${unit}, target against actual`}
+                onSelectWeekday={overview ? setSelectedWeekday : undefined}
+                selectedDate={selectedDate}
+              />
             )}
           </>
         ) : <EmptyState title="No daily output recorded in this period" />
