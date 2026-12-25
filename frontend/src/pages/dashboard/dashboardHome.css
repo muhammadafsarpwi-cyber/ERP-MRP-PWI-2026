@@ -13,6 +13,7 @@
 /* Two cards side by side. A card without a neighbour takes the row. */
 .dh-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--dh-gap); }
 .dh-pair > :only-child { grid-column: 1 / -1; }
+.dh-pair:empty { display: none; }
 
 /* ── Text roles ── */
 .erp-dash-home .dh-muted, .dh-item-detail .dh-muted { color: var(--dh-text-2); font-size: var(--dh-xs); font-weight: 400; }

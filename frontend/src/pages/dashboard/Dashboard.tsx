@@ -20,6 +20,7 @@ import DepartmentTrendChart from '../../components/dashboard/DepartmentTrendChar
 import TodayScheduleCard from '../../components/dashboard/TodayScheduleCard';
 import MiniCalendarWidget from '../../components/dashboard/MiniCalendarWidget';
 import NippleAlertCard from '../../components/dashboard/NippleAlertCard';
+import PeLinerAlertCard from '../../components/dashboard/PeLinerAlertCard';
 import { TabKeepAlive } from '../../components/shared';
 import {
   DATE_RANGE_PRESET_OPTIONS, dateRangePresetToFilters, DateRangePreset, DEFAULT_DATE_RANGE_PRESET,
@@ -674,19 +675,20 @@ const Dashboard: React.FC = () => {
           divisionCode={activeDivision?.divisionCode}
       />
 
-      {/* ━━━ IMPORT LEAD-TIME ALERT + PURCHASE ORDERS (HALF WIDTH EACH) ━━━ */}
+      {/* ━━━ IMPORTED NIPPLE + PE LINER LEAD-TIME ALERTS (HALF WIDTH EACH) ━━━ */}
       <div className="dh-pair">
         <NippleAlertCard nav={navigate} />
-        <PurchaseOrdersCard
-          data={poSummary}
-          loading={secondaryLoading}
-          onViewAll={() => navigate('/procurement/orders')}
-        />
+        <PeLinerAlertCard nav={navigate} />
       </div>
 
-      {/* ━━━ MACHINE PERFORMANCE, ITEM OVERVIEW & SALES ORDERS (LEFT, WIDE) + ALERTS, ACTIVITY & INVENTORY (RIGHT, NARROW) ━ */}
+      {/* ━━━ PURCHASE ORDERS, MACHINE PERFORMANCE, ITEM OVERVIEW & SALES ORDERS (LEFT, WIDE) + ALERTS, ACTIVITY & INVENTORY (RIGHT, NARROW) ━ */}
       <div className="erp-row erp-row--a">
         <div className="erp-col erp-col--wide">
+          <PurchaseOrdersCard
+            data={poSummary}
+            loading={secondaryLoading}
+            onViewAll={() => navigate('/procurement/orders')}
+          />
           <MachinePerformance items={machinePerf} unitByDepartment={unitByDepartment} loading={secondaryLoading} nav={navigate} />
           <ItemOverview
             items={visibleItems}
