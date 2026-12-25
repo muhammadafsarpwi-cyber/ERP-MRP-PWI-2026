@@ -271,6 +271,40 @@ button.dh-kpi:hover, button.dh-tile:hover {
 
 /* ── Lists ── */
 .dh-rows--scroll { max-height: 416px; overflow-y: auto; }
+
+/* Dispatch Schedule shares the production chart's grid row. */
+.dh-dispatch {
+  display: flex; flex-direction: column; height: 100%; min-width: 0;
+  border: 1px solid var(--dh-hairline); border-radius: var(--dh-radius-lg); background: var(--dh-bg);
+}
+.erp-dash-home .dh-dispatch > .erp-section-card {
+  display: flex; flex-direction: column; flex: 1; border: 0; border-radius: var(--dh-radius-lg) var(--dh-radius-lg) 0 0;
+}
+.dh-dispatch .ant-card-extra { display: none; }
+.erp-dash-home .dh-dispatch .erp-section-card > .ant-card-body {
+  display: flex; flex-direction: column; flex: 1; padding: 4px var(--dh-gap);
+}
+.dh-dispatch .dh-rows--scroll {
+  display: flex; flex-direction: column; flex: 1; max-height: none; overflow: visible;
+}
+.dh-dispatch .dh-rows > li { display: flex; flex: 1 0 auto; }
+.dh-dispatch .dh-row { min-height: 44px; padding: 4px 0; line-height: 1.3; }
+.dh-dispatch .erp-empty-state { margin: auto; }
+.dh-dispatch__footer {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; padding: 12px var(--dh-gap);
+  border-top: 1px solid var(--dh-hairline); border-radius: 0 0 var(--dh-radius-lg) var(--dh-radius-lg);
+  background: var(--dh-fill); color: var(--dh-text);
+}
+.dh-dispatch__footer > div { flex: 1 0 auto; max-width: 100%; }
+.dh-dispatch__footer strong {
+  display: block; margin-top: 2px; font-size: var(--dh-title); font-weight: 700;
+  font-variant-numeric: tabular-nums; line-height: 1.3; overflow-wrap: anywhere;
+}
+.dh-dispatch__footer a {
+  margin-left: auto; font-size: var(--dh-xs); font-weight: 600; color: var(--dh-primary-text); white-space: nowrap;
+}
+.dh-dispatch__footer a:hover { text-decoration: underline; }
+
 .dh-rows > li + li { border-top: 1px solid var(--dh-hairline); }
 .dh-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px 0; text-align: left; border: 0; background: none; color: var(--dh-text); }
 button.dh-row { cursor: pointer; }

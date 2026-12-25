@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App } from 'antd';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import AchievementCard from '../../components/dashboard/AchievementCard';
 import ActivityFeed from '../../components/dashboard/ActivityFeed';
 import AlertCenter from '../../components/dashboard/AlertCenter';
@@ -89,6 +89,22 @@ interface MainDashboardTabCache {
   customRange?: [string, string];
 }
 
+// Schedule amounts are supplied only as "order number · 1,234.56 PKR".
+// Sum the displayed minor units by currency, never a partial or mixed total.
+const dispatchValue = (orders: DashboardScheduleItem[]): string => {
+  const totals = new Map<string, number>();
+  for (const order of orders) {
+    const amount = /·\s*(-?\d+(?:,\d{3})*(?:\.\d{1,2})?)\s+([A-Z]{3})\s*$/i.exec(order.subtitle);
+    if (!amount) return 'Unavailable';
+    const currency = amount[2].toUpperCase();
+    const minorUnits = Math.round(Number(amount[1].replace(/,/g, '')) * 100);
+    totals.set(currency, (totals.get(currency) ?? 0) + minorUnits);
+  }
+  return Array.from(totals, ([currency, total]) =>
+    `${currency} ${(total / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+  ).join(' · ');
+};
+
 const Dashboard: React.FC = () => {
   const navigate = useNavigate();
   const { message } = App.useApp();
@@ -175,6 +191,7 @@ const Dashboard: React.FC = () => {
   const [poSummary, setPoSummary] = useState<PurchaseOrderSummary | null>(() => cachedTab?.poSummary ?? null);
   const [soSummary, setSoSummary] = useState<SalesOrderSummary | null>(() => cachedTab?.soSummary ?? null);
   const [scheduleItems, setScheduleItems] = useState<DashboardScheduleItem[]>([]);
+  const dispatchOrders = scheduleItems.slice(0, 10);
   const [calendarActivityDates, setCalendarActivityDates] = useState<string[]>([]);
 
   // ── Item Detail Modal ──
@@ -621,12 +638,29 @@ const Dashboard: React.FC = () => {
           />
         </div>
         <div className="erp-col erp-col--narrow">
-          <TodayScheduleCard
-            items={scheduleItems}
-            loading={secondaryLoading}
-            onViewAll={() => navigate('/sales/orders')}
-            onItemClick={() => navigate('/sales/orders')}
-          />
+          <section className="dh-dispatch" aria-label="Dispatch Schedule">
+            <TodayScheduleCard
+              items={dispatchOrders}
+              loading={secondaryLoading}
+              onViewAll={() => navigate('/sales/orders')}
+              onItemClick={() => navigate('/sales/orders')}
+            />
+            <footer className="dh-dispatch__footer">
+              {dispatchOrders.length > 0 && (
+                <>
+                  <div>
+                    <span className="dh-label">Total Open Orders</span>
+                    <strong>{dispatchOrders.length}</strong>
+                  </div>
+                  <div>
+                    <span className="dh-label">Combined Open Value</span>
+                    <strong>{dispatchValue(dispatchOrders)}</strong>
+                  </div>
+                </>
+              )}
+              <Link to="/sales/orders">View Full Queue <span aria-hidden="true">→</span></Link>
+            </footer>
+          </section>
         </div>
       </div>
 
