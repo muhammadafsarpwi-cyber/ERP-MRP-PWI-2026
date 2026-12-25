@@ -106,6 +106,7 @@ export default function PurchaseRequisitionItems({
 }: Props) {
   const { message } = App.useApp();
   const { token } = theme.useToken();
+  const amountStyle = { color: token.colorSuccess, fontWeight: 700, fontVariantNumeric: 'tabular-nums' };
   const [items, setItems] = useState<RequisitionItem[]>([]);
   const [catalogState, setCatalogState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [retry, setRetry] = useState(0);
@@ -258,7 +259,17 @@ export default function PurchaseRequisitionItems({
         action={<Button size="small" onClick={() => setRetry((count) => count + 1)}>Retry</Button>} />}
 
       {!lines.length && <div className="po-sheet-empty" style={{ marginBottom: 20 }}>Scan an item or add a line to start.</div>}
-      <ol className="po-sheet-lines">
+      <style>{`
+        .pr-item-lines .po-sheet-line { row-gap: 6px; }
+        .pr-item-lines .sheet-stock { border: 0; padding: 0; row-gap: 4px; }
+        @container (width > 880px) {
+          .pr-item-lines .po-sheet-line {
+            grid-template-columns: 24px minmax(0, 1fr) minmax(118px, 13%) minmax(104px, 12%) 94px 76px minmax(116px, 13%) 40px;
+          }
+          .pr-item-lines .sheet-stock { grid-row: 2; }
+        }
+      `}</style>
+      <ol className="po-sheet-lines pr-item-lines">
         {lines.map((line, index) => {
           const number = String(index + 1).padStart(2, '0');
           return <li key={line.id} className="po-sheet-line">
@@ -283,6 +294,13 @@ export default function PurchaseRequisitionItems({
                 disabled={catalogState !== 'ready'}
               />
             </div>
+            {line.itemId && <div className="sheet-stock">
+              <span><strong style={{ color: token.colorText }}>{line.itemCode}</strong> · {stockText(line)}</span>
+              {line.packagingSize && <span>
+                1 {line.packagingUnit || 'package'} = {formatDecimal(line.packagingSize)} {line.uomCode}
+              </span>}
+              {rateHint(line)}
+            </div>}
             <div>
               <span className="po-sheet-label">Quantity{line.uomCode ? ` (${line.uomCode})` : ''}</span>
               {numberInput(line, 'quantity', 'Quantity, line ' + number)}
@@ -290,28 +308,21 @@ export default function PurchaseRequisitionItems({
             <div>
               <span className="po-sheet-label">Rate{unit}</span>
               {numberInput(line, 'rate', 'Rate, line ' + number)}
-              {rateHint(line)}
             </div>
-            <div className="po-sheet-amount">
-              <span className="po-sheet-label">Amount{unit}</span>
-              <strong>{formatSmartCurrency(line.lineTotal)}</strong>
-            </div>
-            <Button className="po-sheet-remove" type="text" danger icon={<DeleteOutlined />} aria-label={'Remove line ' + number}
-              onClick={() => setLines((current) => current.filter((row) => row.id !== line.id))} />
-            <div className="po-sheet-discount">
+            <div>
               <span className="po-sheet-label">Discount %</span>
               {numberInput(line, 'discountPercent', 'Discount percent, line ' + number, 0, 100)}
             </div>
-            <div className="po-sheet-tax">
+            <div>
               <span className="po-sheet-label">Tax %</span>
               {numberInput(line, 'taxPercent', 'Tax percent, line ' + number, 18)}
             </div>
-            {line.itemId && <div className="sheet-stock">
-              <span><strong style={{ color: token.colorText }}>{line.itemCode}</strong> · {stockText(line)}</span>
-              {line.packagingSize && <span>
-                1 {line.packagingUnit || 'package'} = {formatDecimal(line.packagingSize)} {line.uomCode}
-              </span>}
-            </div>}
+            <div className="po-sheet-amount">
+              <span className="po-sheet-label">Amount{unit}</span>
+              <strong style={amountStyle}>{formatSmartCurrency(line.lineTotal)}</strong>
+            </div>
+            <Button className="po-sheet-remove" type="text" danger icon={<DeleteOutlined />} aria-label={'Remove line ' + number}
+              onClick={() => setLines((current) => current.filter((row) => row.id !== line.id))} />
           </li>;
         })}
       </ol>
@@ -325,7 +336,7 @@ export default function PurchaseRequisitionItems({
         </div>
         <dl className="po-sheet-totals">
           <dt>Estimated total</dt>
-          <dd className="po-sheet-grand">{currency === 'PKR' ? 'Rs' : currency || ''} {formatSmartCurrency(lines.reduce((sum, line) => sum + line.lineTotal, 0))}</dd>
+          <dd className="po-sheet-grand" style={amountStyle}>{currency === 'PKR' ? 'Rs' : currency || ''} {formatSmartCurrency(lines.reduce((sum, line) => sum + line.lineTotal, 0))}</dd>
         </dl>
       </div>
       <BarcodeScanner open={scannerOpen} onClose={() => setScannerOpen(false)} onScan={scanItem} />
