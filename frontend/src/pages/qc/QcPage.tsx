@@ -89,7 +89,6 @@ interface LegacyInspection {
 const PWI_DIVISIONS = [
   { id: 'd1000000-0000-0000-0000-000000000001', code: 'DIV-SPD', name: 'Spoke Division' },
   { id: 'd1000000-0000-0000-0000-000000000002', code: 'DIV-CCD', name: 'Control Cable Division' },
-  { id: '50824516-9c24-4122-86e7-c8e6fa1c5869', code: 'DIV-001', name: 'Manufacturing Division' },
 ];
 
 // Authoritative Fallback Departments per Division (Synchronized with Supabase DB)

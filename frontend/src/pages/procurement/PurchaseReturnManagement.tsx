@@ -42,12 +42,11 @@ interface PurchaseReturn {
 interface DivisionOption { id: string; code?: string; name: string; }
 
 const DEFAULT_DIVISIONS: DivisionOption[] = [
-  { id: 'div-wd', code: 'WD', name: 'Wire Drawing Division' },
-  { id: 'div-galv', code: 'GALV', name: 'Galvanizing Division' },
-  { id: 'div-spk', code: 'SPK', name: 'Spoke Plant Division' },
-  { id: 'div-ccd', code: 'CCD', name: 'Control Cable Division' },
-  { id: 'div-nail', code: 'NAIL', name: 'Nail & Fastener Division' },
-  { id: 'div-corp', code: 'CORP', name: 'Corporate & Master Store' },
+  { id: 'd1000000-0000-0000-0000-000000000001', code: 'DIV-001-SPI', name: 'Spoke Division' },
+  { id: 'd1000000-0000-0000-0000-000000000002', code: 'DIV-002-CCD', name: 'Control Cable Division' },
+  { id: '0653339b-94d0-4cc5-b880-e07908b2015f', code: 'DIV-003-NB', name: 'NB Division' },
+  { id: '83ecd746-1cc9-4849-bec4-d00bcc3ceeec', code: 'DIV-004-MDE51', name: 'Main Division E-51' },
+  { id: 'd1000000-0000-0000-0000-000000000005', code: 'DIV-005-WRD', name: 'WRD Division' },
 ];
 
 const STATUS_OPTIONS = ['DRAFT', 'APPROVED', 'SHIPPED', 'RECEIVED_BY_SUPPLIER', 'COMPLETED', 'CANCELLED'];

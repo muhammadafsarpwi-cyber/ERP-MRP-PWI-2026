@@ -8,7 +8,7 @@ import { HrAdvance } from '../entities/hr-advance.entity';
 import { HrAdvanceHistory } from '../entities/hr-advance-history.entity';
 import { HrEmployee } from '../entities/hr-employee.entity';
 import { Department } from '../../organization/entities/department.entity';
-import { Division } from '../../organization/entities/division.entity';
+import { Division, DivisionStatus } from '../../organization/entities/division.entity';
 import { Section } from '../../organization/entities/section.entity';
 import { ErpUser } from '../../user/entities/erp-user.entity';
 import { FinanceAutoPostingService, EMPLOYEE_ADVANCES_ACCOUNT_CODE } from '../../finance/services/finance-auto-posting.service';
@@ -150,7 +150,7 @@ export class HrAdvancesService {
     if (!user.defaultCompanyId) return empty;
 
     const [divisions, sections, departments, employees] = await Promise.all([
-      this.divisionRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
+      this.divisionRepo.find({ where: { companyId: user.defaultCompanyId, isActive: true, status: DivisionStatus.ACTIVE }, order: { name: 'ASC' } }),
       this.sectionRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
       this.departmentRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
       this.employeeRepo.find({ where: { companyId: user.defaultCompanyId, isActive: true, status: 'ACTIVE' }, order: { employeeCode: 'ASC' } }),

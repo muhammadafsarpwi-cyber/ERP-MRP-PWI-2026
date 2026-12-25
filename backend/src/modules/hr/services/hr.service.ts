@@ -21,7 +21,7 @@ import { HrShift } from '../entities/hr-shift.entity';
 import { HrHoliday } from '../entities/hr-holiday.entity';
 import { HrShiftRoster } from '../entities/hr-shift-roster.entity';
 import { Department } from '../../organization/entities/department.entity';
-import { Division } from '../../organization/entities/division.entity';
+import { Division, DivisionStatus } from '../../organization/entities/division.entity';
 import { Section } from '../../organization/entities/section.entity';
 import { ErpUser } from '../../user/entities/erp-user.entity';
 import { BarcodeService } from '../../barcode/services/barcode.service';
@@ -413,7 +413,7 @@ export class HrService {
     }
 
     const [divisions, sections, departments, shifts] = await Promise.all([
-      this.divisionRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
+      this.divisionRepo.find({ where: { companyId: user.defaultCompanyId, isActive: true, status: DivisionStatus.ACTIVE }, order: { name: 'ASC' } }),
       this.sectionRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
       this.departmentRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
       this.shiftRepo.find({ where: { companyId: user.defaultCompanyId }, order: { shiftCode: 'ASC' } }),
@@ -605,7 +605,7 @@ export class HrService {
     }
 
     const [divisions, sections, departments, shifts, employees] = await Promise.all([
-      this.divisionRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
+      this.divisionRepo.find({ where: { companyId: user.defaultCompanyId, isActive: true, status: DivisionStatus.ACTIVE }, order: { name: 'ASC' } }),
       this.sectionRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
       this.departmentRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
       this.shiftRepo.find({ where: { companyId: user.defaultCompanyId }, order: { shiftCode: 'ASC' } }),
@@ -1191,7 +1191,7 @@ export class HrService {
     }
 
     const [divisions, sections, departments, shifts, employees] = await Promise.all([
-      this.divisionRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
+      this.divisionRepo.find({ where: { companyId: user.defaultCompanyId, isActive: true, status: DivisionStatus.ACTIVE }, order: { name: 'ASC' } }),
       this.sectionRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
       this.departmentRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
       this.shiftRepo.find({ where: { companyId: user.defaultCompanyId }, order: { shiftCode: 'ASC' } }),
@@ -1860,7 +1860,7 @@ export class HrService {
     if (!user.defaultCompanyId) return empty;
 
     const [divisions, sections, departments, employees, leaveTypes] = await Promise.all([
-      this.divisionRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
+      this.divisionRepo.find({ where: { companyId: user.defaultCompanyId, isActive: true, status: DivisionStatus.ACTIVE }, order: { name: 'ASC' } }),
       this.sectionRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
       this.departmentRepo.find({ where: { companyId: user.defaultCompanyId }, order: { name: 'ASC' } }),
       this.employeeRepo.find({ where: { companyId: user.defaultCompanyId, isActive: true, status: 'ACTIVE' }, order: { employeeCode: 'ASC' } }),

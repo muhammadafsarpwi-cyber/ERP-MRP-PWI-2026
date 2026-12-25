@@ -348,7 +348,7 @@ export class DivisionAccessService {
 
     const all = await authLookupCache.load(this.divisionRepository.manager, { userId: erpUserId }, 'active-divisions', () =>
       this.divisionRepository.find({
-        where: { status: DivisionStatus.ACTIVE },
+        where: { isActive: true, status: DivisionStatus.ACTIVE },
         order: { divisionCode: 'ASC' },
       }),
     );

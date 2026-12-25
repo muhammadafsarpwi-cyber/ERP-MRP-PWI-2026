@@ -1300,7 +1300,7 @@ export class RawMaterialReceivingService implements OnModuleInit {
         order: { code: 'ASC' },
       }),
       this.divisionRepo.find({
-        where: { companyId, status: 'ACTIVE' as any },
+        where: { companyId, isActive: true, status: 'ACTIVE' as any },
         order: { name: 'ASC' as any },
       }),
       this.receiptRepo.manager.query(

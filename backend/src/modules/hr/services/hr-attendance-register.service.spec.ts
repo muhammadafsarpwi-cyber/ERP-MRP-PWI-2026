@@ -344,7 +344,7 @@ describe('HrService.getAttendanceRegister', () => {
 
     const data: any = await service.getAttendanceRegisterOptions('auth-1');
 
-    expect(m.divisionRepo.find).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'company-1' } }));
+    expect(m.divisionRepo.find).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'company-1', isActive: true, status: 'ACTIVE' } }));
     expect(m.sectionRepo.find).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'company-1' } }));
     expect(m.departmentRepo.find).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'company-1' } }));
     expect(m.shiftRepo.find).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'company-1' } }));

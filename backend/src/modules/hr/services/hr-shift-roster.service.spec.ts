@@ -214,7 +214,7 @@ describe('HrService Shift Roster', () => {
 
       const data: any = await service.getShiftRosterOptions('auth-1');
 
-      expect(m.divisionRepo.find).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'company-1' } }));
+      expect(m.divisionRepo.find).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'company-1', isActive: true, status: 'ACTIVE' } }));
       expect(m.employeeRepo.find).toHaveBeenCalledWith(
         expect.objectContaining({ where: expect.objectContaining({ companyId: 'company-1', isActive: true, status: 'ACTIVE' }) }),
       );

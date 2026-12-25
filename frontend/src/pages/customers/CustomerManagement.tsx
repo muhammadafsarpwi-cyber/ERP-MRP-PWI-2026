@@ -60,12 +60,8 @@ const DEFAULT_DIVISIONS: DivisionOption[] = [
   { id: 'd1000000-0000-0000-0000-000000000002', code: 'DIV-CCD', name: 'Control Cable Division' },
   { id: 'd1000000-0000-0000-0000-000000000001', code: 'DIV-SPD', name: 'Spoke Division' },
   { id: '0653339b-94d0-4cc5-b880-e07908b2015f', code: 'DIV-NB', name: 'NB Division' },
-  { id: '50824516-9c24-4122-86e7-c8e6fa1c5869', code: 'DIV-001', name: 'Manufacturing Division' },
   { id: '83ecd746-1cc9-4849-bec4-d00bcc3ceeec', code: 'DIV-PWI', name: 'Main Division E-51' },
-  { id: 'b28f9d4f-53f3-4883-afb4-2af73c4dcca7', code: 'DIV-002', name: 'Sales & Marketing Division' },
-  { id: '3f222d46-6f96-44f6-9ead-27467c7e93a1', code: 'DIV-003', name: 'Supply Chain Division' },
-  { id: '9efc527e-811d-4b45-92ea-4a562ab212cc', code: 'DIV-004', name: 'Finance & Administration Division' },
-  { id: 'a6b0f919-fcfc-4e31-85e0-ebd35766f9c2', code: 'DIV-005', name: 'Quality & Engineering Division' },
+  { id: 'd1000000-0000-0000-0000-000000000005', code: 'DIV-005-WRD', name: 'WRD Division' },
 ];
 
 interface Customer {
