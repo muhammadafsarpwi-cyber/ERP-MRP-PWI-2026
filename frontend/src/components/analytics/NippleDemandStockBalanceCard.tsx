@@ -745,11 +745,11 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           : Number(r.safetyBufferMonths ?? 1);
 
         const effectiveMonthlyUsage =
-          manualMonthlyUsageGrs !== null && (isPe ? !r.hasPostedUse : manualMonthlyUsageGrs > 0)
+          manualMonthlyUsageGrs !== null && (isPe || manualMonthlyUsageGrs > 0)
             ? roundToTwoDecimals(manualMonthlyUsageGrs)
             : roundToTwoDecimals(autoMonthly);
         const usageSource: 'MANUAL' | 'AUTO' =
-          manualMonthlyUsageGrs !== null && (isPe ? !r.hasPostedUse : manualMonthlyUsageGrs > 0) ? 'MANUAL' : 'AUTO';
+          manualMonthlyUsageGrs !== null && (isPe || manualMonthlyUsageGrs > 0) ? 'MANUAL' : 'AUTO';
 
         const unpackedStock = Number(r.currentUnpackedNippleStock ?? r.currentFgStock ?? r.fgStock ?? 0);
         const leadDate = isPe ? dayjs(r.asOf).add(Math.floor(importLeadTimeMonths), 'month')
@@ -1219,6 +1219,52 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       draftRequestPending.current = false;
       setPreparingDraft(false);
     }
+  };
+
+  /** Edits a row's usage. Null returns it to Auto. Nothing is stored until Save. */
+  const setManualUsage = (row: any, value: number | null) => {
+    const key = String(row.itemId || row.itemCode);
+    setPlanningEdits((previous) => ({
+      ...previous,
+      [key]: {
+        ...previous[key],
+        manualMonthlyUsageGrs: value,
+        importLeadTimeMonths: previous[key]?.importLeadTimeMonths ?? Number(row.importLeadTimeMonths ?? 4),
+        safetyBufferMonths: previous[key]?.safetyBufferMonths ?? Number(row.safetyBufferMonths ?? 1),
+      },
+    }));
+  };
+
+  const renderUsageMode = (row: any) => {
+    const isManual = row.usageSource === 'MANUAL';
+    const auto = roundToTwoDecimals(Number(row.monthlyAvgConsumption || 0));
+    return (
+      <div role="group" aria-label={`Usage mode for ${row.itemCode}`} className="pe-usage-mode">
+        <button type="button" aria-pressed={!isManual} disabled={!canEditItem(row)}
+          onClick={() => setManualUsage(row, null)}>Auto</button>
+        <button type="button" aria-pressed={isManual} disabled={!canEditItem(row)}
+          onClick={() => { if (!isManual) setManualUsage(row, row.savedMonthlyForecast ?? auto); }}>Manual</button>
+      </div>
+    );
+  };
+
+  /** Both 3-month averages behind Auto, with the one Auto uses marked. */
+  const renderUsageAverages = (row: any) => {
+    const averages: Array<{ label: string; basis: string; value: number | null }> = [
+      { label: 'Store Issues 3M Avg', basis: 'Store Issues', value: row.storeIssuesAvg },
+      { label: 'Spiral Production 3M Avg', basis: 'Spiral Production', value: row.spiralUsageAvg },
+    ];
+    if (!averages.some((average) => average.basis === row.autoUsageBasis)) {
+      averages.push({ label: `${row.autoUsageBasis} 3M Avg`, basis: row.autoUsageBasis, value: row.monthlyAvgConsumption });
+    }
+    return averages.map(({ label, basis, value }) => (
+      <div key={basis} style={{ fontSize: 11, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
+        {label}: <strong style={{ color: token.colorText }}>{value == null ? 'Not available' : `${formatQuantity(value, row)} per month`}</strong>
+        {basis === row.autoUsageBasis && (
+          <span style={{ color: token.colorPrimaryText, fontWeight: 600 }}> (Auto uses this)</span>
+        )}
+      </div>
+    ));
   };
 
   const savePlanning = async (row: any) => {
@@ -3096,7 +3142,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
       {/* Hybrid 4-Month Advance Lead-Time & Monthly Usage Planning Parameters Modal */}
       <Modal
         centered
-        width={screens.md ? 960 : '95vw'}
+        width={screens.md ? (isPe ? 'min(1180px, 95vw)' : 960) : '95vw'}
         title={
           <Space size={8}>
             <SlidersOutlined style={{ color: token.colorPrimary }} />
@@ -3133,6 +3179,44 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           </Button>,
         ]}
       >
+        {isPe && (
+          <style>{`
+            .pe-usage-mode {
+              display: inline-flex;
+              gap: ${token.marginXXS}px;
+              padding: ${token.paddingXXS}px;
+              background: ${token.colorFillAlter};
+              border: 1px solid ${token.colorBorder};
+              border-radius: 22px;
+            }
+            .pe-usage-mode > button {
+              padding: 0 ${token.paddingSM}px;
+              font: inherit;
+              font-size: ${token.fontSizeSM}px;
+              font-weight: 600;
+              line-height: ${token.controlHeightSM - 2}px;
+              color: ${token.colorText};
+              background: ${token.colorBgContainer};
+              border: 1px solid ${token.colorBorder};
+              border-radius: 999px;
+              cursor: pointer;
+            }
+            .pe-usage-mode > button[aria-pressed="true"] {
+              font-weight: 700;
+              color: ${token.colorTextLightSolid};
+              background: ${token.colorPrimary};
+              border-color: ${token.colorPrimary};
+              box-shadow: ${token.boxShadowSecondary};
+            }
+            .pe-usage-mode > button[aria-pressed="false"]:not(:disabled):hover {
+              color: ${token.colorPrimaryText};
+              background: ${token.colorPrimaryBg};
+              border-color: ${token.colorPrimaryHover};
+            }
+            .pe-usage-mode > button:focus-visible { outline: 2px solid ${token.colorPrimary}; outline-offset: 2px; }
+            .pe-usage-mode > button:disabled { cursor: not-allowed; opacity: 0.6; }
+          `}</style>
+        )}
         <Alert
           type="info"
           showIcon
@@ -3140,7 +3224,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
           message="How 4-Month Advance Lead-Time Planning Works"
           description={
             <span style={{ fontSize: 12.5 }}>
-              {isPe ? 'Posted consumption takes precedence. Manual usage replaces the sales average when consumption is unavailable.'
+              {isPe ? 'Auto uses the higher of the store issue and Spiral production averages over the last 90 days. Manual uses the monthly figure you enter. Save the row to keep a change.'
                 : 'Manual usage overrides the automatic rolling three-month sales average.'} <strong>Lead Time + Safety Buffer</strong> sets your target survival horizon,
               recalculating <strong>Coverage Months</strong>, <strong>Projected Stockout Date</strong>, and{' '}
               <strong>Order Today ({unit})</strong> live.
@@ -3149,7 +3233,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
         />
         <Table
           size="small"
-          scroll={{ x: 840 }}
+          scroll={{ x: isPe ? 1100 : 840 }}
           rowKey={(r: any) => r.itemId || r.itemCode}
           pagination={false}
           dataSource={rows}
@@ -3157,7 +3241,7 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
             {
               title: `${material} Item`,
               key: 'item',
-              width: 215,
+              width: isPe ? 340 : 215,
               render: (_: any, r: any) => {
                 const isManual = r.usageSource === 'MANUAL';
                 return (
@@ -3169,40 +3253,52 @@ export const NippleDemandStockBalanceCard: React.FC<NippleDemandStockBalanceCard
                       </PlannerTag>
                     </Space>
                     <div style={{ fontSize: 11, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
-                      {r.itemCode} · Auto 3M Avg: <strong>{formatQuantity(Number(r.monthlyAvgConsumption || 0), r)}</strong> per month
+                      {r.itemCode}
+                      {!isPe && <> · Auto 3M Avg: <strong>{formatQuantity(Number(r.monthlyAvgConsumption || 0), r)}</strong> per month</>}
                     </div>
+                    {isPe && renderUsageAverages(r)}
                   </div>
                 );
               },
             },
             {
-              title: `Manual Usage (${unit} / Month)`,
+              title: isPe ? 'Monthly Usage (M / Month)' : `Manual Usage (${unit} / Month)`,
               key: 'manualUsage',
-              width: 155,
+              width: isPe ? 200 : 155,
               render: (_: any, r: any) => {
-                const key = String(r.itemId || r.itemCode);
-                return (
+                const isManual = r.usageSource === 'MANUAL';
+                const usage = Number(r.effectiveMonthlyUsage || 0);
+                const belowAuto = isPe && isManual && usage < roundToTwoDecimals(Number(r.monthlyAvgConsumption || 0));
+                const preview = formatSecondaryKg(usage, { gramsPerMeter: r.gramsPerMeterEdit });
+                const input = (
                   <InputNumber
                     min={0}
                     precision={2}
                     step={0.01}
                     formatter={formatNumberInputWithCommas}
-                    placeholder="Auto (3M Avg)"
+                    aria-label={`Manual monthly usage for ${r.itemCode}`}
+                    placeholder={isPe ? formatDecimal(Number(r.monthlyAvgConsumption || 0), 2) : 'Auto (3M Avg)'}
                     style={{ width: '100%' }}
                     value={r.manualMonthlyUsageGrs ?? null}
                     disabled={!canEditItem(r)}
-                    onChange={(val) => {
-                      setPlanningEdits((prev) => ({
-                        ...prev,
-                        [key]: {
-                          ...prev[key],
-                          manualMonthlyUsageGrs: val == null ? null : roundToTwoDecimals(Number(val)),
-                          importLeadTimeMonths: prev[key]?.importLeadTimeMonths ?? Number(r.importLeadTimeMonths ?? 4),
-                          safetyBufferMonths: prev[key]?.safetyBufferMonths ?? Number(r.safetyBufferMonths ?? 1),
-                        },
-                      }));
-                    }}
+                    onChange={(val) => setManualUsage(r, val == null ? null : roundToTwoDecimals(Number(val)))}
                   />
+                );
+                if (!isPe) return input;
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: token.marginXXS }}>
+                    {renderUsageMode(r)}
+                    {input}
+                    <span style={{ fontSize: 11, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
+                      {preview ? `${preview} per month` : 'Enter grams per meter to see KG'}
+                    </span>
+                    {belowAuto && (
+                      <span style={{ fontSize: 11, color: token.colorWarningText }}>Below the Auto average. Orders may be too low.</span>
+                    )}
+                    {r.manualMonthlyUsageGrs !== r.savedMonthlyForecast && (
+                      <span style={{ fontSize: 11, fontWeight: 600, color: token.colorPrimaryText }}>Not saved yet</span>
+                    )}
+                  </div>
                 );
               },
             },

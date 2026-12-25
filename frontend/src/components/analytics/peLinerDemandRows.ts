@@ -12,6 +12,10 @@ export interface PeLinerDemandItem {
   manualForecast: number | null;
   monthly: number | null;
   source: 'Production' | 'Store Issues' | 'Manual' | null;
+  /** Store issues per month over the last 90 days, in the item's own unit. */
+  storeIssuesMonthly?: number;
+  /** Good Spiral output per month over the last 90 days, in metres. */
+  spiralUsageMonthlyMeters?: number | null;
   alert: string;
   importLeadTimeMonths: number;
   safetyBufferMonths: number;
@@ -64,7 +68,15 @@ export function makePeLinerDemandRow(item: PeLinerDemandItem) {
   const safety = item.safetyBufferMonths ?? 1;
   const recent = sum((parent) => parent.recent);
   const actual = item.source === 'Production' || item.source === 'Store Issues' ? toMeters(item.monthly) : null;
-  const monthly = actual ?? recent / 3;
+  const storeIssuesAvg = toMeters(item.storeIssuesMonthly ?? null);
+  const spiralUsageAvg = item.spiralUsageMonthlyMeters ?? null;
+  // Slips can be missed, so Auto plans on the highest use on record, then on recent sales orders.
+  const highestUse = Math.max(actual ?? 0, storeIssuesAvg ?? 0, spiralUsageAvg ?? 0);
+  const autoUsageBasis: 'Spiral Production' | 'Store Issues' | 'Production Consumption' | 'Sales Orders' =
+    highestUse <= 0 ? 'Sales Orders' : highestUse === spiralUsageAvg ? 'Spiral Production'
+      : highestUse === storeIssuesAvg || item.source === 'Store Issues' ? 'Store Issues' : 'Production Consumption';
+  const monthly = highestUse > 0 ? highestUse : recent / 3;
+  const manualMonthlyUsage = toMeters(item.manualForecast);
   const deficit = Math.max(0, netRawLinerRequired - available);
   const stockSurplus = Math.max(0, available - netRawLinerRequired);
   const finalBalanceShortage = netRawLinerRequired - available;
@@ -84,7 +96,10 @@ export function makePeLinerDemandRow(item: PeLinerDemandItem) {
     remainingImportRequirement: Math.max(0, deficit - sumPo('pendingQuantity')),
     recommendedOrderQty: Math.max(0, deficit + monthly * (lead + safety)),
     importLeadTimeMonths: lead, safetyBufferMonths: safety, monthlyAvgConsumption: monthly,
-    manualMonthlyUsageGrs: toMeters(item.manualForecast), rolling3MonthVolume: recent, hasPostedUse: actual !== null,
+    storeIssuesAvg, spiralUsageAvg, autoUsageBasis,
+    manualMonthlyUsageGrs: manualMonthlyUsage, rolling3MonthVolume: recent,
+    // A saved manual figure always wins, so posted use only decides in Auto. The dashboard alert reads this too.
+    hasPostedUse: highestUse > 0 && manualMonthlyUsage === null,
     needsPlanningReview: !grams || (!isKg && !isMeter) || item.alert === 'Review UOM' || parents.some((parent) => parent.needsReview),
   };
 }

@@ -185,6 +185,7 @@ export class ImportDemandService {
       return {
         ...item, leadMonths: LEAD_MONTHS, safetyMonths: SAFETY_MONTHS, available, availableMeters: toMeters(available),
         incoming, totalIncoming, incomingMeters: toMeters(totalIncoming), datedIncoming, monthly, monthlyMeters: toMeters(monthly),
+        storeIssuesMonthly: Math.max(0, storeIssues) / 3,
         source, target, projectedBalance, reorder, reorderMeters: toMeters(reorder), alert,
         monthsCover: monthly && monthly > 0 ? Math.max(0, available) / monthly : null,
         daysCover: daily && daily > 0 ? Math.max(0, available) / daily : null,
@@ -238,10 +239,42 @@ export class ImportDemandService {
     ]);
   }
 
+  /**
+   * Metres of good Spiral output per month for each PE Liner, over the same window as the consumption history.
+   * One metre of core takes one metre of liner. Spiral entries do not deduct the liner, so missed store issue
+   * slips leave this as the only record of that use. Null when an entry cannot be converted to metres.
+   */
+  private async getSpiralUsage(companyId: string, divisionIds?: string[]) {
+    const rows = await this.dataSource.query<Array<{ linerCode: string; monthly: number | null }>>(`
+      SELECT tier.liner_code AS "linerCode",
+             CASE WHEN BOOL_OR(sl.id IS NOT NULL AND c.to_m IS NULL) THEN NULL
+                  ELSE GREATEST(COALESCE(SUM(CASE WHEN sl.direction = 'IN' THEN sl.quantity ELSE -sl.quantity END * c.to_m), 0), 0)::float8 / 3
+             END AS monthly
+        FROM unnest($3::text[], $4::text[]) AS tier(liner_code, spiral_code)
+        JOIN items i ON i.item_code = tier.spiral_code AND i.company_id = $1
+        JOIN divisions d ON d.id = i.division_id AND d.division_code = 'DIV-002-CCD'
+        CROSS JOIN (SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date AS today) clock
+        LEFT JOIN stock_ledger sl ON sl.item_id = i.id AND sl.company_id = $1 AND sl.reference_type = 'PRODUCTION_ENTRY'
+         AND (sl.transaction_type = 'PRODUCTION_RECEIPT'
+              OR (sl.transaction_type = 'PRODUCTION_REVERSAL' AND sl.notes LIKE 'Reversal of PRODUCTION_RECEIPT%'))
+         AND sl.transaction_date >= ((clock.today - ($5::int - 1))::timestamp AT TIME ZONE 'Asia/Karachi')
+         AND sl.transaction_date < ((clock.today + 1)::timestamp AT TIME ZONE 'Asia/Karachi')
+        LEFT JOIN uoms u ON u.id = sl.uom_id
+        CROSS JOIN LATERAL (SELECT CASE WHEN UPPER(u.code) IN ('M','MTR','METER','METRE') THEN 1
+               WHEN UPPER(u.code) = 'KG' THEN 1 / COALESCE(NULLIF(i.finished_weight_per_meter, 0), NULLIF(i.weight_per_meter, 0)) END AS to_m) c
+       WHERE $2::uuid[] IS NULL OR d.id = ANY($2::uuid[])
+       GROUP BY tier.liner_code`, [
+      companyId, divisionIds ?? null, PE_LINER_TIERS.map((tier) => tier.linerCode),
+      PE_LINER_TIERS.map((tier) => tier.spiralWipCode), HISTORY_DAYS,
+    ]);
+    return new Map(rows.map((row) => [row.linerCode, row.monthly]));
+  }
+
   async peLiner(companyId: string, divisionIds?: string[]) {
-    const [items, spiralWip, parents] = await Promise.all([
+    const [items, spiralWip, spiralUsage, parents] = await Promise.all([
       this.list(companyId, divisionIds),
       this.getSpiralWip(companyId, divisionIds),
+      this.getSpiralUsage(companyId, divisionIds),
       this.dataSource.query<ParentDemand[]>(`
         WITH explicit AS (
           SELECT * FROM unnest($3::text[], $4::text[]) AS t(parent_code, liner_code)
@@ -395,6 +428,7 @@ export class ImportDemandService {
           spiralWipKg: spiral?.kilograms ?? null,
           spiralWipCoveredMeters,
           spiralWipNeedsReview: spiral?.needsReview ?? false,
+          spiralUsageMonthlyMeters: spiralUsage.get(item.itemCode) ?? null,
           parents: itemParents,
         };
       });
