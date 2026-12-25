@@ -2279,7 +2279,24 @@ export class DashboardService {
       .where('po."company_id" = :companyId', { companyId });
     if (filters?.divisionId) statusQb.andWhere('po.division_id = :divisionId', { divisionId: filters.divisionId });
     applyDivisionScopeFilter(statusQb, 'po.divisionId', filters?.allowedDivisionIds);
-    const statusCounts = await statusQb.groupBy('po.status').getRawMany();
+    // Fetch lines only after limiting the scoped orders, so a long PO cannot truncate the list.
+    const [statusCounts, lines] = await Promise.all([
+      statusQb.groupBy('po.status').getRawMany(),
+      orders.length ? this.poLineRepo.createQueryBuilder('line')
+        .leftJoin('line.item', 'item')
+        .leftJoin('line.uom', 'uom')
+        .select(['line.id', 'line.poId', 'line.lineNumber', 'line.quantity', 'line.receivedQuantity',
+          'line.unitPrice', 'line.totalPrice', 'item.id', 'item.name', 'item.itemCode', 'uom.id', 'uom.code'])
+        .where('line.poId IN (:...ids)', { ids: orders.map(po => po.id) })
+        .orderBy('line.lineNumber', 'ASC')
+        .getMany() : [],
+    ]);
+    const linesByOrder = new Map<string, PurchaseOrderLine[]>();
+    for (const line of lines) {
+      const group = linesByOrder.get(line.poId) ?? [];
+      group.push(line);
+      linesByOrder.set(line.poId, group);
+    }
 
     const today = localToday();
     const dateOnly = (v: unknown): string | null => {
@@ -2296,6 +2313,17 @@ export class DashboardService {
         return {
           id: po.id,
           poCode: po.poCode,
+          divisionId: po.divisionId,
+          items: (linesByOrder.get(po.id) ?? []).map(line => ({
+            id: line.id,
+            itemCode: line.item?.itemCode,
+            itemName: line.item?.name,
+            unit: line.uom?.code,
+            ordered: Number(line.quantity),
+            received: Number(line.receivedQuantity),
+            rate: Number(line.unitPrice),
+            amount: line.totalPrice == null ? null : Number(line.totalPrice),
+          })),
           supplierName: (po.supplier as any)?.name ?? '',
           orderDate: dateOnly(po.orderDate),
           expectedDeliveryDate: expected,

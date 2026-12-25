@@ -339,6 +339,37 @@ button.dh-row:hover { background: var(--dh-fill); }
 .dh-table__detail > td { padding: 0 12px 12px 48px; background: var(--dh-fill); }
 .dh-flush .dh-table th:first-child, .dh-flush .dh-table td:first-child { padding-left: var(--dh-gap); }
 .dh-flush .dh-table th:last-child, .dh-flush .dh-table td:last-child { padding-right: var(--dh-gap); }
+
+/* Open purchase orders and the quick view rendered in the modal portal. */
+.dh-po-list, .dh-po-detail { font-variant-numeric: tabular-nums; color: var(--dh-text); }
+.dh-po-list.dh-table-wrap { max-height: 360px; font-size: var(--dh-xs); }
+.dh-po-list .dh-table td { vertical-align: middle; }
+.dh-po-list .dh-table tr:focus-within > td { background: var(--dh-fill); }
+.dh-po-list button {
+  border: 0; padding: 0; background: none; font: inherit; font-weight: 600;
+  color: var(--dh-primary-text); white-space: nowrap; cursor: pointer;
+}
+.dh-po-name {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  min-width: 108px; overflow-wrap: anywhere; line-height: 1.45;
+}
+.dh-po-progress { min-width: 176px; }
+.dh-po-progress + .dh-po-progress { margin-top: 10px; }
+.dh-po-progress > div { display: flex; justify-content: space-between; gap: 12px; white-space: nowrap; }
+.dh-po-progress .dh-bar { margin-top: 5px; }
+.dh-po-detail dl {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px var(--dh-gap);
+  padding: 20px; margin: 12px 0 var(--dh-gap); background: var(--dh-fill); border-radius: var(--dh-radius-lg);
+}
+.dh-po-detail dt {
+  font-size: var(--dh-xs); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--dh-text-2);
+}
+.dh-po-detail dd { margin: 4px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.dh-po-detail small { color: var(--dh-text-2); font-size: var(--dh-xs); }
+.dh-po-detail .dh-table td:first-child { min-width: 180px; overflow-wrap: anywhere; }
+@media (max-width: 620px) {
+  .dh-po-detail dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .dh-shortcuts { display: inline-flex; gap: 4px; }
 .dh-shortcuts button {
   min-height: 28px; padding: 0 6px; border: 1px solid var(--dh-hairline); border-radius: var(--dh-radius);

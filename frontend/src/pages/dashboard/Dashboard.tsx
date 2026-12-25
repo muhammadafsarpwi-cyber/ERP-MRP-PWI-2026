@@ -10,7 +10,7 @@ import DepartmentPerformance from '../../components/dashboard/DepartmentPerforma
 import InventoryHealth from '../../components/dashboard/InventoryHealth';
 import ItemOverview from '../../components/dashboard/ItemOverview';
 import MachinePerformance from '../../components/dashboard/MachinePerformance';
-import PurchaseOrdersCard from '../../components/dashboard/PurchaseOrdersCard';
+import PurchaseOrdersCard from './DashboardPurchaseOrders';
 import SalesOrdersCard from '../../components/dashboard/SalesOrdersCard';
 import ProductionPerformance from '../../components/dashboard/ProductionPerformance';
 import QuickActions from '../../components/dashboard/QuickActions';
@@ -872,6 +872,7 @@ const Dashboard: React.FC = () => {
         <div className="erp-col erp-col--wide">
           <PurchaseOrdersCard
             data={poSummary}
+            divisions={divisions}
             loading={secondaryLoading}
             onViewAll={() => navigate('/procurement/orders')}
           />
