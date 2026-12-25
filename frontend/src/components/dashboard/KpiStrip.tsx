@@ -137,7 +137,7 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, t
         return {
           ...dispatchFigure(u, dispatched[u] ?? 0, k?.dispatch.cartons),
           bar: <SplitBar parts={[{ value: dispatched[u] ?? 0, tone: 'accent' }, { value: ready[u] ?? 0, tone: 'soft' }]} />,
-          fact: { text: `${inStock.value} ${inStock.unit} ready stock now`, mark: 'soft' as const },
+          fact: { text: `${inStock.value} ${inStock.unit} ready stock`, mark: 'soft' as const },
         };
       }),
       facts: [
@@ -252,9 +252,6 @@ const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, trend = [], loading,
             {card.facts.length > 0 && (
               <span className="dh-facts">{card.facts.map((fact) => <FactLine key={fact.text} fact={fact} />)}</span>
             )}
-            <span className="dh-muted dh-kpi__scope">
-              {card.key === 'lowstock' || card.key === 'po' ? 'Current' : 'Period'} · Division
-            </span>
           </button>
         </div>
       ))}

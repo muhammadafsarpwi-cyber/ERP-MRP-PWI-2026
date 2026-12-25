@@ -33,7 +33,6 @@ import { fmtFigure, fmtInt, fmtPct, ThinBar, toneClass } from '../../components/
 import { departmentUnit, isStoreDepartment, productionByUnit, PRODUCTION_UNITS } from '../../components/dashboard/productionUnits';
 import './dashboard.css';
 import './dashboardHome.css';
-import { DashboardTheme } from '../../theme/DashboardTheme';
 import { AnimatedKpiStrip, DashboardMotion } from './DashboardMotion';
 import { filterItemOverview } from './itemSearch';
 import dashboardService, {
@@ -293,7 +292,7 @@ const AchievementCard: React.FC<{ data: ProductionSummary | null; loading: boole
   );
 };
 
-const DashboardContent: React.FC = () => {
+const Dashboard: React.FC = () => {
   const navigate = useNavigate();
   const { message } = App.useApp();
   const cachedTab = useMemo(() => {
@@ -776,16 +775,38 @@ const DashboardContent: React.FC = () => {
         nav={navigate}
       />
 
-      <div className="dh-command-row">
-        <DepartmentPerformance
+      {/* ━━━ TOP CUSTOMERS CARDS (Total Order Load & Top Sales by Volume) ━━━ */}
+      <TopCustomersRow
+        loading={secondaryLoading}
+        dateRangePreset={dateRangePreset}
+        appliedFilters={appliedFilters}
+        lastEntryDate={lastEntryDate}
+        customRange={customRange}
+        divisionLabel={activeDivision?.name}
+        divisionReady={divisionsResolved}
+        onViewAll={() => navigate('/customers/analytics')}
+        onQuickAction={() => navigate('/customers/analytics')}
+      />
+
+      {/* ━━━ INTELLIGENCE ROW (Production Performance + Achievement Overview + Mini Calendar) ━━━ */}
+      <div className="erp-dashboard-intel-row">
+        <ProductionPerformance
           data={prodSummary}
+          trend={trend}
           loading={loading}
           nav={navigate}
+          selectedDate={effectiveCalendarDate}
           reportScope={reportScope}
           divisionId={appliedFilters.divisionId}
           divisionCode={activeDivision?.divisionCode}
         />
-        <AlertCenter alerts={alerts} loading={secondaryLoading} />
+        <AchievementCard data={prodSummary} loading={loading} />
+        <MiniCalendarWidget
+          selectedDate={calendarDate}
+          activeDates={calendarActivityDates}
+          onSelectDate={handleSelectSingleDate}
+          loading={secondaryLoading}
+        />
       </div>
 
       {/* ━━━ PRODUCTION TREND (WIDE LEFT/CENTER) + TODAY'S SCHEDULE (RIGHT) ━━━ */}
@@ -815,11 +836,11 @@ const DashboardContent: React.FC = () => {
               {dispatchOrders.length > 0 && (
                 <>
                   <div>
-                    <span className="dh-label">Open orders shown (up to 10)</span>
+                    <span className="dh-label">Total Open Orders</span>
                     <strong>{dispatchOrders.length}</strong>
                   </div>
                   <div>
-                    <span className="dh-label">Value of displayed orders</span>
+                    <span className="dh-label">Combined Open Value</span>
                     <strong>{dispatchValue(dispatchOrders)}</strong>
                   </div>
                 </>
@@ -830,26 +851,15 @@ const DashboardContent: React.FC = () => {
         </div>
       </div>
 
-      {/* ━━━ INTELLIGENCE ROW (Production Performance + Achievement Overview + Mini Calendar) ━━━ */}
-      <div className="erp-dashboard-intel-row">
-        <ProductionPerformance
+      {/* ━━━ DEPARTMENT PERFORMANCE (FULL WIDTH SCORECARD) ━━━━━━━━━━━━━━━━━ */}
+      <DepartmentPerformance
           data={prodSummary}
-          trend={trend}
           loading={loading}
           nav={navigate}
-          selectedDate={effectiveCalendarDate}
           reportScope={reportScope}
           divisionId={appliedFilters.divisionId}
           divisionCode={activeDivision?.divisionCode}
-        />
-        <AchievementCard data={prodSummary} loading={loading} />
-        <MiniCalendarWidget
-          selectedDate={calendarDate}
-          activeDates={calendarActivityDates}
-          onSelectDate={handleSelectSingleDate}
-          loading={secondaryLoading}
-        />
-      </div>
+      />
 
       {/* ━━━ IMPORTED NIPPLE + PE LINER LEAD-TIME ALERTS (HALF WIDTH EACH) ━━━ */}
       <div className="dh-pair">
@@ -857,19 +867,7 @@ const DashboardContent: React.FC = () => {
         <PeLinerStockCard nav={navigate} />
       </div>
 
-      {/* ━━━ TOP CUSTOMERS CARDS (Total Order Load & Top Sales by Volume) ━━━ */}
-      <TopCustomersRow
-        loading={secondaryLoading}
-        dateRangePreset={dateRangePreset}
-        appliedFilters={appliedFilters}
-        lastEntryDate={lastEntryDate}
-        customRange={customRange}
-        divisionLabel={activeDivision?.name}
-        divisionReady={divisionsResolved}
-        onViewAll={() => navigate('/customers/analytics')}
-        onQuickAction={() => navigate('/customers/analytics')}
-      />
-
+      {/* ━━━ PURCHASE ORDERS, MACHINE PERFORMANCE, ITEM OVERVIEW & SALES ORDERS (LEFT, WIDE) + ALERTS, ACTIVITY & INVENTORY (RIGHT, NARROW) ━ */}
       <div className="erp-row erp-row--a">
         <div className="erp-col erp-col--wide">
           <PurchaseOrdersCard
@@ -878,14 +876,7 @@ const DashboardContent: React.FC = () => {
             loading={secondaryLoading}
             onViewAll={() => navigate('/procurement/orders')}
           />
-        </div>
-        <div className="erp-col erp-col--narrow">
-          <ActivityFeed activity={activity} loading={secondaryLoading} />
-        </div>
-      </div>
-
-      <div className="erp-row erp-row--a">
-        <div className="erp-col erp-col--wide">
+          <MachinePerformance items={machinePerf} unitByDepartment={unitByDepartment} loading={secondaryLoading} nav={navigate} />
           <ItemOverview
             items={visibleItems}
             totalItems={filteredItems.length}
@@ -905,14 +896,14 @@ const DashboardContent: React.FC = () => {
           />
         </div>
         <div className="erp-col erp-col--narrow">
-          <MachinePerformance items={machinePerf} unitByDepartment={unitByDepartment} loading={secondaryLoading} nav={navigate} />
+          <AlertCenter alerts={alerts} loading={secondaryLoading} />
+          <ActivityFeed activity={activity} loading={secondaryLoading} />
+          <InventoryHealth inventory={inventory} loading={secondaryLoading} nav={navigate} />
         </div>
       </div>
 
-      <div className="dh-pair">
-        <InventoryHealth inventory={inventory} loading={secondaryLoading} nav={navigate} />
-        <QuickActions nav={navigate} />
-      </div>
+      {/* ━━━ QUICK ACTIONS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
+      <QuickActions nav={navigate} />
 
       <ItemDetailModal
         open={itemDetailVisible}
@@ -922,15 +913,9 @@ const DashboardContent: React.FC = () => {
         onClose={() => setItemDetailVisible(false)}
         onOpenItemMaster={() => { setItemDetailVisible(false); navigate('/master-data/items'); }}
       />
-      </DashboardMotion>
-    </TabKeepAlive>
+    </DashboardMotion>
+  </TabKeepAlive>
   );
 };
 
-export default function Dashboard() {
-  return (
-    <DashboardTheme>
-      <DashboardContent />
-    </DashboardTheme>
-  );
-}
+export default Dashboard;

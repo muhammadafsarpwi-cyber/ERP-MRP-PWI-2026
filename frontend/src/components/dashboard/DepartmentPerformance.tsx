@@ -1,6 +1,4 @@
 import React, { useMemo } from 'react';
-import { Button, Dropdown } from 'antd';
-import { MoreOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { SectionCard, SkeletonRows, EmptyState } from './dashboardShared';
 import { fmtFigure, fmtInt, fmtPct, ReportActions, ThinBar, toneClass, type ReportScope } from './dashboardHomeUi';
@@ -360,7 +358,6 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
             <tbody>
               {deptMatrix.map((d, i) => {
                 const weighed = isKilograms(d.reportingUom);
-                const actions = shortcuts(d);
                 return (
                   <tr key={d.id}>
                     <td className={`dh-stage${wireOf(deptMatrix, i)}`}>
@@ -397,14 +394,11 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
                     </td>
                     <td className="is-num">{fmtFigure(d.otHours)} <small>h</small></td>
                     <td>
-                      <Dropdown
-                        trigger={['click']}
-                        menu={{ items: actions.map(({ label, go }) => ({ key: label, label, onClick: go })) }}
-                      >
-                        <Button type="link" size="small" title="Open department actions" aria-label={`Open ${d.name} actions`}>
-                          <MoreOutlined />
-                        </Button>
-                      </Dropdown>
+                      <span className="dh-shortcuts">
+                        {shortcuts(d).map((x) => (
+                          <button key={x.label} type="button" aria-label={`${d.name}: ${x.label}`} onClick={x.go}>{x.label}</button>
+                        ))}
+                      </span>
                     </td>
                   </tr>
                 );

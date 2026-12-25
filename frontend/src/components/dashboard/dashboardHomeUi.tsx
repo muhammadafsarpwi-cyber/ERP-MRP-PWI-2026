@@ -9,7 +9,6 @@ export const useDashboardVars = (): React.CSSProperties => {
   const { token } = theme.useToken();
   return {
     '--dh-bg': token.colorBgContainer,
-    '--dh-page': token.colorBgLayout,
     '--dh-bg-elevated': token.colorBgElevated,
     '--dh-fill': token.colorFillAlter,
     '--dh-track': token.colorFillSecondary,

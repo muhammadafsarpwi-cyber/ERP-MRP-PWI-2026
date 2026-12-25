@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
-import { Button, Tag, Grid, DatePicker, Typography, theme } from 'antd';
+import { Button, Tag, Grid, DatePicker, Badge, Typography, theme } from 'antd';
 import {
-  CalendarOutlined, FilterOutlined, ClearOutlined,
+  CalendarOutlined, SearchOutlined, FilterOutlined, ClearOutlined,
   ShopOutlined, ApartmentOutlined, BuildOutlined, ClockCircleOutlined, ToolOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -132,51 +132,182 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
     (appliedDateRangePreset ?? DEFAULT_DATE_RANGE_PRESET) !== DEFAULT_DATE_RANGE_PRESET
   );
 
-  const expanded = screens.lg || isOpen;
+  const activeCount = chips.length;
 
   return (
-    <section className="dh-filters" aria-label="Dashboard filters">
-      <div className="dh-filters__fields">
-        <CardSelectDropdown
-          label="Date Range"
-          title="Select Date Range"
-          subtitle="Fiscal year runs July to June"
-          allLabel="This Month"
-          hideAllOption
-          icon={<CalendarOutlined />}
-          options={DATE_RANGE_PRESET_OPTIONS.filter((o) => o.value !== 'lastEntry').map((o) => {
-            let subtext: string | undefined =
-              o.value === DEFAULT_DATE_RANGE_PRESET ? 'Default view' : undefined;
-            if (o.value === 'thisQuarter') subtext = getFiscalQuarterInfo().fullLabel;
-            else if (o.value === 'lastQuarter') subtext = getPreviousFiscalQuarterInfo().fullLabel;
-            else if (o.value === 'thisYear') subtext = getCurrentFiscalYearInfo().fullLabel;
-            else if (o.value === 'lastYear') subtext = getPreviousFiscalYearInfo().fullLabel;
-            return {
-              id: o.value,
-              name: o.label,
-              subtext,
-            };
-          })}
-          activeId={dateRangePreset === 'lastEntry' ? DEFAULT_DATE_RANGE_PRESET : dateRangePreset}
-          onSelect={(v) => {
-            if (v) onDateRangeChange(v as DateRangePreset);
-          }}
-          loading={loading}
-          badgeBg={token.colorFillAlter}
-          badgeColor={token.colorTextSecondary}
-        />
-        {!screens.lg && (
-          <Button icon={<FilterOutlined />} onClick={() => setIsOpen(!isOpen)} aria-expanded={isOpen}>
-            {isOpen ? 'Close Filters' : 'Filters'}
+    <section
+      className="erp-filter-bar"
+      aria-label="Dashboard filters"
+      style={{
+        background: token.colorBgContainer,
+        border: `1px solid ${token.colorBorderSecondary}`,
+        borderRadius: token.borderRadiusLG,
+        padding: `${token.paddingSM}px ${token.padding}px`,
+      }}
+    >
+      {/* ── Top Header Row: Filter Toggle & Chips on Left | Date Range on Right ── */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 12,
+          paddingBottom: isOpen ? 12 : 0,
+          borderBottom: isOpen ? `1px solid ${token.colorBorderSecondary}` : 'none',
+          marginBottom: isOpen ? 12 : 0,
+        }}
+      >
+        {/* Left: Filter Toggle Button, Active Chips */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <Button
+            type={isOpen ? 'primary' : 'default'}
+            icon={<FilterOutlined />}
+            onClick={() => setIsOpen((prev) => !prev)}
+            style={{
+              fontWeight: 600,
+              borderRadius: token.borderRadius,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            <span>{isOpen ? 'Close Filters' : 'Filters'}</span>
+            {activeCount > 0 && (
+              <Badge
+                count={activeCount}
+                style={{
+                  backgroundColor: isOpen ? token.colorBgContainer : token.colorPrimary,
+                  color: isOpen ? token.colorText : token.colorTextLightSolid,
+                  fontWeight: 700,
+                }}
+              />
+            )}
           </Button>
-        )}
-        {expanded && (
-          <>
+
+          {chips.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              {chips.map((chip) => (
+                <Tag
+                  key={chip.key}
+                  closable
+                  onClose={(e) => {
+                    e.preventDefault();
+                    onRemove(chip.key);
+                  }}
+                  style={{
+                    borderRadius: token.borderRadiusSM,
+                    margin: 0,
+                    padding: '2px 8px',
+                    fontSize: token.fontSizeSM,
+                    background: token.colorFillAlter,
+                    borderColor: token.colorBorderSecondary,
+                    color: token.colorText,
+                  }}
+                >
+                  {chip.label}: <strong>{chip.value}</strong>
+                </Tag>
+              ))}
+              <Button
+                type="link"
+                size="small"
+                onClick={onReset}
+                style={{ fontSize: 12, padding: '0 4px', color: token.colorTextSecondary }}
+              >
+                Clear all
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {/* Right: Date Range Card Dropdown, Custom Picker */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {/* Date range selector with CardSelectDropdown */}
+          <div style={{ minWidth: 190 }}>
+            <CardSelectDropdown
+              label="Date Range"
+              title="Select Date Range"
+              subtitle="Fiscal year runs July to June"
+              allLabel="This Month"
+              hideAllOption
+              icon={<CalendarOutlined />}
+              options={DATE_RANGE_PRESET_OPTIONS.filter((o) => o.value !== 'lastEntry').map((o) => {
+                let subtext: string | undefined =
+                  o.value === DEFAULT_DATE_RANGE_PRESET ? 'Default view' : undefined;
+                if (o.value === 'thisQuarter') subtext = getFiscalQuarterInfo().fullLabel;
+                else if (o.value === 'lastQuarter') subtext = getPreviousFiscalQuarterInfo().fullLabel;
+                else if (o.value === 'thisYear') subtext = getCurrentFiscalYearInfo().fullLabel;
+                else if (o.value === 'lastYear') subtext = getPreviousFiscalYearInfo().fullLabel;
+                return {
+                  id: o.value,
+                  name: o.label,
+                  subtext,
+                };
+              })}
+              activeId={dateRangePreset === 'lastEntry' ? DEFAULT_DATE_RANGE_PRESET : dateRangePreset}
+              onSelect={(v) => {
+                if (v) onDateRangeChange(v as DateRangePreset);
+              }}
+              loading={loading}
+              badgeBg={token.colorFillAlter}
+              badgeColor={token.colorTextSecondary}
+            />
+          </div>
+
+          {/* Custom Date Range Picker when "Custom Range..." is active */}
+          {dateRangePreset === 'custom' && (
+            <DatePicker.RangePicker
+              aria-label="Select custom date range"
+              style={{ width: 230 }}
+              value={customRange && customRange[0] && customRange[1] ? [dayjs(customRange[0]), dayjs(customRange[1])] : undefined}
+              onChange={(dates) => {
+                if (dates && dates[0] && dates[1]) {
+                  const range: [string, string] = [
+                    dates[0].format('YYYY-MM-DD'),
+                    dates[1].format('YYYY-MM-DD'),
+                  ];
+                  onDateRangeChange('custom', range);
+                }
+              }}
+              allowClear={false}
+            />
+          )}
+          {/* When closed but draft changes exist, quick apply */}
+          {!isOpen && hasDraftChanges && (
+            <Button
+              type="primary"
+              size="middle"
+              icon={<SearchOutlined />}
+              loading={loading}
+              onClick={onApply}
+              style={{ fontWeight: 600, borderRadius: token.borderRadius }}
+            >
+              Apply Filters
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* ── Main 5 Filters Row & Actions (Visible when Filters button is clicked) ── */}
+      {isOpen && (
+        <>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: screens.lg
+                ? 'repeat(5, 1fr)'
+                : screens.md
+                ? 'repeat(3, 1fr)'
+                : '1fr',
+              gap: 12,
+              alignItems: 'stretch',
+            }}
+          >
             {/* 1. Division */}
             <CardSelectDropdown
               label="Division"
               title="Switch Division"
-              subtitle="Filter figures for a division"
+              subtitle="Applies to every figure on this page"
               allLabel="All Divisions"
               allSubtitle="Each unit shown on its own"
               icon={<ShopOutlined />}
@@ -278,75 +409,55 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
               badgeBg={token.colorFillAlter}
               badgeColor={token.colorTextSecondary}
             />
-          </>
-        )}
-        {(expanded || hasDraftChanges) && (
-          <Button
-            type="primary"
-            icon={<FilterOutlined />}
-            loading={loading}
-            onClick={() => { onApply(); setIsOpen(false); }}
-          >
-            Apply Filters
-          </Button>
-        )}
-        {expanded && (
-          <Button title="Clear Filters" aria-label="Clear Filters" icon={<ClearOutlined />} disabled={!hasAnyFilter} onClick={onReset} />
-        )}
-      </div>
-      <div className="dh-filters__applied">
-        {dateRangePreset === 'custom' && (
-          <DatePicker.RangePicker
-            aria-label="Select custom date range"
-            style={{ width: 230 }}
-            value={customRange && customRange[0] && customRange[1] ? [dayjs(customRange[0]), dayjs(customRange[1])] : undefined}
-            onChange={(dates) => {
-              if (dates && dates[0] && dates[1]) {
-                const range: [string, string] = [
-                  dates[0].format('YYYY-MM-DD'),
-                  dates[1].format('YYYY-MM-DD'),
-                ];
-                onDateRangeChange('custom', range);
-              }
+          </div>
+
+          {/* ── Action Footer: Clear Filters on Left | Apply Filters on Right (No Close Buttons) ── */}
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 8,
+              paddingTop: 12,
+              marginTop: 12,
+              borderTop: `1px solid ${token.colorBorderSecondary}`,
             }}
-            allowClear={false}
-          />
-        )}
-        {chips.length > 0 && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-            {chips.map((chip) => (
-              <Tag
-                key={chip.key}
-                closable
-                onClose={(e) => {
-                  e.preventDefault();
-                  onRemove(chip.key);
-                }}
-                style={{
-                  borderRadius: token.borderRadiusSM,
-                  margin: 0,
-                  padding: '2px 8px',
-                  fontSize: token.fontSizeSM,
-                  background: token.colorFillAlter,
-                  borderColor: token.colorBorderSecondary,
-                  color: token.colorText,
-                }}
-              >
-                {chip.label}: <strong>{chip.value}</strong>
-              </Tag>
-            ))}
+          >
             <Button
-              type="link"
-              size="small"
+              icon={<ClearOutlined />}
               onClick={onReset}
-              style={{ fontSize: 12, padding: '0 4px', color: token.colorTextSecondary }}
+              disabled={!hasAnyFilter}
+              style={{ borderRadius: token.borderRadius }}
             >
-              Clear all
+              Clear Filters
+            </Button>
+
+            {hasDraftChanges && (
+              <Typography.Text type="secondary" style={{ marginLeft: 'auto', fontSize: token.fontSizeSM }}>
+                Changes not applied yet
+              </Typography.Text>
+            )}
+
+            <Button
+              type="primary"
+              icon={<SearchOutlined />}
+              loading={loading}
+              onClick={() => {
+                onApply();
+                setIsOpen(false);
+              }}
+              style={{
+                fontWeight: 600,
+                borderRadius: token.borderRadius,
+                minWidth: 120,
+              }}
+            >
+              Apply Filters
             </Button>
           </div>
-        )}
-        {hasDraftChanges && <Typography.Text type="secondary" role="status">Changes not applied yet</Typography.Text>}
-      </div>
+        </>
+      )}
     </section>
   );
 };

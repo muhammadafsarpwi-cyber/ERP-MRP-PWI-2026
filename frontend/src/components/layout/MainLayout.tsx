@@ -26,7 +26,6 @@ import './sidebar-nav.css';
 import './gradientLoadingBar.css';
 import GradientLoadingBar from './GradientLoadingBar';
 import { useLoadingStore } from '../../store/loadingStore';
-import { dashboardShellStyle } from '../../theme/DashboardTheme';
 import { useThemeStore } from '../../theme/themeStore';
 import { getOsPrefersDark, resolveThemeMode } from '../../theme/palettes';
 import { usePermission } from '../../hooks/usePermission';
@@ -542,13 +541,11 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
   }, []);
 
   const resolvedThemeMode = resolveThemeMode(themeMode, osPrefersDark);
-  const isDashboard = location.pathname === '/dashboard';
-  const showTitleRow = !isDashboard || Boolean(headerTitle || headerSubtitle || headerActions.length || headerExtra);
-  const isLight = resolvedThemeMode === 'light' && (isMobile || !isDashboard);
+  const isLight = resolvedThemeMode === 'light';
   const novaPreset = useThemeStore(({ draft }) => draft.paletteId === 'nova-warm-glass' && !draft.customAccent);
 
   return (
-    <Layout className={isDashboard ? 'dh-shell' : undefined} style={{ minHeight: '100vh', ...(isDashboard ? dashboardShellStyle : {}) }}>
+    <Layout style={{ minHeight: '100vh' }}>
       {/* Settings → Security & Session Policy (idle sign-out) */}
       <IdleSignOutGuard onSignOut={handleLogout} />
       {!isMobile && (
@@ -557,7 +554,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
           collapsed={effectivelyCollapsed}
           onCollapse={handleManualCollapse}
           // Keep Nova's collapsed rail stationary for menu tooltips and flyouts.
-          onMouseEnter={resolvedThemeMode === 'light' && novaPreset ? undefined : openHoverSidebar}
+          onMouseEnter={isLight && novaPreset ? undefined : openHoverSidebar}
           onMouseLeave={scheduleCloseHoverSidebar}
           breakpoint="lg"
           collapsedWidth={80}
@@ -982,8 +979,8 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
             </div>
           </div>
 
-          {/* The dashboard has its own scope heading. Keep any registered header actions. */}
-          {showTitleRow && <div
+          {/* TITLE ROW — page icon · title · subtitle + extra actions */}
+          <div
             style={{
               display: 'flex',
               flexDirection: isMobile ? 'column' : 'row',
@@ -1058,7 +1055,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
                 {headerActions.length === 0 && headerExtra}
               </div>
             )}
-          </div>}
+          </div>
           <GradientLoadingBar />
         </Header>
         <WorkspaceTabStrip />
