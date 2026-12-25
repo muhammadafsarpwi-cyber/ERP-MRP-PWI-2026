@@ -147,12 +147,27 @@ button.dh-kpi:hover, button.dh-tile:hover, .dh-quick button:hover { border-color
 }
 .dh-chart__share { font-weight: 600; fill: var(--dh-text-2); }
 .dh-chart__tick--selected { font-weight: 700; fill: var(--dh-text); }
+.dh-chart__peak { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.dh-chart__bar { transition: opacity 140ms var(--dh-ease); }
+.dh-chart__bar--dimmed { opacity: 0.5; }
 .dh-chart__tip {
-  position: absolute; top: 8px; z-index: 1; display: flex; flex-direction: column; gap: 4px; min-width: 176px; padding: 12px;
-  border: 1px solid var(--dh-hairline); border-radius: var(--dh-radius); background: var(--dh-bg-elevated);
+  position: absolute; top: 8px; z-index: 1; display: flex; flex-direction: column; gap: 4px; min-width: 176px; padding: 12px 16px;
+  border: 1px solid var(--dh-border); border-radius: var(--dh-radius-lg); background: var(--dh-bg-elevated);
   box-shadow: var(--dh-shadow); font-size: var(--dh-xs); color: var(--dh-text-2); pointer-events: none;
 }
-.dh-chart__tip b { margin-bottom: 4px; font-weight: 600; color: var(--dh-text); }
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .dh-chart__tip {
+    background: color-mix(in srgb, var(--dh-bg-elevated) 82%, transparent);
+    -webkit-backdrop-filter: blur(16px) saturate(1.5); backdrop-filter: blur(16px) saturate(1.5);
+  }
+}
+.dh-chart__tip b { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 4px; font-weight: 600; color: var(--dh-text); }
+.dh-chart__tip em { padding: 0 8px; border-radius: 10px; font-style: normal; font-weight: 700; line-height: 20px; }
+.dh-chart__depts {
+  display: grid; grid-template-columns: auto auto auto; gap: 4px 16px; margin-bottom: 4px; padding-bottom: 8px;
+  border-bottom: 1px solid var(--dh-hairline); white-space: nowrap;
+}
+.dh-chart__depts > :not(:nth-child(3n + 1)) { justify-content: flex-end; text-align: right; }
 .dh-chart__tip span { display: flex; justify-content: space-between; gap: 16px; }
 .dh-chart__tip .dh-chart__dept { align-items: center; justify-content: flex-start; gap: 8px; }
 .dh-chart__tip strong { font-weight: 600; }
