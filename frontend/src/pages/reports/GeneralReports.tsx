@@ -2982,7 +2982,7 @@ function ReportWorkspace({ scope, can }: {
               (Hidden on Executive Daily Production Report to eliminate button clutter)
               =================================================== */}
           {selectedCategory === 'production' && selectedReport !== 'prod_daily' && (
-            <div className="reports-pipeline-roadmap no-print" style={{ marginBottom: 16 }}>
+            <div className="reports-pipeline-roadmap no-print">
               <div className="reports-pipeline-header">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <BranchesOutlined style={{ color: 'var(--report-colorPrimary)' }} />

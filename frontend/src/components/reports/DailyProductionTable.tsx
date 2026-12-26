@@ -144,7 +144,7 @@ export default function DailyProductionTable({ days, unit, scope, canPrint, canE
   return (
     <section className="reports-table-card" style={{ minWidth: 0, fontVariantNumeric: 'tabular-nums' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        gap: 12, flexWrap: 'wrap', marginBottom: 20 }}>
+        gap: 'var(--report-section-gap, 12px)', flexWrap: 'wrap', marginBottom: 'var(--report-section-gap, 20px)' }}>
         <h3 style={{ margin: 0, fontSize: token.fontSizeLG, color: token.colorTextHeading }}>{title}</h3>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {canPrint && <Button disabled={!rows.length} icon={<PrinterOutlined />}

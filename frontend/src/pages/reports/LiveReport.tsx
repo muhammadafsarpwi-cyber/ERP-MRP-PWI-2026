@@ -67,7 +67,7 @@ export function LiveReport({ id, divisions, divisionLabel, from, to, search, can
   if (!data) return <Spin style={{ padding: token.paddingXL }} aria-label={'Loading ' + title} />;
 
   return (
-    <section className="live-report" data-report={id} style={{ display: 'grid', minWidth: 0, gap: 20,
+    <section className="live-report" data-report={id} style={{ display: 'grid', minWidth: 0, gap: 'var(--report-section-gap, 20px)',
       gridTemplateColumns: 'minmax(0, 1fr)', fontVariantNumeric: 'tabular-nums' }}>
       <div className="live-report-header">
         <div>
