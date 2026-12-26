@@ -1,0 +1,64 @@
+.pwi-workspace-loader {
+  --ice: #86efff;
+  --azure: #3088ee;
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: #f0fbff;
+  background: radial-gradient(ellipse at center, rgb(14 43 75 / 93%), rgb(3 7 18 / 98%));
+  -webkit-backdrop-filter: blur(26px);
+  backdrop-filter: blur(26px);
+  transition: opacity 220ms ease;
+}
+
+.pwi-workspace-loader::backdrop { background: transparent; }
+.pwi-workspace-loader[open] { display: grid; place-items: center; }
+.pwi-workspace-loader[data-verifying="true"] {
+  background: rgb(3 7 18 / 28%);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+.pwi-workspace-loader[data-leaving="true"] { opacity: 0; }
+.pwi-workspace-loader > div {
+  display: grid;
+  justify-items: center;
+  gap: 22px;
+  max-width: calc(100vw - 40px);
+  box-sizing: border-box;
+  padding: 32px clamp(20px, 5vw, 48px);
+  background: linear-gradient(135deg, rgb(46 90 130 / 65%), rgb(7 22 42 / 86%));
+  border: 1px solid rgb(134 239 255 / 32%);
+  border-radius: 6px 24px;
+  box-shadow: inset 0 1px rgb(255 255 255 / 14%), 0 22px 72px rgb(0 0 0 / 26%);
+  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(22px);
+  font-size: 15px;
+  font-weight: 600;
+  text-align: center;
+}
+.pwi-workspace-loader span {
+  width: 56px;
+  height: 56px;
+  filter: drop-shadow(0 0 14px rgb(48 136 238 / 60%));
+  animation: pwi-crystal-turn 2.4s linear infinite;
+}
+.pwi-workspace-loader span::before {
+  content: '';
+  display: block;
+  height: 100%;
+  clip-path: polygon(50% 0, 93% 25%, 93% 75%, 50% 100%, 7% 75%, 7% 25%);
+  background: conic-gradient(var(--ice) 60deg, var(--azure) 60deg 120deg,
+    #184caa 120deg 180deg, #52b7f9 180deg 240deg, #e3fdff 240deg 300deg, #609ded 300deg);
+}
+@keyframes pwi-crystal-turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .pwi-workspace-loader span { animation: none; }
+  .pwi-workspace-loader, .pwi-login-card.is-verified { transition: none; }
+}

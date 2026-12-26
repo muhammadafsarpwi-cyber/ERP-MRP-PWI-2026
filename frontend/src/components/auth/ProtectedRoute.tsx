@@ -3,6 +3,7 @@ import { BARCODE_SCAN_PATH } from '../../utils/barcodeUrl';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Result, Button, Spin } from 'antd';
 import { usePermission } from '../../hooks/usePermission';
+import { WorkspaceTransition } from './WorkspaceTransition';
 import { resolveRoutePermissions, getFirstPermittedRoute } from '../layout/navigationConfig';
 
 interface ProtectedRouteProps {
@@ -41,9 +42,11 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children }) => {
 
   if (!isLoaded) {
     return (
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 200 }}>
-        <Spin size="large" />
-      </div>
+      <WorkspaceTransition>
+        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 200 }}>
+          <Spin size="large" />
+        </div>
+      </WorkspaceTransition>
     );
   }
 
@@ -55,7 +58,7 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children }) => {
     }
   }
 
-  return <>{children}</>;
+  return <WorkspaceTransition>{children}</WorkspaceTransition>;
 };
 
 export default ProtectedRoute;

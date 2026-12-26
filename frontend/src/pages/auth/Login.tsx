@@ -10,6 +10,7 @@ import apiService, { API_BASE_URL } from '../../services/api';
 import { partySessionKey } from '../portal/PartyLedgerPortal';
 import { prefetchAllLookups } from '../../services/lookupsCache';
 import AuthError from '../../components/auth/AuthError';
+import { WorkspaceLoader } from '../../components/auth/WorkspaceTransition';
 import CosmicStarfieldBackground from '../../components/auth/CosmicStarfieldBackground';
 import PasswordField from '../../components/auth/PasswordField';
 import ThemeToggle from '../../components/auth/ThemeToggle';
@@ -621,6 +622,7 @@ const Login: React.FC = () => {
 
 const LoginScreen: React.FC = () => {
   const [loading, setLoading] = useState(false);
+  const [verifiedDestination, setVerifiedDestination] = useState<string>();
   const [error, setError] = useState<string | null>(null);
   const [passkeySupport] = useState(getPasskeySupport);
   const [enrollments, setEnrollments] = useState<DeviceEnrollment[]>(getDeviceEnrollments);
@@ -682,6 +684,16 @@ const LoginScreen: React.FC = () => {
   useEffect(() => () => window.clearTimeout(previewTimer.current), []);
 
   const navigate = useNavigate();
+  useEffect(() => {
+    if (!verifiedDestination) return;
+    const timer = window.setTimeout(() => {
+      navigate(verifiedDestination, {
+        replace: true,
+        state: verifiedDestination === '/dashboard' ? { openingWorkspace: true } : null,
+      });
+    }, 420);
+    return () => window.clearTimeout(timer);
+  }, [navigate, verifiedDestination]);
   const location = useLocation();
   const from = (location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null)?.from;
   const [activate, setActivate] = useState(false);
@@ -850,7 +862,7 @@ const LoginScreen: React.FC = () => {
         ? path
         : fallbackRoute
     );
-    navigate(destination, { replace: true });
+    setVerifiedDestination(destination);
   };
 
   const onPasskeySignIn = async (enrollment?: DeviceEnrollment) => {
@@ -932,7 +944,7 @@ const LoginScreen: React.FC = () => {
   // The one-second clock above re-renders this screen, which drives the countdown.
   const cooldownSeconds = Math.ceil((cooldownUntil - Date.now()) / 1000);
   const showQuickShift = passkeySupport.supported && enrollments.length > 0;
-  const busy = loading || passkeyBusy !== null;
+  const busy = loading || passkeyBusy !== null || Boolean(verifiedDestination);
   const serverStatus =
     serverOnline === null ? 'Checking server' : serverOnline ? 'Server online' : 'Server not responding';
 
@@ -944,6 +956,8 @@ const LoginScreen: React.FC = () => {
     '--pl-line': token.colorBorder,
     '--pl-fill-hover': token.colorFillSecondary,
     '--pl-accent': token.colorPrimary,
+    '--pl-crystal': token.cyan5,
+    '--pl-crystal-blue': token.blue6,
     '--pl-layout': token.colorBgLayout,
     '--pl-link': token.colorLink,
     '--pl-on-accent': accentInk(token.colorPrimary),
@@ -997,7 +1011,7 @@ const LoginScreen: React.FC = () => {
           <ClassicalMusicControl hideSettingsLink />
         </div>
 
-        <section className="pwi-login-card" aria-labelledby="login-heading" data-testid="pwi-login-card">
+        <section className={`pwi-login-card${verifiedDestination ? ' is-verified' : ''}`} aria-labelledby="login-heading" data-testid="pwi-login-card">
           <header className="pwi-login-head" aria-live="polite">
             <div key={preview?.identifier ?? 'guest'} className="pwi-login-user">
               <span className="pwi-login-medallion">
@@ -1135,7 +1149,7 @@ const LoginScreen: React.FC = () => {
             </div>
 
             <Button className="pwi-login-submit" htmlType="submit" block loading={loading}>
-              {loading ? 'Signing in' : activate ? 'Save password and sign in' : 'Sign in'}
+              {verifiedDestination ? 'Signed in' : loading ? 'Signing in' : activate ? 'Save password and sign in' : 'Sign in'}
             </Button>
 
             <PasskeyLoginButton
@@ -1146,6 +1160,7 @@ const LoginScreen: React.FC = () => {
             />
           </Form>
         </section>
+        {verifiedDestination === '/dashboard' && <WorkspaceLoader verifying />}
 
         <Link className="pwi-login-back" to="/">
           Back to the welcome screen

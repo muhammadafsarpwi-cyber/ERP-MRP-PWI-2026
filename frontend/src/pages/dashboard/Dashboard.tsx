@@ -25,6 +25,7 @@ import { peLinerAlerts, type PeLinerAlert } from '../../components/dashboard/peL
 import type { PeLinerDemandItem } from '../../components/analytics/peLinerDemandRows';
 import apiService from '../../services/api';
 import { TabKeepAlive } from '../../components/shared';
+import { useWorkspaceReady } from '../../components/auth/WorkspaceTransition';
 import {
   DATE_RANGE_PRESET_OPTIONS, dateRangePresetToFilters, DateRangePreset, DEFAULT_DATE_RANGE_PRESET,
   EmptyState, SectionCard, SkeletonChart, SkeletonRows,
@@ -374,6 +375,7 @@ const DashboardContent: React.FC = () => {
   // Wave-2 (Procurement / Sales / Inventory / Machines / Alerts / Activity /
   // Items) loading — never blocks the critical KPI + top-charts render.
   const [secondaryLoading, setSecondaryLoading] = useState(false);
+  useWorkspaceReady(divisionsResolved && !loading && !secondaryLoading);
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<DashboardSummary | null>(() => cachedTab?.summary ?? null);
   const [execKpis, setExecKpis] = useState<ExecutiveKpis | null>(() => cachedTab?.execKpis ?? null);
