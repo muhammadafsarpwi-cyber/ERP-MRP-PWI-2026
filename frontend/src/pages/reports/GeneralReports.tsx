@@ -1,6 +1,7 @@
 import { LiveReport } from './LiveReport';
 import OperatorTallyModal from '../../components/reports/OperatorTallyModal';
 import DailyProductionTable from '../../components/reports/DailyProductionTable';
+import { KpiTile, ProductionTrendChart, RankedBars, StageDistribution, latestDayTrend } from '../../components/reports/ReportCharts';
 import { LiveId, reportNames } from './liveReportModel';
 import { readPages } from './reportData';
 import { activeDivisions, reportDivisions, rowDivision } from './reportDivisions';
@@ -348,6 +349,7 @@ function ReportWorkspace({ scope, can }: {
   const authorizedIds = useMemo(() => new Set(divisionsList.map(d => d.id)), [divisionsList]);
   const { token } = theme.useToken();
   const reportStyle = React.useMemo(() => ({
+    '--report-boxShadowSecondary': token.boxShadowSecondary,
     '--report-boxShadowTertiary': token.boxShadowTertiary,
     '--report-colorBgContainer': token.colorBgContainer,
     '--report-colorBgLayout': token.colorBgLayout,
@@ -361,6 +363,7 @@ function ReportWorkspace({ scope, can }: {
     '--report-colorInfo': token.colorInfo,
     '--report-colorPrimary': token.colorPrimary,
     '--report-colorPrimaryBg': token.colorPrimaryBg,
+    '--report-colorPrimaryHover': token.colorPrimaryHover,
     '--report-colorPrimaryText': token.colorPrimaryText,
     '--report-colorSuccess': token.colorSuccess,
     '--report-colorSuccessBg': token.colorSuccessBg,
@@ -370,7 +373,9 @@ function ReportWorkspace({ scope, can }: {
     '--report-colorTextSecondary': token.colorTextSecondary,
     '--report-colorWarning': token.colorWarning,
     '--report-colorWarningText': token.colorWarningText,
+    '--report-blue': token.blue,
     '--report-cyan': token.cyan,
+    '--report-orange': token.orange,
     '--report-magenta': token.magenta,
     '--report-purple': token.purple,
   } as React.CSSProperties), [token]);
@@ -891,103 +896,19 @@ function ReportWorkspace({ scope, can }: {
     return list;
   }, [filteredProduction, deptFilteredProduction, machineDeptFilter]);
 
-  // Grow the plot with the adjacent ranking without stretching the SVG labels.
-  const [trendContainer, setTrendContainer] = useState<HTMLDivElement | null>(null);
-  const [trendHeight, setTrendHeight] = useState(260);
-  useEffect(() => {
-    if (!trendContainer || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setTrendHeight(Math.max(260, Math.round(entry.contentRect.height)));
-    });
-    observer.observe(trendContainer);
-    return () => observer.disconnect();
-  }, [trendContainer]);
-
-  // Smooth daily trend and benchmark coordinates
-  const trendPoints = useMemo(() => {
-    let list = dailyTimeSeries;
-    if (list.length > 16) {
-      const step = (list.length - 1) / 14;
-      const sampled = [];
-      for (let i = 0; i < 15; i++) {
-        const idx = Math.min(Math.round(i * step), list.length - 1);
-        sampled.push(list[idx]);
-      }
-      list = sampled;
-    }
-
-    const svgWidth = 720;
-    const padX = 70;
-    const padRight = 30;
-    const graphWidth = svgWidth - padX - padRight;
-    const topY = 25;
-    const bottomY = trendHeight - 32;
-    const graphHeight = bottomY - topY;
-
-    const rawMax = Math.max(...list.map((d) => Math.max(d.target, d.actual)), 10000);
-    // Dynamic scale tick to ensure curve uses full height for both packing (200k) and fleet (2.5M)
-    const stepSize = rawMax > 1000000 ? 500000 : rawMax > 200000 ? 50000 : 25000;
-    const maxVal = Math.ceil((rawMax * 1.15) / stepSize) * stepSize || 200000;
-
-    const count = list.length;
-    const points = list.map((d, i) => {
-      const x = count === 1 ? padX + graphWidth / 2 : padX + (i * graphWidth) / (count - 1);
-      const actualY = bottomY - (Math.min(d.actual, maxVal) / maxVal) * graphHeight;
-      const targetY = bottomY - (Math.min(d.target, maxVal) / maxVal) * graphHeight;
-      return {
-        ...d,
-        x: Math.round(x),
-        actualY: Math.round(actualY),
-        targetY: Math.round(targetY),
-      };
-    });
-
-    let actualCurve = '';
-    if (points.length >= 2) {
-      actualCurve = `M ${points[0].x},${points[0].actualY}`;
-      for (let i = 0; i < points.length - 1; i++) {
-        const p0 = points[i === 0 ? 0 : i - 1];
-        const p1 = points[i];
-        const p2 = points[i + 1];
-        const p3 = points[i + 2 < points.length ? i + 2 : i + 1];
-        const cp1x = p1.x + (p2.x - p0.x) / 5;
-        const cp1y = p1.actualY + (p2.actualY - p0.actualY) / 5;
-        const cp2x = p2.x - (p3.x - p1.x) / 5;
-        const cp2y = p2.actualY - (p3.actualY - p1.actualY) / 5;
-        actualCurve += ` C ${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x},${p2.actualY}`;
-      }
-    }
-
-    const firstP = points[0];
-    const lastP = points[points.length - 1];
-    const areaPath = actualCurve ? `${actualCurve} L ${lastP.x},${bottomY} L ${firstP.x},${bottomY} Z` : '';
-
-    const avgTarget = Math.round(list.reduce((a, b) => a + b.target, 0) / (list.length || 1));
-    const targetBenchmarkY = Math.round(bottomY - (Math.min(avgTarget, maxVal) / maxVal) * graphHeight);
-    const targetLinePath = `M ${padX},${targetBenchmarkY} L ${padX + graphWidth},${targetBenchmarkY}`;
-
-    // Average Line (Daily Average Output)
-    const avgActual = Math.round(list.reduce((a, b) => a + b.actual, 0) / (list.length || 1));
-    const avgBenchmarkY = Math.round(bottomY - (Math.min(avgActual, maxVal) / maxVal) * graphHeight);
-    const avgLinePath = `M ${padX},${avgBenchmarkY} L ${padX + graphWidth},${avgBenchmarkY}`;
-
+  // Latest day against the period's daily average, for the KPI tiles
+  const kpiTrends = useMemo(() => {
+    const days = dailyTimeSeries.filter(day => day.date !== 'Undated').map(day => ({ day, loss: scrapTotals(day.dateRows as any) }));
+    const trend = (pick: (entry: typeof days[number]) => number) =>
+      latestDayTrend(days.map(entry => ({ label: entry.day.label, value: pick(entry) })));
     return {
-      points,
-      actualCurve,
-      targetLinePath,
-      targetBenchmarkY,
-      avgLinePath,
-      avgBenchmarkY,
-      avgTarget,
-      avgActual,
-      areaPath,
-      maxVal,
-      bottomY,
-      topY,
-      padX,
-      graphWidth,
+      actual: trend(({ day }) => day.actual),
+      actualKg: trend(({ day }) => day.actualKg),
+      processKg: trend(({ loss }) => loss.processScrapKg),
+      rejectKg: trend(({ loss }) => loss.partRejectKg),
+      rejectPcs: trend(({ loss }) => loss.partRejectUnits),
     };
-  }, [dailyTimeSeries, trendHeight]);
+  }, [dailyTimeSeries]);
 
   // Departments belonging to current division that are currently NOT in editingSteps
   const excludedDivisionDepartments = useMemo(() => {
@@ -1555,18 +1476,31 @@ function ReportWorkspace({ scope, can }: {
     };
   }, [filteredProduction, deptFilteredProduction, machineDeptFilter]);
 
+  const departmentScope = machineDeptFilter === 'all' ? 'All Departments' : machineDeptFilter;
+  const isPackingView = machineDeptFilter.toLowerCase().includes('pack');
+  const attainment = deptProdSummary.totalTarget > 0 ? deptProdSummary.avgEfficiency.toFixed(1) + '%' : 'No target';
+  // Actual quantity is good output, so everything made is good output plus rejected parts.
+  const unitsMade = scrapBreakdown.actualUnits + scrapBreakdown.partRejectPcs;
+  const overallYield = unitsMade > 0 ? formatDecimal((scrapBreakdown.actualUnits / unitsMade) * 100) + '%' : 'No output';
+  const attainmentBar = (actual: number, target: number) => {
+    const size = target > 0 ? (actual / target) * 100 : null;
+    return { size, value: size == null ? 'No target' : size.toFixed(1) + '%' };
+  };
+  const benchmarkMachines = [...activeDepartmentMachines]
+    .sort((a, b) => Number(b.totalTarget > 0) - Number(a.totalTarget > 0) || b.efficiency - a.efficiency)
+    .slice(0, 6);
+  const itemBars = packingOrTopItems.map(it => ({
+    key: it.itemCode + '_' + it.itemName,
+    label: it.itemCode,
+    note: `${formatDecimal(it.totalActual, 0)} PCS · ${formatDecimal(it.totalActual / 144, 0)} GRS`,
+    hint: it.itemName,
+    ...attainmentBar(it.totalActual, it.totalTarget),
+  }));
+
   // Active Machines (or Items when Packing is active) for Scrap & Defect Analysis
   const scrapChartMachines = useMemo(() => {
     const list = machineDeptFilter === 'all' ? filteredProduction : deptFilteredProduction;
     const isPacking = machineDeptFilter.toLowerCase().includes('pack');
-    const barColors = [
-      'linear-gradient(90deg, var(--report-cyan), var(--report-colorInfo))',
-      'linear-gradient(90deg, var(--report-colorSuccess), var(--report-colorSuccess))',
-      'linear-gradient(90deg, var(--report-colorInfo), var(--report-colorInfo))',
-      'linear-gradient(90deg, var(--report-colorWarning), var(--report-colorWarning))',
-      'linear-gradient(90deg, var(--report-colorError), var(--report-colorError))',
-    ];
-
     if (isPacking) {
       const itemMap = new Map<string, {
         label: string;
@@ -1604,12 +1538,11 @@ function ReportWorkspace({ scope, can }: {
           ? items.filter((m) => m.scrapPcs > 0 || m.partRejectKg > 0).sort((a, b) => b.scrapPcs - a.scrapPcs || b.partRejectKg - a.partRejectKg)
           : items.filter((m) => m.scrapKg > 0 || m.scrapPcs > 0).sort((a, b) => b.scrapKg - a.scrapKg || b.scrapPcs - a.scrapPcs);
 
-      return sorted.slice(0, 5).map((m, idx) => ({
+      return sorted.slice(0, 5).map((m) => ({
         machineNo: m.label,
         scrapKg: Math.round((scrapMetricType === 'process' ? m.processScrapKg : scrapMetricType === 'part' ? m.partRejectKg : m.scrapKg) * 100) / 100,
         scrapPcs: Math.round(m.scrapPcs),
         department: m.sublabel,
-        color: barColors[idx % barColors.length],
       }));
     }
 
@@ -1626,12 +1559,11 @@ function ReportWorkspace({ scope, can }: {
 
     const top5 = sorted.slice(0, 5);
     if (top5.length > 0) {
-      return top5.map((m, idx) => ({
+      return top5.map((m) => ({
         machineNo: m.machine,
         scrapKg: Math.round((scrapMetricType === 'process' ? m.processScrapKg : scrapMetricType === 'part' ? m.partRejectKg : m.scrapKg) * 100) / 100,
         scrapPcs: Math.round(m.partRejectUnits),
         department: m.department,
-        color: barColors[idx % barColors.length],
       }));
     }
 
@@ -1780,7 +1712,9 @@ function ReportWorkspace({ scope, can }: {
         { name: 'Cutting & Packing', matchKey: 'packing', isPack: true },
       ];
 
-    const colors = ['var(--report-cyan)', 'var(--report-colorSuccess)', 'var(--report-colorInfo)', 'var(--report-purple)', 'var(--report-magenta)'];
+    // Fixed per stage; the order keeps neighbours distinct for colour-blind readers in light and dark.
+    const colors = ['var(--report-blue)', 'var(--report-cyan)',
+      'color-mix(in srgb, var(--report-purple) 85%, var(--report-colorText))', 'var(--report-orange)', 'var(--report-magenta)'];
 
     return deptConfigs.map((cfg, idx) => {
       const deptRows = filteredProduction.filter((r) => {
@@ -1801,7 +1735,6 @@ function ReportWorkspace({ scope, can }: {
         actual,
         target,
         efficiency: eff,
-        barWidth: Math.min(100, eff),
         gross: Math.round(actual / 144),
         targetGross: Math.round(target / 144),
         color: colors[idx % colors.length],
@@ -3200,362 +3133,39 @@ function ReportWorkspace({ scope, can }: {
               </div>
 
               {outputUnit === 'PCS' ? <>
-              {/* TOP ROW: EXECUTIVE KPI CARDS */}
               <div className="reports-exec-kpi-grid">
-                {/* KPI 1: TARGET */}
-                <div className="reports-exec-kpi-card target">
-                  <div className="reports-exec-kpi-left">
-                    <span className="reports-exec-kpi-label">Target Production</span>
-                    <div className="reports-exec-kpi-num-row">
-                      <span className="reports-exec-kpi-big-num">
-                        {Math.round(deptProdSummary.totalTarget).toLocaleString()}
-                      </span>
-                      <span className="reports-exec-kpi-unit">PCS</span>
-                    </div>
-                    <div className="reports-exec-kpi-subgross">
-                      ≈ {Math.round((deptProdSummary.totalTarget) / 144).toLocaleString()} GRS (Gross)
-                    </div>
-                  </div>
-                  <svg width="54" height="28" viewBox="0 0 60 30" fill="none" aria-hidden="true">
-                    <path
-                      d="M 2 24 Q 14 26 22 18 T 40 8 T 58 4"
-                      stroke="var(--report-colorInfo)"
-                      strokeWidth="2.5"
-                      strokeLinecap="round"
-                    />
-                    <circle cx="58" cy="4" r="3" fill="var(--report-colorInfo)" />
-                  </svg>
-                </div>
-
-                {/* KPI 2: ACTUAL (PCS) */}
-                <div className="reports-exec-kpi-card actual">
-                  <div className="reports-exec-kpi-left">
-                    <span className="reports-exec-kpi-label">Actual Output (PCS)</span>
-                    <div className="reports-exec-kpi-num-row">
-                      <span className="reports-exec-kpi-big-num kpi-green">
-                        {Math.round(deptProdSummary.totalActual).toLocaleString()}
-                      </span>
-                      <span className="reports-exec-kpi-unit">PCS</span>
-                    </div>
-                    <div className="reports-exec-kpi-subgross">
-                      ≈ {Math.round((deptProdSummary.totalActual) / 144).toLocaleString()} GRS (Gross)
-                    </div>
-                  </div>
-                  <div className="reports-exec-badge-pill">
-                    <span className="reports-exec-badge-val green">
-                      +{deptProdSummary.avgEfficiency.toFixed(1)}%
-                    </span>
-                    <span className="reports-exec-badge-sub">Attainment</span>
-                  </div>
-                </div>
-
-                {/* KPI 2B: ACTUAL (KG) */}
-                <div className="reports-exec-kpi-card actual-kg">
-                  <div className="reports-exec-kpi-left">
-                    <span className="reports-exec-kpi-label">Actual Output (KG)</span>
-                    <div className="reports-exec-kpi-num-row">
-                      <span className="reports-exec-kpi-big-num kpi-cyan">
-                        {kgFixed(deptProdSummary.totalActualKg || 0)}
-                      </span>
-                      <span className="reports-exec-kpi-unit">KG</span>
-                    </div>
-                    <div className="reports-exec-kpi-subgross">
-                      Net Produced Weight
-                    </div>
-                  </div>
-                  <div className="reports-exec-badge-pill">
-                    <span className="reports-exec-badge-val cyan">
-                      Net Wt.
-                    </span>
-                  </div>
-                </div>
-
-                {/* KPI 3: EFFICIENCY WITH RADIAL RING GAUGE */}
-                <div className="reports-exec-kpi-card efficiency">
-                  <div className="reports-exec-kpi-left">
-                    <span className="reports-exec-kpi-label">Plant Efficiency</span>
-                    <div className="reports-exec-kpi-num-row">
-                      <span className="reports-exec-kpi-big-num">
-                        {deptProdSummary.avgEfficiency.toFixed(1)}%
-                      </span>
-                    </div>
-                    <div className="reports-exec-kpi-subgross">
-                      Target Attainment
-                    </div>
-                  </div>
-                  <div className="reports-exec-ring-gauge">
-                    <svg className="reports-exec-ring-svg" width="54" height="54" viewBox="0 0 58 58">
-                      <circle cx="29" cy="29" r="22" fill="none" stroke="color-mix(in srgb, var(--report-colorTextSecondary) 22%, transparent)" strokeWidth="4.5" />
-                      <circle
-                        cx="29"
-                        cy="29"
-                        r="22"
-                        fill="none"
-                        stroke="var(--report-cyan)"
-                        strokeWidth="4.5"
-                        strokeDasharray={`${(deptProdSummary.avgEfficiency > 0 ? Math.min(100, deptProdSummary.avgEfficiency) : 0) * 1.382} 138.2`}
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                    <span className="reports-exec-ring-text">
-                      {Math.round(deptProdSummary.avgEfficiency)}%
-                    </span>
-                  </div>
-                </div>
-
-                {/* KPI 4: PROCESS SCRAP (WASTE) */}
-                <div className="reports-exec-kpi-card process-scrap">
-                  <div className="reports-exec-kpi-left">
-                    <span className="reports-exec-kpi-label">Process Scrap (Waste)</span>
-                    <div className="reports-exec-kpi-num-row">
-                      <span className="reports-exec-kpi-big-num kpi-sky">
-                        {kgFixed(scrapBreakdown.processScrapKg)}
-                      </span>
-                      <span className="reports-exec-kpi-unit">KG</span>
-                    </div>
-                    <div className="reports-exec-kpi-subgross">
-                      Cutting &amp; Wire Waste
-                    </div>
-                  </div>
-                  <div className="reports-exec-ring-gauge">
-                    <svg className="reports-exec-ring-svg" width="54" height="54" viewBox="0 0 58 58">
-                      <circle cx="29" cy="29" r="22" fill="none" stroke="color-mix(in srgb, var(--report-colorTextSecondary) 22%, transparent)" strokeWidth="4.5" />
-                      <circle
-                        cx="29"
-                        cy="29"
-                        r="22"
-                        fill="none"
-                        stroke="var(--report-colorInfo)"
-                        strokeWidth="4.5"
-                        strokeDasharray={`${Math.max(2, Math.min(100, scrapBreakdown.processRate * 20)) * 1.382} 138.2`}
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                    <span className="reports-exec-ring-text kpi-sky">
-                      {scrapBreakdown.processRate.toFixed(2)}%
-                    </span>
-                  </div>
-                </div>
-
-                {/* KPI 5: PART REJECTION (KG) */}
-                <div className="reports-exec-kpi-card part-rejection-kg">
-                  <div className="reports-exec-kpi-left">
-                    <span className="reports-exec-kpi-label">Part Rejection (KG)</span>
-                    <div className="reports-exec-kpi-num-row">
-                      <span className="reports-exec-kpi-big-num kpi-rose">
-                        {kgFixed(scrapBreakdown.partRejectKg)}
-                      </span>
-                      <span className="reports-exec-kpi-unit">KG</span>
-                    </div>
-                    <div className="reports-exec-kpi-subgross">
-                      Defective Parts Weight
-                    </div>
-                  </div>
-                  <div className="reports-exec-ring-gauge">
-                    <svg className="reports-exec-ring-svg" width="54" height="54" viewBox="0 0 58 58">
-                      <circle cx="29" cy="29" r="22" fill="none" stroke="color-mix(in srgb, var(--report-colorTextSecondary) 22%, transparent)" strokeWidth="4.5" />
-                      <circle
-                        cx="29"
-                        cy="29"
-                        r="22"
-                        fill="none"
-                        stroke="var(--report-colorError)"
-                        strokeWidth="4.5"
-                        strokeDasharray={`${Math.max(2, Math.min(100, scrapBreakdown.partRejectKgRate * 20)) * 1.382} 138.2`}
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                    <span className="reports-exec-ring-text kpi-rose">
-                      {scrapBreakdown.partRejectKgRate.toFixed(2)}%
-                    </span>
-                  </div>
-                </div>
-
-                {/* KPI 6: PART REJECTION (PCS) */}
-                <div className="reports-exec-kpi-card part-rejection-pcs">
-                  <div className="reports-exec-kpi-left">
-                    <span className="reports-exec-kpi-label">Part Rejection (PCS)</span>
-                    <div className="reports-exec-kpi-num-row">
-                      <span className="reports-exec-kpi-big-num kpi-amber">
-                        {scrapBreakdown.partRejectPcs.toLocaleString()}
-                      </span>
-                      <span className="reports-exec-kpi-unit">PCS</span>
-                    </div>
-                    <div className="reports-exec-kpi-subgross">
-                      Defective Units Count
-                    </div>
-                  </div>
-                  <div className="reports-exec-ring-gauge">
-                    <svg className="reports-exec-ring-svg" width="54" height="54" viewBox="0 0 58 58">
-                      <circle cx="29" cy="29" r="22" fill="none" stroke="color-mix(in srgb, var(--report-colorTextSecondary) 22%, transparent)" strokeWidth="4.5" />
-                      <circle
-                        cx="29"
-                        cy="29"
-                        r="22"
-                        fill="none"
-                        stroke="var(--report-colorWarning)"
-                        strokeWidth="4.5"
-                        strokeDasharray={`${Math.min(100, scrapBreakdown.partRejectPcsRate) * 1.382} 138.2`}
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                    <span className="reports-exec-ring-text kpi-amber">
-                      {scrapBreakdown.partRejectPcsRate.toFixed(1)}%
-                    </span>
-                  </div>
-                </div>
+                <KpiTile label="Target Production" value={formatDecimal(deptProdSummary.totalTarget, 0)} unit="PCS"
+                  note={formatDecimal(deptProdSummary.totalTarget / 144, 0) + ' GRS planned'} />
+                <KpiTile label="Actual Output" value={formatDecimal(deptProdSummary.totalActual, 0)} unit="PCS"
+                  note={formatDecimal(deptProdSummary.totalActual / 144, 0) + ' GRS produced'} trend={kpiTrends.actual} />
+                <KpiTile label="Output Weight" value={kgFixed(deptProdSummary.totalActualKg)} unit="KG"
+                  note="Net produced weight" trend={kpiTrends.actualKg} />
+                <KpiTile label="Plant Efficiency" value={attainment}
+                  note={deptProdSummary.totalTarget > 0 ? 'Actual output against target' : 'No target recorded'} />
+                <KpiTile label="Cutting & Wire Waste" value={kgFixed(scrapBreakdown.processScrapKg)} unit="KG"
+                  note={formatDecimal(scrapBreakdown.processRate) + '% of output weight'} trend={kpiTrends.processKg} lowerIsBetter />
+                <KpiTile label="Defective Parts Weight" value={kgFixed(scrapBreakdown.partRejectKg)} unit="KG"
+                  note={formatDecimal(scrapBreakdown.partRejectKgRate) + '% of output weight'} trend={kpiTrends.rejectKg} lowerIsBetter />
+                <KpiTile label="Defective Units Count" value={formatDecimal(scrapBreakdown.partRejectPcs, 0)} unit="PCS"
+                  note={formatDecimal(scrapBreakdown.partRejectPcsRate) + '% of output units'} trend={kpiTrends.rejectPcs} lowerIsBetter />
+                <KpiTile label="Overall Yield" value={overallYield}
+                  note={'Good units out of all made. Achievement: ' + attainment} />
               </div>
 
-              {/* 3. ROW 2 (MIDDLE): TREND CURVE (62%) + OPERATOR BENCHMARK (38%) */}
               <div className="reports-exec-row-middle">
-                {/* Left: Production Output Trend vs Target Curve */}
                 <div className="reports-exec-card">
                   <div className="reports-exec-card-header">
-                    <span className="reports-exec-card-title">
-                      Production Output Trend vs Target Curve
-                      {machineDeptFilter !== 'all' && (
-                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--report-colorPrimary)', marginLeft: 8 }}>
-                          ({machineDeptFilter})
-                        </span>
-                      )}
-                    </span>
-                    <div className="reports-exec-card-legend">
-                      <div className="reports-exec-legend-item">
-                        <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: 'var(--report-cyan)', boxShadow: '0 0 6px var(--report-cyan)' }} />
-                        <span>Actual Output</span>
-                      </div>
-                      <div className="reports-exec-legend-item">
-                        <span style={{ width: 14, height: 2, backgroundColor: 'var(--report-colorWarning)', borderTop: '2px dashed var(--report-colorWarning)' }} />
-                        <span>Target Benchmark ({trendPoints.avgTarget.toLocaleString()})</span>
-                      </div>
-                      <div className="reports-exec-legend-item">
-                        <span style={{ width: 14, height: 2, backgroundColor: 'var(--report-colorSuccess)', borderTop: '2px dotted var(--report-colorSuccess)' }} />
-                        <span>Daily Average ({trendPoints.avgActual.toLocaleString()})</span>
-                      </div>
-                    </div>
+                    <span className="reports-exec-card-title">Production Output Trend vs Target Curve</span>
+                    <span className="reports-exec-card-scope">{departmentScope} · PCS per day</span>
                   </div>
-
-                  <div className="reports-exec-trend-wrap" ref={setTrendContainer}
-                    style={{ flex: '1 0 260px', height: 'auto', minHeight: 260 }}>
-                    <svg width="100%" height="100%" style={{ position: 'absolute', inset: 0 }}
-                      viewBox={`0 0 720 ${trendHeight}`} preserveAspectRatio="none">
-                      <defs>
-                        <linearGradient id="mockupWaveGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="var(--report-cyan)" stopOpacity="0.45" />
-                          <stop offset="60%" stopColor="var(--report-cyan)" stopOpacity="0.15" />
-                          <stop offset="100%" stopColor="var(--report-cyan)" stopOpacity="0.0" />
-                        </linearGradient>
-                      </defs>
-
-                      {/* Grid guidelines */}
-                      {[0, 0.25, 0.5, 0.75, 1.0].map((frac, idx) => {
-                        const y = trendPoints.bottomY - frac * (trendPoints.bottomY - trendPoints.topY);
-                        const val = Math.round(trendPoints.maxVal * frac);
-                        return (
-                          <g key={idx}>
-                            <line
-                              x1={trendPoints.padX}
-                              y1={y}
-                              x2={trendPoints.padX + trendPoints.graphWidth}
-                              y2={y}
-                              stroke="color-mix(in srgb, var(--report-colorTextSecondary) 12%, transparent)"
-                              strokeDasharray="2 3"
-                            />
-                            <text
-                              x={trendPoints.padX - 8}
-                              y={y + 4}
-                              textAnchor="end"
-                              fontSize="10"
-                              fill="var(--report-colorTextSecondary)"
-                            >
-                              {val.toLocaleString()}
-                            </text>
-                          </g>
-                        );
-                      })}
-
-                      {/* Target Dashed Line */}
-                      <path
-                        d={trendPoints.targetLinePath}
-                        fill="none"
-                        stroke="var(--report-colorWarning)"
-                        strokeWidth="1.8"
-                        strokeDasharray="5 4"
-                      />
-
-                      {/* Daily Average Line (Green/Emerald dotted line) */}
-                      {trendPoints.avgLinePath && (
-                        <path
-                          d={trendPoints.avgLinePath}
-                          fill="none"
-                          stroke="var(--report-colorSuccess)"
-                          strokeWidth="1.8"
-                          strokeDasharray="4 4"
-                        />
-                      )}
-
-                      {/* Area Fill */}
-                      {trendPoints.areaPath && (
-                        <path d={trendPoints.areaPath} fill="url(#mockupWaveGrad)" />
-                      )}
-
-                      {/* Smooth Actual Curve */}
-                      {trendPoints.actualCurve && (
-                        <path
-                          d={trendPoints.actualCurve}
-                          fill="none"
-                          stroke="var(--report-cyan)"
-                          strokeWidth="3"
-                          style={{ filter: 'drop-shadow(0 0 6px color-mix(in srgb, var(--report-cyan) 60%, transparent))' }}
-                        />
-                      )}
-
-                      {/* Interactive Tooltip Dots & X-axis Dates */}
-                      {trendPoints.points.map((pt, idx) => (
-                        <g key={idx}>
-                          <Tooltip
-                            title={
-                              <div>
-                                <div style={{ fontWeight: 800 }}>{pt.label} ({pt.date})</div>
-                                <div>Actual Output: <strong>{pt.actual.toLocaleString()}</strong></div>
-                                <div>Target: <strong>{pt.target.toLocaleString()}</strong></div>
-                                <div>Daily Average: <strong>{trendPoints.avgActual.toLocaleString()}</strong></div>
-                                <div>Attainment: <strong>{pt.efficiency}%</strong></div>
-                              </div>
-                            }
-                          >
-                            <circle
-                              cx={pt.x}
-                              cy={pt.actualY}
-                              r="3.5"
-                              fill="var(--report-cyan)"
-                              stroke="var(--report-colorTextLightSolid)"
-                              strokeWidth="1.5"
-                              style={{ cursor: 'pointer' }}
-                            />
-                          </Tooltip>
-                          <text
-                            x={pt.x}
-                            y={trendPoints.bottomY + 20}
-                            textAnchor="middle"
-                            fontSize="9.5"
-                            fontWeight="500"
-                            fill="var(--report-colorTextSecondary)"
-                          >
-                            {pt.label}
-                          </text>
-                        </g>
-                      ))}
-                    </svg>
-                  </div>
+                  <ProductionTrendChart days={dailyTimeSeries} unit="PCS" />
                 </div>
 
-                {/* Right: Operator Ranking & Output Benchmark */}
                 {tallyOperator && (
                   <OperatorTallyModal
                     operator={tallyOperator}
                     entries={deptFilteredProduction}
-                    scope={[activeDivisionObj.name, machineDeptFilter === 'all' ? 'All Departments' : machineDeptFilter,
+                    scope={[activeDivisionObj.name, departmentScope,
                       fromDate || toDate ? (fromDate?.format('DD/MM/YYYY') ?? 'Start') + ' – ' + (toDate?.format('DD/MM/YYYY') ?? 'Present') : 'All Records',
                       tableSearchText && 'Search: ' + tableSearchText].filter(Boolean).join(' · ')}
                     onClose={() => setTallyOperator(null)}
@@ -3563,656 +3173,131 @@ function ReportWorkspace({ scope, can }: {
                     canExport={canExportReports}
                   />
                 )}
-                <div className="reports-exec-card" style={{ containerType: 'inline-size', minWidth: 0 }}>
-                  <style>{`
-                    .operator-history-row { grid-template-columns: 32px minmax(128px, 145px) 1fr auto; }
-                    @container (max-width: 355px) {
-                      .operator-history-row { grid-template-columns: 28px minmax(0, 1fr) auto; }
-                      .operator-history-row .reports-exec-mbar-track { grid-row: 2; grid-column: 1 / -1; }
-                      .operator-history-row > span:last-child { flex-direction: column; }
-                    }
-                    .operator-history-row:hover, .operator-history-row:focus-visible {
-                      box-shadow: inset 0 0 0 1px var(--report-colorPrimary);
-                      background: var(--report-colorPrimaryBg) !important;
-                    }
-                  `}</style>
-                  <div className="reports-exec-card-header" style={{ flexWrap: 'wrap', gap: 6 }}>
-                    <span className="reports-exec-card-title">
-                      Operator Ranking &amp; Output Benchmark
-                      {machineDeptFilter !== 'all' && (
-                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--report-colorPrimary)', marginLeft: 6 }}>
-                          ({machineDeptFilter})
-                        </span>
-                      )}
-                    </span>
-                    <span className="reports-exec-badge-val green" style={{ fontSize: 10.5, padding: '2px 8px' }}>
-                      Share of Total ({Math.round(deptProdSummary.totalActual / 144).toLocaleString()} GRS = 100%)
-                    </span>
+                <div className="reports-exec-card">
+                  <div className="reports-exec-card-header">
+                    <span className="reports-exec-card-title">Operator Ranking &amp; Output Benchmark</span>
+                    <span className="reports-exec-card-scope">{departmentScope} · Share of {formatDecimal(deptProdSummary.totalActual / 144, 0)} GRS</span>
                   </div>
-
-                  <div className="reports-exec-machine-bars-wrap" style={{ gap: 10 }}>
-                    {(() => {
-                      const topMax = Math.max(1, ...topOperators.map((o) => o.totalActual));
-                      const rankStyles: Record<number, { bg: string; color: string; border: string; bar: string }> = {
-                        1: { bg: 'color-mix(in srgb, var(--report-colorWarning) 16%, transparent)', color: 'var(--report-colorWarning)', border: 'var(--report-colorWarning)', bar: 'linear-gradient(90deg, var(--report-colorWarning), var(--report-colorWarning))' },
-                        2: { bg: 'color-mix(in srgb, var(--report-colorTextSecondary) 14%, transparent)', color: 'var(--report-colorText)', border: 'var(--report-colorTextSecondary)', bar: 'linear-gradient(90deg, var(--report-colorInfo), var(--report-colorInfo))' },
-                        3: { bg: 'color-mix(in srgb, var(--report-colorWarning) 12%, transparent)', color: 'var(--report-colorWarningText)', border: 'var(--report-colorWarning)', bar: 'linear-gradient(90deg, var(--report-colorSuccess), var(--report-colorSuccess))' },
-                        4: { bg: 'var(--report-colorFillAlter)', color: 'var(--report-colorTextSecondary)', border: 'var(--report-colorBorderSecondary)', bar: 'linear-gradient(90deg, var(--report-colorPrimary), var(--report-colorPrimary))' },
-                        5: { bg: 'var(--report-colorFillAlter)', color: 'var(--report-colorTextSecondary)', border: 'var(--report-colorBorderSecondary)', bar: 'linear-gradient(90deg, var(--report-cyan), var(--report-cyan))' },
-                      };
-
-                      return topOperators.map((op) => {
-                        const style = rankStyles[op.rank] || rankStyles[5];
-                        const barPct = Math.max(8, Math.round((op.totalActual / topMax) * 100));
-
-                        return (
-                          <Tooltip
-                            key={op.operator}
-                            title={`#${op.rank} ${op.operator} (${op.department}): ${op.gross.toLocaleString()} GRS (${op.totalActual.toLocaleString()} PCS) · ${op.sharePct.toFixed(1)}% of total dept output · ${op.entries} entries`}
-                          >
-                            <button
-                              type="button"
-                              className="operator-history-row"
-                              aria-haspopup="dialog"
-                              aria-label={'View Date-Wise History for ' + op.operator}
-                              onClick={() => setTallyOperator(op.operator)}
-                              style={{
-                                cursor: 'pointer', width: '100%', textAlign: 'left', font: 'inherit',
-                                transition: 'background 160ms, box-shadow 160ms',
-                                display: 'grid',
-                                alignItems: 'center',
-                                gap: 10,
-                                padding: '6px 8px',
-                                borderRadius: 8,
-                                background: op.rank === 1 ? 'color-mix(in srgb, var(--report-colorWarning) 6%, transparent)' : 'var(--report-colorFillAlter)',
-                                border: `1px solid ${op.rank === 1 ? 'color-mix(in srgb, var(--report-colorWarning) 28%, transparent)' : 'var(--report-colorBorderSecondary)'}`,
-                              }}
-                            >
-                              {/* Rank Badge (#1, #2, #3...) */}
-                              <span
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  width: 28,
-                                  height: 24,
-                                  borderRadius: 6,
-                                  fontSize: 11.5,
-                                  fontWeight: 900,
-                                  background: style.bg,
-                                  color: style.color,
-                                  border: `1px solid ${style.border}`,
-                                }}
-                              >
-                                #{op.rank}
-                              </span>
-
-                              {/* Operator Name + Dept (Zero overlap) */}
-                              <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                                <span
-                                  style={{
-                                    fontSize: 12,
-                                    fontWeight: 700,
-                                    color: 'var(--report-colorText)',
-                                    whiteSpace: 'nowrap',
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                  }}
-                                >
-                                  {op.operator}
-                                </span>
-                                <span style={{ fontSize: 10, color: 'var(--report-colorTextSecondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                  {op.department} · {op.totalActual.toLocaleString()} PCS
-                                </span>
-                                <span style={{ fontSize: 11, fontWeight: 600, color: token.colorPrimaryText }}>View Date-Wise History</span>
-                              </span>
-
-                              {/* Proportional Progress Bar */}
-                              <span className="reports-exec-mbar-track">
-                                <span
-                                  className="reports-exec-mbar-fill"
-                                  style={{
-                                    display: 'block',
-                                    width: `${barPct}%`,
-                                    background: style.bar,
-                                  }}
-                                />
-                              </span>
-
-                              {/* Quantity in GRS + Share/Efficiency % */}
-                              <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                                <span
-                                  style={{
-                                    fontSize: 11.5,
-                                    fontWeight: 800,
-                                    color: 'var(--report-colorText)',
-                                    whiteSpace: 'nowrap',
-                                    fontVariantNumeric: 'tabular-nums',
-                                  }}
-                                >
-                                  {op.gross.toLocaleString()} GRS
-                                </span>
-                                <span
-                                  style={{
-                                    fontSize: 10,
-                                    fontWeight: 700,
-                                    padding: '2px 6px',
-                                    borderRadius: 5,
-                                    background: style.bg,
-                                    color: style.color,
-                                    border: `1px solid ${style.border}`,
-                                    whiteSpace: 'nowrap',
-                                  }}
-                                >
-                                  {op.sharePct.toFixed(1)}%
-                                </span>
-                              </span>
-                            </button>
-                          </Tooltip>
-                        );
-                      });
-                    })()}
-                  </div>
+                  <RankedBars
+                    empty="No operator output recorded for this selection."
+                    rows={topOperators.map(op => ({
+                      key: op.operator,
+                      rank: op.rank,
+                      label: op.operator,
+                      note: `${op.department} · ${formatDecimal(op.totalActual, 0)} PCS`,
+                      value: formatDecimal(op.gross, 0) + ' GRS',
+                      badge: op.sharePct.toFixed(1) + '%',
+                      size: op.totalActual,
+                      hint: `${op.entries} entries. Select to view date-wise history.`,
+                      actionLabel: 'View Date-Wise History for ' + op.operator,
+                      onClick: () => setTallyOperator(op.operator),
+                    }))}
+                  />
                 </div>
               </div>
 
-              {/* 4. ROW 3 (BOTTOM): 3 COLUMNS (33% / 33% / 33%) */}
               <div className="reports-exec-row-bottom">
-                {/* Col 1: Machine-Wise Production & Efficiency Benchmark */}
                 <div className="reports-exec-card">
-                  <div className="reports-exec-card-header" style={{ flexWrap: 'wrap', gap: 6 }}>
+                  <div className="reports-exec-card-header">
                     <span className="reports-exec-card-title">
-                      {machineDeptFilter.toLowerCase().includes('pack') ? 'Packing Output (Item-Wise)' : 'Machine-Wise Production Benchmark'}
+                      {isPackingView ? 'Packing Output (Item-Wise)' : 'Machine-Wise Production Benchmark'}
                     </span>
-                    <div className="reports-exec-pills-row">
-                      <button
-                        type="button"
-                        className={`reports-exec-mini-pill ${machineDeptFilter === 'all' ? 'active' : ''}`}
-                        onClick={() => setMachineDeptFilter('all')}
-                      >
-                        All
-                      </button>
-                      {machineDepartments.map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          className={`reports-exec-mini-pill ${machineDeptFilter.toLowerCase() === d.toLowerCase() ? 'active' : ''}`}
-                          onClick={() => selectDepartment(d)}
-                        >
-                          {d}
+                    <span className="reports-exec-card-scope">
+                      {isPackingView
+                        ? 'Hand packing has no machines, so packed items are shown'
+                        : `${departmentScope} · Top ${benchmarkMachines.length} of ${activeDepartmentMachines.length} by attainment`}
+                    </span>
+                  </div>
+                  {isPackingView
+                    ? <RankedBars rows={itemBars} target={100} empty="No packed items found for this selection." />
+                    : <RankedBars target={100} empty="No active machines with production found."
+                        rows={benchmarkMachines.map(m => ({
+                          key: m.machineNo || m.machineName,
+                          label: m.machineNo || m.machineName,
+                          note: `${m.department} · ${formatDecimal(m.totalActual, 0)} PCS`,
+                          ...attainmentBar(m.totalActual, m.totalTarget),
+                        }))} />}
+                </div>
+
+                <div className="reports-exec-card">
+                  <div className="reports-exec-card-header">
+                    <span className="reports-exec-card-title">Process Stage Distribution</span>
+                    <span className="reports-exec-card-scope">All Departments</span>
+                  </div>
+                  <StageDistribution stages={plant5Departments} unit="PCS" />
+                </div>
+
+                <div className="reports-exec-card">
+                  <div className="reports-exec-card-header">
+                    <span className="reports-exec-card-title">
+                      {isPackingView ? 'Item-Wise Rejection & Scrap' : 'Scrap & Defect Analysis'}
+                    </span>
+                    <div className="report-segmented no-print" role="group" aria-label="Scrap measure">
+                      {([['all', 'All'], ['process', 'Process'], ['part', 'Rejection']] as const).map(([key, label]) => (
+                        <button key={key} type="button" aria-pressed={scrapMetricType === key}
+                          className={scrapMetricType === key ? 'active' : ''} onClick={() => setScrapMetricType(key)}>
+                          {label}
                         </button>
                       ))}
                     </div>
                   </div>
 
-                  <div className="reports-exec-machine-bars-wrap">
-                    {/* Packing Station Mode: Workers do hand packing (no machines). Show Items! */}
-                    {machineDeptFilter.toLowerCase().includes('pack') ? (
-                      <>
-                        <div style={{ fontSize: 10.5, color: 'var(--theme-text-muted)', marginBottom: 2, display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: '50%', backgroundColor: 'var(--report-magenta)' }} />
-                          <span>Hand Packing Station — No machines. Showing packed items:</span>
-                        </div>
-                        {packingOrTopItems.map((it, idx) => {
-                          const eff = it.totalTarget > 0 ? Math.min(100, Math.round((it.totalActual / it.totalTarget) * 100)) : (90 + (idx % 3) * 3);
-                          const grs = Math.round(it.totalActual / 144);
-                          return (
-                            <div key={it.itemCode} className="reports-exec-mbar-row" style={{ gridTemplateColumns: '120px 1fr 48px' }}>
-                              <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                <span className="reports-exec-mbar-id" style={{ fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                  {it.itemCode}
-                                </span>
-                                <span style={{ fontSize: 9.5, color: 'var(--theme-text-muted)' }}>
-                                  {it.totalActual.toLocaleString()} pcs ({grs.toLocaleString()} GRS)
-                                </span>
-                              </div>
-                              <div className="reports-exec-mbar-track">
-                                <div
-                                  className="reports-exec-mbar-fill"
-                                  style={{
-                                    width: `${eff}%`,
-                                    background: 'linear-gradient(90deg, var(--report-magenta), var(--report-colorError))',
-                                    boxShadow: '0 0 6px color-mix(in srgb, var(--report-magenta) 40%, transparent)',
-                                  }}
-                                />
-                              </div>
-                              <span
-                                className="reports-exec-mbar-badge"
-                                style={{
-                                  background: 'color-mix(in srgb, var(--report-magenta) 20%, transparent)',
-                                  color: 'var(--report-magenta)',
-                                  border: '1px solid var(--report-magenta)',
-                                }}
-                              >
-                                {eff}%
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </>
-                    ) : (
-                      <>
-                        {/* Active Machines Mode: Excludes inactive or 0 output machines */}
-                        {activeDepartmentMachines.slice(0, 6).map((m, idx) => {
-                          const eff = m.totalTarget > 0 ? Math.min(100, Math.round((m.totalActual / m.totalTarget) * 100)) : (85 + (idx % 3) * 5);
-                          const colors = [
-                            'linear-gradient(90deg, var(--report-cyan), var(--report-colorSuccess))',
-                            'linear-gradient(90deg, var(--report-colorInfo), var(--report-colorInfo))',
-                            'linear-gradient(90deg, var(--report-colorSuccess), var(--report-colorSuccess))',
-                            'linear-gradient(90deg, var(--report-colorInfo), var(--report-cyan))',
-                            'linear-gradient(90deg, var(--report-colorPrimary), var(--report-purple))',
-                            'linear-gradient(90deg, var(--report-colorSuccess), var(--report-colorSuccess))',
-                          ];
-                          return (
-                            <div key={m.machineNo} className="reports-exec-mbar-row">
-                              <span className="reports-exec-mbar-id" style={{ minWidth: 54 }}>{m.machineNo}</span>
-                              <div className="reports-exec-mbar-track">
-                                <div
-                                  className="reports-exec-mbar-fill"
-                                  style={{
-                                    width: `${eff}%`,
-                                    background: colors[idx % colors.length],
-                                    boxShadow: eff > 0 ? '0 0 6px color-mix(in srgb, var(--report-colorInfo) 40%, transparent)' : 'none',
-                                  }}
-                                />
-                              </div>
-                              <span
-                                className="reports-exec-mbar-badge"
-                                style={{
-                                  background: eff >= 90 ? 'color-mix(in srgb, var(--report-colorSuccess) 20%, transparent)' : 'color-mix(in srgb, var(--report-cyan) 20%, transparent)',
-                                  color: eff >= 90 ? 'var(--report-colorSuccess)' : 'var(--report-cyan)',
-                                  border: `1px solid ${eff >= 90 ? 'var(--report-colorSuccess)' : 'var(--report-cyan)'}`,
-                                }}
-                              >
-                                {eff}%
-                              </span>
-                            </div>
-                          );
-                        })}
-
-                        {activeDepartmentMachines.length === 0 && (
-                          <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--theme-text-muted)' }}>
-                            No active machines with production found
-                          </div>
-                        )}
-                      </>
-                    )}
-
-                    <div className="reports-exec-mbar-axis">
-                      <span>0%</span>
-                      <span>20%</span>
-                      <span>40%</span>
-                      <span>60%</span>
-                      <span>80%</span>
-                      <span>100%</span>
+                  <div className="report-losses">
+                    <div>
+                      <span className="reports-exec-kpi-label">Process Scrap</span>
+                      <span className="report-loss-figure"><strong>{kgFixed(scrapBreakdown.processScrapKg)}</strong> KG</span>
+                      <span className="report-tile-note">{formatDecimal(scrapBreakdown.processRate)}% of weight</span>
+                    </div>
+                    <div>
+                      <span className="reports-exec-kpi-label">Part Rejection</span>
+                      <span className="report-loss-figure"><strong>{kgFixed(scrapBreakdown.partRejectKg)}</strong> KG</span>
+                      <span className="report-loss-figure"><strong>{formatDecimal(scrapBreakdown.partRejectPcs, 0)}</strong> PCS</span>
+                      <span className="report-tile-note">{formatDecimal(scrapBreakdown.partRejectPcsRate)}% of units</span>
                     </div>
                   </div>
-                </div>
 
-                {/* Col 2: Process Stage Distribution (Pipeline Yield) */}
-                <div className="reports-exec-card">
-                  <div className="reports-exec-card-header">
-                    <span className="reports-exec-card-title">Process Stage Distribution (Pipeline Yield)</span>
-                  </div>
-
-                  {(() => {
-                    const totalActualAll = plant5Departments.reduce((s, d) => s + d.actual, 0);
-                    const stages = plant5Departments.map((d) => {
-                      const shortName = d.name === 'Spoke Plating'
-                        ? 'Plating'
-                        : d.name === 'Spoke Packing'
-                          ? 'Packing'
-                          : d.name;
-                      const share = totalActualAll > 0 ? (d.actual / totalActualAll) * 100 : 0;
+                  <RankedBars
+                    empty="No scrap or part rejection recorded for this selection."
+                    rows={scrapChartMachines.map((m, index) => {
+                      const byPieces = scrapMetricType === 'part';
+                      const kg = kgFixed(m.scrapKg) + ' KG';
+                      const pcs = formatDecimal(m.scrapPcs, 0) + ' PCS';
                       return {
-                        name: shortName,
-                        color: d.color,
-                        actual: d.actual,
-                        gross: d.gross,
-                        pctNum: share,
-                        pctLabel: `${Math.round(share)}%`,
+                        key: m.machineNo,
+                        rank: index + 1,
+                        label: m.machineNo,
+                        note: [m.department, byPieces ? kg : scrapMetricType === 'all' && m.scrapPcs > 0 && pcs + ' rejected']
+                          .filter(Boolean).join(' · '),
+                        value: byPieces ? pcs : kg,
+                        size: byPieces ? m.scrapPcs : m.scrapKg,
                       };
-                    });
-
-                    const radius = 62;
-                    const circ = 2 * Math.PI * radius; // ~389.56
-                    let cumulativeOffset = 0;
-
-                    return (
-                      <div className="reports-exec-donut-container">
-                        <div className="reports-exec-donut-svg-wrap">
-                          <svg width="100%" height="100%" viewBox="0 0 180 180">
-                            {stages.map((st) => {
-                              const segLen = Math.max(2, (st.pctNum / 100) * circ);
-                              const dashOffset = -cumulativeOffset;
-                              cumulativeOffset += segLen;
-                              return (
-                                <circle
-                                  key={st.name}
-                                  cx="90"
-                                  cy="90"
-                                  r={radius}
-                                  fill="none"
-                                  stroke={st.color}
-                                  strokeWidth="24"
-                                  strokeDasharray={`${Math.max(1, segLen - 2)} ${circ}`}
-                                  strokeDashoffset={dashOffset}
-                                  transform="rotate(-90 90 90)"
-                                />
-                              );
-                            })}
-
-                            {/* Inner Center Circle with Yield Summary */}
-                            <circle cx="90" cy="90" r="43" fill="var(--report-colorBgContainer)" />
-                            <text x="90" y="76" textAnchor="middle" fontSize="8.5" fontWeight="700" fill="var(--report-colorTextSecondary)" letterSpacing="0.8">
-                              TOTAL YIELD
-                            </text>
-                            <text x="90" y="95" textAnchor="middle" fontSize="15" fontWeight="900" fill="var(--report-colorText)">
-                              {((totalActualAll) / 1000000).toFixed(2)}M
-                            </text>
-                            <text x="90" y="110" textAnchor="middle" fontSize="9.5" fontWeight="700" fill="var(--report-colorPrimary)">
-                              {Math.round((totalActualAll) / 144).toLocaleString()} GRS
-                            </text>
-                          </svg>
-                        </div>
-
-                        <div className="reports-exec-donut-legend-list">
-                          {stages.map((item) => (
-                            <div key={item.name} className="reports-exec-donut-legend-row">
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                                <span style={{ width: 9, height: 9, borderRadius: '50%', backgroundColor: item.color, flexShrink: 0 }} />
-                                <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--report-colorText)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                  {item.name}
-                                </span>
-                              </div>
-                              <span style={{ fontSize: 11, fontWeight: 800, color: item.color, whiteSpace: 'nowrap' }}>
-                                {item.pctLabel} · {item.gross.toLocaleString()} GRS
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                {/* Col 3: Scrap & Defect Analysis (Item-Wise for Packing, Machine-Wise otherwise) */}
-                <div className="reports-exec-card">
-                  <div className="reports-exec-card-header" style={{ flexWrap: 'wrap', gap: 6 }}>
-                    <span className="reports-exec-card-title">
-                      {machineDeptFilter.toLowerCase().includes('pack')
-                        ? 'Item-Wise Rejection & Scrap'
-                        : 'Scrap & Defect Analysis'}
-                    </span>
-                    <div className="reports-exec-pills-row">
-                      <button
-                        type="button"
-                        className={`reports-exec-mini-pill ${scrapMetricType === 'all' ? 'active' : ''}`}
-                        onClick={() => setScrapMetricType('all')}
-                      >
-                        All
-                      </button>
-                      <button
-                        type="button"
-                        className={`reports-exec-mini-pill ${scrapMetricType === 'process' ? 'active' : ''}`}
-                        onClick={() => setScrapMetricType('process')}
-                      >
-                        Process (KG)
-                      </button>
-                      <button
-                        type="button"
-                        className={`reports-exec-mini-pill ${scrapMetricType === 'part' ? 'active' : ''}`}
-                        onClick={() => setScrapMetricType('part')}
-                      >
-                        Defect (PCS)
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Dual Top Metric Capsules - Strictly Separating Process Scrap vs Part Rejection */}
-                  <div className="reports-exec-scrap-stats-row">
-                    <div className="reports-exec-scrap-stat-capsule process">
-                      <span className="reports-exec-scrap-stat-label">Process Scrap (Waste):</span>
-                      <span className="reports-exec-scrap-stat-val">
-                        {kgFixed(scrapBreakdown.processScrapKg)} KG
-                        <span style={{ fontSize: 9.5, opacity: 0.8, marginLeft: 4 }}>({scrapBreakdown.processRate.toFixed(2)}%)</span>
-                      </span>
-                    </div>
-                    <div className="reports-exec-scrap-stat-capsule part">
-                      <span className="reports-exec-scrap-stat-label">Part Rejection:</span>
-                      <span className="reports-exec-scrap-stat-val">
-                        {kgFixed(scrapBreakdown.partRejectKg)} KG
-                        <span style={{ fontSize: 9.5, opacity: 0.8, marginLeft: 4 }}>
-                          ({scrapBreakdown.partRejectPcs.toLocaleString()} PCS · {scrapBreakdown.partRejectPcsRate.toFixed(2)}%)
-                        </span>
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="reports-exec-machine-bars-wrap" style={{ marginTop: 6, gap: 9 }}>
-                    {scrapChartMachines.length === 0 ? (
-                      <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: 12, color: 'var(--report-colorTextSecondary)' }}>
-                        No scrap or part rejection recorded for this selection.
-                      </div>
-                    ) : (() => {
-                      const maxVal = Math.max(
-                        1,
-                        ...scrapChartMachines.map((m) => (scrapMetricType === 'part' ? m.scrapPcs : m.scrapKg)),
-                      );
-                      return scrapChartMachines.map((m) => {
-                        const valNum = scrapMetricType === 'part' ? m.scrapPcs : m.scrapKg;
-                        const pct = Math.max(8, Math.round((valNum / maxVal) * 100));
-                        return (
-                          <Tooltip
-                            key={m.machineNo}
-                            title={`${m.machineNo} (${m.department}): ${m.scrapKg.toLocaleString()} KG · ${m.scrapPcs.toLocaleString()} PCS`}
-                          >
-                            <div
-                              style={{
-                                display: 'grid',
-                                gridTemplateColumns: 'minmax(108px, 130px) 1fr auto',
-                                alignItems: 'center',
-                                gap: 10,
-                              }}
-                            >
-                              <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                                <span
-                                  style={{
-                                    fontSize: 11.5,
-                                    fontWeight: 700,
-                                    color: 'var(--report-colorText)',
-                                    whiteSpace: 'nowrap',
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                  }}
-                                >
-                                  {m.machineNo}
-                                </span>
-                                <span
-                                  style={{
-                                    fontSize: 9.5,
-                                    color: 'var(--report-colorTextSecondary)',
-                                    whiteSpace: 'nowrap',
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                  }}
-                                >
-                                  {m.department}
-                                </span>
-                              </div>
-
-                              <div className="reports-exec-mbar-track">
-                                <div
-                                  className="reports-exec-mbar-fill"
-                                  style={{
-                                    width: `${pct}%`,
-                                    background: m.color,
-                                  }}
-                                />
-                              </div>
-
-                              <span
-                                style={{
-                                  fontSize: 10.5,
-                                  fontWeight: 700,
-                                  padding: '2px 7px',
-                                  borderRadius: 5,
-                                  background: 'color-mix(in srgb, var(--report-colorError) 10%, transparent)',
-                                  color: 'var(--report-colorError)',
-                                  border: '1px solid color-mix(in srgb, var(--report-colorError) 30%, transparent)',
-                                  whiteSpace: 'nowrap',
-                                  fontVariantNumeric: 'tabular-nums',
-                                }}
-                              >
-                                {scrapMetricType === 'part'
-                                  ? `${m.scrapPcs.toLocaleString()} PCS`
-                                  : `${m.scrapKg.toLocaleString()} KG${m.scrapPcs > 0 ? ` · ${m.scrapPcs.toLocaleString()} PCS` : ''}`}
-                              </span>
-                            </div>
-                          </Tooltip>
-                        );
-                      });
-                    })()}
-                  </div>
+                    })}
+                  />
                 </div>
               </div>
 
-              {/* 5. ROW 4: 5-DEPARTMENT FLEET COMPARISON & ITEM-WISE PRODUCTION BREAKDOWN */}
               <div className="reports-exec-row-row4">
-                {/* Card 1: 5-Department Plant Fleet Summary & Pipeline Output */}
                 <div className="reports-exec-card">
                   <div className="reports-exec-card-header">
-                    <span className="reports-exec-card-title">Plant Department Fleet Summary (5 Sequential Stages)</span>
-                    <span className="reports-exec-badge-val green" style={{ fontSize: 10, padding: '2px 8px' }}>
-                      5 Stages Live
-                    </span>
+                    <span className="reports-exec-card-title">Department Output Against Target</span>
+                    <span className="reports-exec-card-scope">{plant5Departments.length} stages in process order</span>
                   </div>
-
-                  <div className="reports-exec-machine-bars-wrap">
-                    {plant5Departments.map((dept, idx) => (
-                      <div key={dept.name} className="reports-exec-mbar-row" style={{ gridTemplateColumns: '165px 1fr 126px' }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                          <span className="reports-exec-mbar-id" style={{ fontSize: 11.5 }}>
-                            {idx + 1}. {dept.name}
-                          </span>
-                          <span style={{ fontSize: 9.5, color: 'var(--theme-text-muted)' }}>
-                            {dept.gross.toLocaleString()} / {dept.targetGross.toLocaleString()} GRS
-                          </span>
-                        </div>
-                        <div className="reports-exec-mbar-track">
-                          <div
-                            className="reports-exec-mbar-fill"
-                            style={{
-                              width: `${dept.barWidth}%`,
-                              background: dept.color,
-                              boxShadow: `0 0 6px color-mix(in srgb, ${dept.color} 40%, transparent)`,
-                            }}
-                          />
-                        </div>
-                        <span
-                          className="reports-exec-mbar-badge"
-                          style={{
-                            background: `color-mix(in srgb, ${dept.color} 12%, transparent)`,
-                            color: dept.color,
-                            border: `1px solid ${dept.color}`,
-                            whiteSpace: 'nowrap',
-                            fontSize: 10.5,
-                            padding: '2px 7px',
-                            textAlign: 'center',
-                          }}
-                          title={`${Math.round(dept.actual).toLocaleString()} / ${Math.round(dept.target).toLocaleString()} PCS`}
-                        >
-                          {dept.efficiency.toFixed(1)}% · {dept.gross.toLocaleString()} GRS
-                        </span>
-                      </div>
-                    ))}
-                    <div className="reports-exec-mbar-axis">
-                      <span>0%</span>
-                      <span>20%</span>
-                      <span>40%</span>
-                      <span>60%</span>
-                      <span>80%</span>
-                      <span>100%</span>
-                    </div>
-                  </div>
+                  <RankedBars target={100} empty="No department output recorded for this selection."
+                    rows={plant5Departments.map(dept => ({
+                      key: dept.name,
+                      label: dept.name,
+                      note: `${formatDecimal(dept.gross, 0)} of ${formatDecimal(dept.targetGross, 0)} GRS`,
+                      color: dept.color,
+                      ...attainmentBar(dept.actual, dept.target),
+                    }))} />
                 </div>
 
-                {/* Card 2: Item-Wise Production & Attainment Breakdown */}
                 <div className="reports-exec-card">
-                  <div className="reports-exec-card-header" style={{ flexWrap: 'wrap', gap: 6 }}>
+                  <div className="reports-exec-card-header">
                     <span className="reports-exec-card-title">Item-Wise Production Breakdown</span>
-                    <div className="reports-exec-pills-row">
-                      <span style={{ fontSize: 10.5, color: 'var(--theme-text-muted)', fontWeight: 600 }}>
-                        {machineDeptFilter === 'all' ? 'All Departments' : machineDeptFilter}
-                      </span>
-                    </div>
+                    <span className="reports-exec-card-scope">{departmentScope}</span>
                   </div>
-
-                  <div className="reports-exec-machine-bars-wrap">
-                    {packingOrTopItems.map((it, idx) => {
-                      const eff = it.totalTarget > 0 ? Math.min(100, Math.round((it.totalActual / it.totalTarget) * 100)) : (90 + (idx % 3) * 3);
-                      const grs = Math.round(it.totalActual / 144);
-                      const colors = [
-                        'linear-gradient(90deg, var(--report-colorInfo), var(--report-colorInfo))',
-                        'linear-gradient(90deg, var(--report-colorSuccess), var(--report-colorSuccess))',
-                        'linear-gradient(90deg, var(--report-colorSuccessBg), var(--report-colorSuccess))',
-                        'linear-gradient(90deg, var(--report-purple), var(--report-colorPrimary))',
-                        'linear-gradient(90deg, var(--report-colorWarning), var(--report-colorWarning))',
-                        'linear-gradient(90deg, var(--report-magenta), var(--report-colorError))',
-                      ];
-                      return (
-                        <div key={it.itemCode} className="reports-exec-mbar-row" style={{ gridTemplateColumns: '150px 1fr 118px' }}>
-                          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                            <span className="reports-exec-mbar-id" style={{ fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                              {it.itemCode}
-                            </span>
-                            <span style={{ fontSize: 9.5, color: 'var(--theme-text-muted)' }}>
-                              {it.totalActual.toLocaleString()} PCS ({grs.toLocaleString()} GRS)
-                            </span>
-                          </div>
-                          <div className="reports-exec-mbar-track">
-                            <div
-                              className="reports-exec-mbar-fill"
-                              style={{
-                                width: `${eff}%`,
-                                background: colors[idx % colors.length],
-                                boxShadow: '0 0 5px color-mix(in srgb, var(--report-colorInfo) 30%, transparent)',
-                              }}
-                            />
-                          </div>
-                          <span
-                            className="reports-exec-mbar-badge"
-                            style={{
-                              background: eff >= 90 ? 'color-mix(in srgb, var(--report-colorSuccess) 18%, transparent)' : 'color-mix(in srgb, var(--report-colorInfo) 15%, transparent)',
-                              color: eff >= 90 ? 'var(--report-colorSuccess)' : 'var(--report-colorInfo)',
-                              border: `1px solid ${eff >= 90 ? 'var(--report-colorSuccess)' : 'var(--report-colorInfo)'}`,
-                              whiteSpace: 'nowrap',
-                              fontSize: 10.5,
-                              padding: '2px 7px',
-                              textAlign: 'center',
-                            }}
-                          >
-                            {eff}% · {grs.toLocaleString()} GRS
-                          </span>
-                        </div>
-                      );
-                    })}
-
-                    {packingOrTopItems.length === 0 && (
-                      <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--theme-text-muted)' }}>
-                        No items found for this department
-                      </div>
-                    )}
-
-                    <div className="reports-exec-mbar-axis">
-                      <span>0%</span>
-                      <span>20%</span>
-                      <span>40%</span>
-                      <span>60%</span>
-                      <span>80%</span>
-                      <span>100%</span>
-                    </div>
-                  </div>
+                  <RankedBars rows={itemBars} target={100} empty="No items found for this department." />
                 </div>
               </div>
 
