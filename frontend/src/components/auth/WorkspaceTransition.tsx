@@ -15,11 +15,12 @@ export function WorkspaceLoader({ verifying = false, leaving = false }) {
   }, []);
 
   return createPortal(
-    <dialog ref={ref} className="pwi-workspace-loader" aria-label="Loading Executive Workspace"
+    <dialog ref={ref} className="pwi-workspace-loader" aria-label="Preparing Executive Workspace"
       data-verifying={verifying} data-leaving={leaving} onCancel={e => e.preventDefault()}>
       <div role="status">
         <span aria-hidden="true" />
-        Loading Executive Workspace...
+        <strong>Welcome to Pakistan Wire Industries (Pvt.) Ltd</strong>
+        <small>Preparing Executive Workspace...</small>
       </div>
     </dialog>,
     document.body,

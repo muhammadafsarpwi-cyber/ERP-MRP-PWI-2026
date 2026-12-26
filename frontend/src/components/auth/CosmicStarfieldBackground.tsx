@@ -2,7 +2,8 @@ import React, { useEffect, useRef } from 'react';
 
 /**
  * Night sky behind the login page: a slowly turning dome of stars, the North
- * Star at its highest point, and a comet that crosses above it every few seconds.
+ * Star at its highest point, and two beams of light that meet above it every few
+ * seconds and light up the company name.
  *
  * The sky is dark in Light and Dark mode alike, so its star colors are fixed
  * here (as r, g, b) and do not come from the theme.
@@ -13,6 +14,8 @@ const HAZE = '56, 189, 248';
 const CYAN = '103, 232, 249';
 const ICE = '186, 230, 253';
 const SILVER = '241, 245, 249';
+const GOLD = '251, 191, 36';
+const PALE_GOLD = '253, 230, 138';
 /** Repeats set the mix: mostly ice-blue and silver, with cyan as the accent. */
 const STAR_COLORS = [CYAN, ICE, ICE, SILVER, SILVER];
 const STAR_ALPHAS = [0.46, 0.72, 0.95];
@@ -28,11 +31,20 @@ const TURN_SPEED = 0.0052;
 const MAX_STARS = 60_000;
 const MAX_CANVAS_PIXELS = 6_000_000;
 
-const COMET_FIRST_S = 1.6;
-const COMET_FLIGHT_S = 3.4;
-const COMET_EVERY_S = 9;
-const COMET_TAIL = 0.34;
-const COMET_STEPS = 28;
+/** One show, in seconds from its start: the beams meet, the name lights up, holds and fades. */
+const SHOW_FIRST_S = 0.8;
+const SHOW_EVERY_S = 10;
+const MEET_S = 1.5;
+const TAIL_GONE_S = 1.85;
+const NAME_LIT_S = 2.1;
+const NAME_FADE_S = 6.6;
+const NAME_GONE_S = 7.6;
+const BEAM_TAIL = 0.55;
+const BEAM_STEPS = 28;
+
+const COMPANY_NAME = 'PWI · PAKISTAN WIRE INDUSTRIES (PVT.) LTD';
+const NAME_MAX_PX = 19;
+const NAME_MIN_PX = 11;
 
 const TAU = Math.PI * 2;
 const rgba = (rgb: string, alpha: number) => `rgba(${rgb}, ${alpha})`;
@@ -54,11 +66,18 @@ export interface Dome {
   /** Centre height and radius of the sphere; its centre is far below the screen. */
   centerY: number;
   radius: number;
+  /** Where the beams meet. */
+  meetX: number;
+  meetY: number;
+  /** The company name's font, or empty where the layout leaves no room for it. */
+  nameFont: string;
 }
 
-export function createDome(width: number, height: number, apexX: number, apexY: number): Dome {
+type Stage = Pick<Dome, 'apexX' | 'apexY' | 'meetX' | 'meetY' | 'nameFont'>;
+
+export function createDome(width: number, height: number, stage: Stage): Dome {
   const radius = Math.max(width * 1.55, height * 1.3);
-  return { width, height, apexX, apexY, centerY: apexY + radius, radius };
+  return { width, height, ...stage, centerY: stage.apexY + radius, radius };
 }
 
 interface StarGroup {
@@ -253,60 +272,121 @@ function drawTail(ctx: CanvasRenderingContext2D, path: number[][], headWidth: nu
   light.addColorStop(0.3, rgba(rgb, alpha * 0.42));
   light.addColorStop(1, rgba(rgb, 0));
   ctx.fillStyle = light;
+  // Pointed at the head, widest just behind it.
+  const widthAt = (i: number) => headWidth * Math.min(1, i / 3) * (1 - i / (path.length - 1));
   ctx.beginPath();
   path.forEach(([px, py, nx, ny], i) => {
-    const half = headWidth * (1 - i / (path.length - 1));
+    const half = widthAt(i);
     ctx.lineTo(px + nx * half, py + ny * half);
   });
   for (let i = path.length - 1; i >= 0; i -= 1) {
     const [px, py, nx, ny] = path[i];
-    const half = headWidth * (1 - i / (path.length - 1));
+    const half = widthAt(i);
     ctx.lineTo(px - nx * half, py - ny * half);
   }
   ctx.fill();
 }
 
-function drawComet(ctx: CanvasRenderingContext2D, dome: Dome, seconds: number) {
-  const since = seconds - COMET_FIRST_S;
-  if (since < 0) return;
-  const turn = Math.floor(since / COMET_EVERY_S);
-  // Runs past 1 so the tail also leaves the screen.
-  const progress = (since % COMET_EVERY_S) / COMET_FLIGHT_S;
-  if (progress > 1 + COMET_TAIL) return;
+function drawBeam(ctx: CanvasRenderingContext2D, dome: Dome, fromLeft: boolean, head: number) {
+  const { width, apexX, centerY, radius, meetX, meetY } = dome;
+  const startX = fromLeft ? -40 : width + 40;
+  const horizon = centerY - Math.sqrt(radius * radius - (startX - apexX) ** 2);
+  const startY = meetY + (horizon - meetY) * 0.8;
+  const bendX = startX + (meetX - startX) * 0.5;
 
-  const { width, apexX, apexY, centerY, radius } = dome;
-  const leftToRight = turn % 2 === 0;
-  const margin = 24;
-  const from = Math.asin((-margin - apexX) / radius);
-  const to = Math.asin((width + margin - apexX) / radius);
-  const lift = apexY * [0.5, 0.36, 0.6][turn % 3];
-
+  // Rises from the horizon at the screen edge and levels out where the beams meet.
   const at = (p: number) => {
-    const angle = leftToRight ? from + (to - from) * p : to + (from - to) * p;
-    const distance = radius + apexY * 0.1 + lift * Math.sin(Math.PI * Math.min(1, Math.max(0, p)));
-    return [apexX + Math.sin(angle) * distance, centerY - Math.cos(angle) * distance];
+    const q = 1 - p;
+    return [
+      q * q * startX + 2 * q * p * bendX + p * p * meetX,
+      q * q * startY + 2 * q * p * meetY + p * p * meetY,
+    ];
   };
-
   const path: number[][] = [];
-  for (let i = 0; i <= COMET_STEPS; i += 1) {
-    const p = progress - (COMET_TAIL * i) / COMET_STEPS;
+  for (let i = 0; i <= BEAM_STEPS; i += 1) {
+    const p = Math.min(1, head - (BEAM_TAIL * i) / BEAM_STEPS);
     const [px, py] = at(p);
     const [nextX, nextY] = at(p + 0.004);
     const length = Math.hypot(nextX - px, nextY - py) || 1;
     path.push([px, py, -(nextY - py) / length, (nextX - px) / length]);
   }
+  drawTail(ctx, path, 9, fromLeft ? HAZE : GOLD, 0.26);
+  drawTail(ctx, path, 2.4, fromLeft ? ICE : PALE_GOLD, 0.95);
+  if (head < 1) drawGlow(ctx, path[0][0], path[0][1], 22, fromLeft ? HAZE : GOLD, 1);
+}
 
-  drawTail(ctx, path, 7, HAZE, 0.24);
-  drawTail(ctx, path, 2.1, ICE, 0.95);
+/** White-hot in the middle, colored toward the rim. */
+function drawGlow(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, rgb: string, alpha: number) {
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, radius);
+  glow.addColorStop(0, rgba(SILVER, alpha));
+  glow.addColorStop(0.1, rgba(SILVER, alpha * 0.9));
+  glow.addColorStop(0.24, rgba(rgb, alpha * 0.4));
+  glow.addColorStop(1, rgba(rgb, 0));
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+}
 
-  const [x, y] = path[0];
-  const halo = ctx.createRadialGradient(x, y, 0, x, y, 20);
-  halo.addColorStop(0, rgba(SILVER, 1));
-  halo.addColorStop(0.12, rgba(SILVER, 0.95));
-  halo.addColorStop(0.24, rgba(ICE, 0.42));
-  halo.addColorStop(1, rgba(HAZE, 0));
-  ctx.fillStyle = halo;
-  ctx.fillRect(x - 20, y - 20, 40, 40);
+/** `spread` opens the name from the meeting point outward; `alpha` fades it. */
+function drawName(ctx: CanvasRenderingContext2D, dome: Dome, spread: number, alpha: number) {
+  if (!dome.nameFont || alpha <= 0) return;
+  const { meetX: x, meetY: y } = dome;
+  ctx.save();
+  ctx.font = dome.nameFont;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const half = ctx.measureText(COMPANY_NAME).width / 2 + 4;
+  ctx.globalAlpha = alpha;
+
+  // Each side keeps the color of the beam that lit it.
+  const underline = ctx.createLinearGradient(x - half, y, x + half, y);
+  underline.addColorStop(0, rgba(HAZE, 0));
+  underline.addColorStop(0.3, rgba(HAZE, 0.8));
+  underline.addColorStop(0.5, rgba(SILVER, 1));
+  underline.addColorStop(0.7, rgba(GOLD, 0.8));
+  underline.addColorStop(1, rgba(GOLD, 0));
+  ctx.fillStyle = underline;
+  ctx.fillRect(x - half * spread, y + 18, half * 2 * spread, 1.25);
+
+  const letters = ctx.createLinearGradient(x - half, y, x + half, y);
+  letters.addColorStop(0, rgba(ICE, 1));
+  letters.addColorStop(0.5, rgba(SILVER, 1));
+  letters.addColorStop(1, rgba(PALE_GOLD, 1));
+  ctx.beginPath();
+  ctx.rect(x - half * spread, y - 24, half * 2 * spread, 40);
+  ctx.clip();
+  ctx.fillStyle = letters;
+  ctx.fillText(COMPANY_NAME, x, y);
+  ctx.restore();
+}
+
+function drawShow(ctx: CanvasRenderingContext2D, dome: Dome, seconds: number) {
+  if (seconds < SHOW_FIRST_S) return;
+  const t = (seconds - SHOW_FIRST_S) % SHOW_EVERY_S;
+  const { meetX, meetY } = dome;
+
+  if (t < TAIL_GONE_S) {
+    const head = t < MEET_S ? (t / MEET_S) ** 1.6 : 1 + (BEAM_TAIL * (t - MEET_S)) / (TAIL_GONE_S - MEET_S);
+    drawBeam(ctx, dome, true, head);
+    drawBeam(ctx, dome, false, head);
+  }
+  if (t < MEET_S || t > NAME_GONE_S) return;
+
+  const since = t - MEET_S;
+  const flash = Math.exp(-since * 3.6);
+  if (flash > 0.01) {
+    // Kept side by side: blue and gold on top of each other turn olive.
+    drawGlow(ctx, meetX - 70, meetY, 84, HAZE, flash * 0.4);
+    drawGlow(ctx, meetX + 70, meetY, 84, GOLD, flash * 0.4);
+    drawGlow(ctx, meetX, meetY, 50 + 70 * flash, ICE, flash);
+    ctx.strokeStyle = rgba(ICE, flash * 0.5);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(meetX, meetY, 14 + 130 * (1 - flash), 0, TAU);
+    ctx.stroke();
+  }
+  const opening = Math.min(1, since / (NAME_LIT_S - MEET_S));
+  const fading = Math.max(0, (t - NAME_FADE_S) / (NAME_GONE_S - NAME_FADE_S));
+  drawName(ctx, dome, 1 - (1 - opening) ** 3, 1 - fading);
 }
 
 export function drawFrame(
@@ -318,23 +398,47 @@ export function drawFrame(
 ) {
   ctx.clearRect(0, 0, dome.width, dome.height);
   drawStars(ctx, dome, groups, seconds);
-  if (moving) drawComet(ctx, dome, seconds);
   drawNorthStar(ctx, dome, seconds);
+  if (moving) drawShow(ctx, dome, seconds);
+  else drawName(ctx, dome, 1, 1);
 }
 
 /**
- * Puts the North Star in the gap left of the card, a third of the way down. On
- * phones and tablets the card is centered, so the star moves up to just above it.
+ * Reads the page to find the free places on the sky. The North Star goes in the
+ * gap left of the card, a third of the way down. The name goes above it, in the
+ * strip over the drawing and the card, between the logo and the header buttons.
+ * On phones and tablets the card is centered and the header fills that strip, so
+ * the star moves up to just above the card and the beams meet on it, without the name.
  */
-function findApex(width: number, height: number): [number, number] {
+function findStage(ctx: CanvasRenderingContext2D, width: number, height: number): Stage {
   const third = height / 3;
-  const card = document.querySelector('.pwi-login-card');
-  const column = card?.parentElement;
-  if (!card || !column) return [width / 2, third];
-  const cardBox = card.getBoundingClientRect();
-  const columnLeft = column.getBoundingClientRect().left;
-  if (columnLeft > 0) return [(columnLeft + cardBox.left) / 2 - 12, third];
-  return [width / 2, Math.max(48, Math.min(third, cardBox.top + window.scrollY - 20))];
+  const box = (selector: string) => document.querySelector(selector)?.getBoundingClientRect();
+  const card = box('.pwi-login-card');
+  const column = box('.pwi-login-main');
+  const brand = box('.pwi-login-brand > div');
+  const tools = box('.pwi-login-tools');
+  const at = (apexX: number, apexY: number) => ({ apexX, apexY, meetX: apexX, meetY: apexY, nameFont: '' });
+  if (!card || !column || !brand || !tools) return at(width / 2, third);
+  if (column.left <= 0) {
+    return at(width / 2, Math.max(48, Math.min(third, card.top + window.scrollY - 20)));
+  }
+
+  const stage = at((column.left + card.left) / 2 - 12, third);
+  const drawingTop = 148;
+  stage.meetY = Math.max(36, Math.min(card.top + window.scrollY, drawingTop) / 2);
+
+  const left = brand.right + 24;
+  const right = tools.left - 24;
+  const font = (px: number) => `700 ${px}px ${getComputedStyle(ctx.canvas).fontFamily}`;
+  ctx.font = font(NAME_MAX_PX);
+  const fullWidth = ctx.measureText(COMPANY_NAME).width;
+  const px = Math.floor(NAME_MAX_PX * Math.min(1, (right - left) / fullWidth));
+  if (px >= NAME_MIN_PX) {
+    const half = (fullWidth * px) / NAME_MAX_PX / 2;
+    stage.nameFont = font(px);
+    stage.meetX = Math.min(right - half, Math.max(left + half, stage.apexX));
+  }
+  return stage;
 }
 
 const CosmicStarfieldBackground: React.FC = () => {
@@ -385,7 +489,7 @@ const CosmicStarfieldBackground: React.FC = () => {
       });
       sky.setTransform(scale, 0, 0, scale, 0, 0);
       stars.setTransform(scale, 0, 0, scale, 0, 0);
-      dome = createDome(width, height, ...findApex(width, height));
+      dome = createDome(width, height, findStage(stars, width, height));
       groups = createStars(dome);
       drawSky(sky, dome);
       start();

@@ -145,6 +145,7 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   --pl-amber: color-mix(in srgb, var(--pl-warning) 72%, var(--pl-error));
   --pl-amber-high: color-mix(in srgb, var(--pl-amber) 45%, var(--pl-white));
   --pl-amber-low: color-mix(in srgb, var(--pl-amber) 50%, var(--pl-black));
+  --pl-gold: color-mix(in srgb, var(--pl-warning) 78%, var(--pl-white));
   --pl-steel-high: color-mix(in srgb, var(--pl-sky-steel) 28%, var(--pl-white));
   --pl-steel-mid: color-mix(in srgb, var(--pl-sky-steel) 88%, var(--pl-black));
   --pl-steel-shade: color-mix(in srgb, var(--pl-sky-steel) 60%, var(--pl-black));
@@ -248,6 +249,19 @@ html[data-theme='light'] .pwi-login {
   width: 112px;
   height: 102px;
   fill: var(--pl-ink);
+}
+
+/* Dark mode: polished silver with a cool light behind it. */
+html[data-theme='dark'] .pwi-login-brand .pwi-login-emblem {
+  /* Ant Design's dark-mode cyan is a deep teal, so it is lightened here. */
+  --pl-ice: color-mix(in srgb, var(--pl-crystal) 50%, var(--pl-white));
+  --pl-black: var(--pl-sky-low);
+  --pl-soft: color-mix(in srgb, var(--pl-crystal-blue) 34%, var(--pl-sky-low));
+  --pl-steel-high: var(--pl-white);
+  --pl-steel-mid: color-mix(in srgb, var(--pl-ice) 20%, color-mix(in srgb, var(--pl-white) 88%, var(--pl-sky-low)));
+  --pl-steel-shade: color-mix(in srgb, var(--pl-ice) 30%, color-mix(in srgb, var(--pl-white) 66%, var(--pl-sky-low)));
+  --pl-steel-low: color-mix(in srgb, var(--pl-ice) 40%, color-mix(in srgb, var(--pl-white) 30%, var(--pl-sky-low)));
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--pl-ice) 34%, transparent), transparent);
 }
 
 /* One slow turn every 48 seconds, starting once the entrance is over. */
@@ -418,6 +432,34 @@ html[data-theme='light'] .pwi-login {
   background: var(--pl-amber);
 }
 
+/* Dark mode: gold on the division number, stages and selected tab. */
+html[data-theme='dark'] .pwi-login .pwi-login-slide h2 {
+  padding-bottom: 0.1em;
+  background: linear-gradient(var(--pl-white) 35%, color-mix(in srgb, var(--pl-gold) 62%, var(--pl-white)) 90%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+html[data-theme='dark'] .pwi-login-slide-no,
+html[data-theme='dark'] .pwi-login-slide-nav button.is-active {
+  color: var(--pl-gold);
+}
+
+html[data-theme='dark'] .pwi-login-slide li > span {
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--pl-gold) 48%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--pl-gold) 12%, var(--pl-sky-low));
+  color: color-mix(in srgb, var(--pl-gold) 48%, var(--pl-white));
+}
+
+html[data-theme='dark'] .pwi-login-slide li + li::before {
+  width: 12px;
+  margin: 0 6px;
+  background: var(--pl-gold);
+}
+
 .pwi-login-slide-nav {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr)) 32px;
@@ -564,9 +606,28 @@ html[data-theme='light'] .pwi-login {
   outline-offset: 2px;
 }
 
+@property --pl-beam {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes pwi-login-card-beam {
+  to {
+    --pl-beam: 360deg;
+  }
+}
+
 .pwi-login-card {
   --frame-light: var(--pl-crystal);
   --frame-edge: var(--pl-crystal-blue);
+  --frame-cool: color-mix(in srgb, var(--frame-light) 60%, var(--pl-white));
+  --frame-warm: var(--pl-gold);
+  /* Contact, body and far shadows, so the card stands well off the sky. */
+  --card-lift: 0 2px 4px color-mix(in srgb, var(--pl-sky-top) 70%, transparent),
+    0 12px 24px -4px color-mix(in srgb, var(--pl-sky-top) 65%, transparent),
+    0 32px 56px -12px color-mix(in srgb, var(--pl-sky-top) 85%, transparent),
+    0 64px 112px -24px var(--pl-sky-top);
   position: relative;
   width: 100%;
   max-width: 430px;
@@ -580,7 +641,8 @@ html[data-theme='light'] .pwi-login {
     color-mix(in srgb, var(--pl-soft) 84%, transparent);
   -webkit-backdrop-filter: blur(28px) saturate(145%);
   backdrop-filter: blur(28px) saturate(145%);
-  box-shadow: inset 0 1px var(--pl-sky-line), 0 24px 64px color-mix(in srgb, var(--pl-sky-top) 55%, transparent);
+  box-shadow: inset 0 1px var(--pl-sky-line), inset 0 -1px color-mix(in srgb, var(--pl-sky-top) 24%, transparent),
+    var(--card-lift), 0 0 48px color-mix(in srgb, var(--frame-edge) 20%, transparent);
   transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
@@ -597,12 +659,36 @@ html[data-theme='light'] .pwi-login {
 .pwi-login-card::before { top: -1px; left: -1px; border-top-left-radius: 4px; }
 .pwi-login-card::after { bottom: -1px; right: -1px; border-top-left-radius: 4px; transform: rotate(180deg); }
 
+/* Two lights, one per beam color, chase each other around the frame. */
+.pwi-login-card-beam {
+  position: absolute;
+  inset: -1px;
+  padding: 2px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--pl-beam),
+    transparent 0deg 70deg,
+    var(--frame-cool) 150deg,
+    var(--pl-white) 176deg,
+    transparent 180deg 250deg,
+    var(--frame-warm) 330deg,
+    var(--pl-white) 356deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(black 0 0) content-box exclude, linear-gradient(black 0 0);
+  animation: pwi-login-card-beam 7s linear infinite;
+}
+
 .pwi-login-card.is-verified {
   --frame-light: #10B981;
   --frame-edge: var(--frame-light);
+  --frame-warm: var(--frame-light);
   border-color: var(--frame-light);
   box-shadow: 0 0 0 1px var(--frame-light), 0 0 36px color-mix(in srgb, var(--frame-light) 58%, transparent),
-    inset 0 0 24px color-mix(in srgb, var(--frame-light) 16%, transparent);
+    inset 0 0 24px color-mix(in srgb, var(--frame-light) 16%, transparent), var(--card-lift);
 }
 
 /* Tall enough for the role row, so finding a user never moves the fields. */
@@ -881,6 +967,7 @@ html[data-theme='light'] .pwi-login {
 @media (prefers-reduced-motion: reduce) {
   .pwi-login-user,
   .pwi-login-emblem *,
+  .pwi-login-card-beam,
   .pwi-login-slide-track > .is-running {
     animation: none;
   }

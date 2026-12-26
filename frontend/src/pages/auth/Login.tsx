@@ -558,7 +558,9 @@ const DivisionShowcase = React.memo(() => {
             </h2>
             <ol>
               {route.map((stage) => (
-                <li key={stage}>{stage}</li>
+                <li key={stage}>
+                  <span>{stage}</span>
+                </li>
               ))}
             </ol>
           </article>
@@ -1012,6 +1014,7 @@ const LoginScreen: React.FC = () => {
         </div>
 
         <section className={`pwi-login-card${verifiedDestination ? ' is-verified' : ''}`} aria-labelledby="login-heading" data-testid="pwi-login-card">
+          <span className="pwi-login-card-beam" aria-hidden="true" />
           <header className="pwi-login-head" aria-live="polite">
             <div key={preview?.identifier ?? 'guest'} className="pwi-login-user">
               <span className="pwi-login-medallion">
