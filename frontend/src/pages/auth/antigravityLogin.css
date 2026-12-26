@@ -124,14 +124,20 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
 }
 
 /* ---------------------------------------------------------------------
-   4. LOGIN PAGE: one full-screen canvas, showcase left, card right
-   All colors come from the --pl-* variables, which Login.tsx fills from
-   Ant Design theme tokens.
+   4. LOGIN PAGE: one full-screen night sky, showcase left, card right
+   The card follows the theme through the --pl-* variables, which Login.tsx
+   fills from Ant Design tokens. The sky is dark in both modes, so whatever
+   stands directly on it uses the --pl-sky-* variables instead.
    --------------------------------------------------------------------- */
 /* Soft-tactile surfaces: one light source at the top left. The shade carries a
    little of the theme accent; its strength depends on Light or Dark mode. */
 .pwi-login {
-  --pl-canvas: color-mix(in srgb, var(--pl-surface) 45%, var(--pl-layout));
+  --pl-sky-top: #030712;
+  --pl-sky-low: #071326;
+  --pl-sky-steel: var(--pl-accent);
+  --pl-sky-ink: color-mix(in srgb, var(--pl-white) 94%, var(--pl-sky-steel));
+  --pl-sky-ink-soft: color-mix(in srgb, var(--pl-white) 74%, var(--pl-sky-low));
+  --pl-sky-line: color-mix(in srgb, var(--pl-white) 22%, transparent);
   --pl-soft: color-mix(in srgb, var(--pl-surface) 75%, var(--pl-layout));
   --pl-shade-ink: color-mix(in srgb, var(--pl-accent) 18%, var(--pl-black));
   --pl-shade: color-mix(in srgb, var(--pl-shade-ink) 60%, transparent);
@@ -139,12 +145,12 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   --pl-amber: color-mix(in srgb, var(--pl-warning) 72%, var(--pl-error));
   --pl-amber-high: color-mix(in srgb, var(--pl-amber) 45%, var(--pl-white));
   --pl-amber-low: color-mix(in srgb, var(--pl-amber) 50%, var(--pl-black));
-  --pl-steel-high: color-mix(in srgb, var(--pl-accent) 28%, var(--pl-white));
-  --pl-steel-mid: color-mix(in srgb, var(--pl-accent) 88%, var(--pl-black));
-  --pl-steel-shade: color-mix(in srgb, var(--pl-accent) 60%, var(--pl-black));
-  --pl-steel-low: color-mix(in srgb, var(--pl-accent) 26%, var(--pl-black));
-  --pl-pvc-high: color-mix(in srgb, var(--pl-accent) 62%, var(--pl-black));
-  --pl-pvc-low: color-mix(in srgb, var(--pl-accent) 28%, var(--pl-black));
+  --pl-steel-high: color-mix(in srgb, var(--pl-sky-steel) 28%, var(--pl-white));
+  --pl-steel-mid: color-mix(in srgb, var(--pl-sky-steel) 88%, var(--pl-black));
+  --pl-steel-shade: color-mix(in srgb, var(--pl-sky-steel) 60%, var(--pl-black));
+  --pl-steel-low: color-mix(in srgb, var(--pl-sky-steel) 26%, var(--pl-black));
+  --pl-pvc-high: color-mix(in srgb, var(--pl-sky-steel) 62%, var(--pl-black));
+  --pl-pvc-low: color-mix(in srgb, var(--pl-sky-steel) 28%, var(--pl-black));
   --pl-raised: 4px 4px 10px var(--pl-shade), -4px -4px 10px var(--pl-glint);
   --pl-recessed: inset 3px 3px 6px var(--pl-shade), inset -3px -3px 6px var(--pl-glint);
   position: relative;
@@ -154,37 +160,58 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
   grid-template-columns: minmax(0, 1fr) minmax(494px, 42%);
   min-height: 100vh;
   min-height: 100dvh;
-  /* Lit behind the drawings and falling away to the edges, which gives the stars depth. */
-  background: radial-gradient(
-    ellipse 75% 85% at 36% 38%,
-    color-mix(in srgb, var(--pl-accent) 16%, var(--pl-canvas)),
-    var(--pl-canvas)
-  );
+  background: linear-gradient(var(--pl-sky-top), var(--pl-sky-low));
   color: var(--pl-ink);
 }
 
 html[data-theme='light'] .pwi-login {
-  --pl-canvas: color-mix(in srgb, var(--pl-ink) 4%, var(--pl-layout));
+  --pl-sky-steel: color-mix(in srgb, var(--pl-accent) 70%, var(--pl-white));
   --pl-shade: color-mix(in srgb, var(--pl-shade-ink) 16%, transparent);
   --pl-glint: var(--pl-white);
-  --pl-steel-high: color-mix(in srgb, var(--pl-accent) 10%, var(--pl-white));
-  --pl-steel-mid: color-mix(in srgb, var(--pl-accent) 55%, var(--pl-white));
-  --pl-steel-shade: color-mix(in srgb, var(--pl-accent) 85%, var(--pl-white));
-  --pl-steel-low: color-mix(in srgb, var(--pl-accent) 68%, var(--pl-black));
-  --pl-pvc-high: color-mix(in srgb, var(--pl-accent) 45%, color-mix(in srgb, var(--pl-black) 62%, var(--pl-white)));
-  --pl-pvc-low: color-mix(in srgb, var(--pl-accent) 25%, color-mix(in srgb, var(--pl-black) 88%, var(--pl-white)));
 }
 
-/* The connected-star background from the earlier login page. It brings its own
-   page color and center shield; here the canvas behind it already does that job. */
-.pwi-login .erp-antigravity-bg {
+/* Everything that stands on the sky rather than on the card */
+.pwi-login-brand-panel,
+.pwi-login-tools,
+.pwi-login-back {
+  --pl-ink: var(--pl-sky-ink);
+  --pl-ink-soft: var(--pl-sky-ink-soft);
+  --pl-line: var(--pl-sky-line);
+  --pl-link: var(--pl-sky-steel);
+  --pl-accent: var(--pl-sky-steel);
+  --pl-soft: var(--pl-sky-low);
+  --pl-surface: color-mix(in srgb, var(--pl-sky-low) 82%, transparent);
+  --pl-fill-hover: color-mix(in srgb, var(--pl-sky-steel) 32%, var(--pl-sky-low));
+  --theme-text-muted: var(--pl-sky-ink-soft);
+  --theme-success-soft: color-mix(in srgb, var(--theme-success) 18%, transparent);
+  --theme-border: var(--pl-sky-line);
+}
+
+.pwi-login-sky {
+  position: fixed;
+  inset: 0;
   z-index: -1;
-  background: none;
-  opacity: 0.8;
+  overflow: hidden;
+  pointer-events: none;
 }
 
-.pwi-login .erp-antigravity-shield {
-  display: none;
+.pwi-login-sky canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Dims the stars behind the slide text at the bottom left. */
+.pwi-login-sky::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse 56% 44% at 14% 100%,
+    color-mix(in srgb, var(--pl-sky-low) 80%, transparent) 40%,
+    transparent
+  );
 }
 
 .pwi-login p,
@@ -543,8 +570,11 @@ html[data-theme='light'] .pwi-login {
   margin-block: auto 0;
   padding: 36px;
   border-radius: 24px;
-  background: var(--pl-soft);
-  box-shadow: 12px 12px 32px var(--pl-shade), -12px -12px 32px var(--pl-glint);
+  border: 1px solid var(--pl-sky-line);
+  background: color-mix(in srgb, var(--pl-soft) 93%, transparent);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 24px 64px color-mix(in srgb, var(--pl-black) 55%, transparent);
 }
 
 /* Tall enough for the role row, so finding a user never moves the fields. */
@@ -777,6 +807,9 @@ html[data-theme='light'] .pwi-login {
 
 /* Tablet and phone: the panel becomes a compact header above the form. */
 @media (max-width: 899px) {
+  .pwi-login-sky::after {
+    display: none;
+  }
   .pwi-login {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1fr;

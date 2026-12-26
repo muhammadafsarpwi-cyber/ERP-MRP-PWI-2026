@@ -9,8 +9,8 @@ import { clearSessionStorage } from '../../services/sessionRefresh';
 import apiService, { API_BASE_URL } from '../../services/api';
 import { partySessionKey } from '../portal/PartyLedgerPortal';
 import { prefetchAllLookups } from '../../services/lookupsCache';
-import AntigravityParticlesBackground from '../../components/auth/AntigravityParticlesBackground';
 import AuthError from '../../components/auth/AuthError';
+import CosmicStarfieldBackground from '../../components/auth/CosmicStarfieldBackground';
 import PasswordField from '../../components/auth/PasswordField';
 import ThemeToggle from '../../components/auth/ThemeToggle';
 import UserAvatar from '../../components/layout/UserAvatar';
@@ -968,7 +968,7 @@ const LoginScreen: React.FC = () => {
   return (
     <div className="pwi-login" style={tokenVars}>
       <ArtFills />
-      <AntigravityParticlesBackground />
+      <CosmicStarfieldBackground />
 
       <aside className="pwi-login-brand-panel" aria-label="Pakistan Wire Industries (Pvt.) Ltd">
         <div className="erp-auth-panel-brand pwi-login-brand" data-testid="login-organization">
