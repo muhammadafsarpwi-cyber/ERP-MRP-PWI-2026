@@ -6,7 +6,8 @@ import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { OrgScopeGuard, RequireOrgScope } from '../../auth/guards/org-scope.guard';
 import { resolveScopedCompanyId } from '../../../common/company-scope.util';
-import { explicitDivisionFilter } from '../../../common/division-scope.util';
+import { DivisionScopeGuard } from '../../auth/guards/division-scope.guard';
+import { divisionScopeFromRequest, explicitDivisionFilter } from '../../../common/division-scope.util';
 
 @ApiTags('inventory/reports')
 @Controller('inventory/reports')
@@ -39,6 +40,42 @@ export class StockReportController {
     const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     const result = await this.stockLedgerService.getStockSummary(resolvedCompanyId, warehouseId);
     return { success: true, data: result };
+  }
+
+  @Get('store-ledger/warehouses')
+  @UseGuards(PermissionGuard, DivisionScopeGuard)
+  @RequireOrgScope()
+  @RequirePermission('store.ledger.view')
+  async storeWarehouses(@Req() req: any) {
+    const data = await this.stockLedgerService.storeWarehouses(
+      this.resolveCompanyId(req), divisionScopeFromRequest(req),
+    );
+    return { success: true, data };
+  }
+
+  @Get('store-ledger')
+  @UseGuards(PermissionGuard, DivisionScopeGuard)
+  @RequireOrgScope()
+  @RequirePermission('store.ledger.view')
+  @ApiOperation({ summary: 'Store and raw material warehouse movements' })
+  async storeLedger(@Req() req: any, @Query() query: {
+    page?: string; limit?: string; search?: string; divisionId?: string; warehouseId?: string;
+    direction?: string; transactionType?: string; dateFrom?: string; dateTo?: string;
+  }) {
+    const result = await this.stockLedgerService.findAll({
+      companyId: this.resolveCompanyId(req),
+      storeLedger: true,
+      page: Math.max(1, Number(query.page) || 1),
+      limit: Math.min(500, Math.max(1, Number(query.limit) || 20)),
+      divisionId: query.divisionId,
+      warehouseId: query.warehouseId,
+      search: query.search,
+      transactionType: query.transactionType,
+      direction: query.direction,
+      transactionDateFrom: query.dateFrom ? new Date(query.dateFrom) : undefined,
+      transactionDateTo: query.dateTo ? new Date(query.dateTo) : undefined,
+    }, divisionScopeFromRequest(req));
+    return { success: true, ...result };
   }
 
   @Get('ledger')

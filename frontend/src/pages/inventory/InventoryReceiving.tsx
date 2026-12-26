@@ -1,3 +1,4 @@
+import { optionsForDivision } from './divisionOptions';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Alert, Button, Card, Col, DatePicker, Descriptions, Form, Input, InputNumber, Modal, Popconfirm, Row, Select, Space, Table, Tag, Tooltip, Typography, App } from 'antd';
 import { EyeOutlined, EditOutlined, DeleteOutlined, InboxOutlined, ReloadOutlined, PlusOutlined, RollbackOutlined, LoadingOutlined, SwapOutlined } from '@ant-design/icons';
@@ -9,7 +10,7 @@ import { formatNumber } from '../../utils/numberFormat';
 const { Text, Title } = Typography;
 
 interface OrgOption { id: string; name?: string; divisionCode?: string; sectionCode?: string; departmentCode?: string; status?: string; }
-interface WarehousingOption { id: string; name?: string; warehouseCode?: string; status?: string; }
+interface WarehousingOption { id: string; divisionId?: string; name?: string; warehouseCode?: string; status?: string; }
 interface ItemOption { id: string; name?: string; itemCode?: string; itemType?: string; }
 interface UomOption { id: string; code?: string; name?: string; symbol?: string; status?: string; }
 
@@ -45,6 +46,7 @@ const orgFields = (
     <Col xs={24} md={8}>
       <Form.Item name="divisionId" label={<span>Division <Text type="danger">*</Text></span>} rules={[{ required: true, message: 'Select Division' }]}>
         <Select allowClear showSearch optionFilterProp="label" placeholder="Select Division"
+          onChange={() => form.setFieldsValue({ warehouseId: undefined, departmentId: undefined, sectionId: undefined })}
           loading={divsState === 'loading'} status={divsState === 'error' ? 'error' : undefined}
           notFoundContent={divsState === 'error' ? 'Divisions could not be loaded' : divsState === 'loading' ? <Space><LoadingOutlined /> Loading...</Space> : 'No active divisions'}
           options={divs.map((d) => ({ value: d.id, label: d.divisionCode ? `${d.divisionCode} — ${d.name}` : d.name }))} />
@@ -154,17 +156,21 @@ const InventoryReceiving: React.FC = () => {
   useEffect(() => {
     if (!watchRecvDiv) { setRecvSections([]); setRecvDepts([]); recvForm.setFieldValue('sectionId', undefined); recvForm.setFieldValue('departmentId', undefined); recvForm.setFieldValue('itemId', undefined); setRecvSectionsState('ready'); return; }
     setRecvSectionsState('loading'); setRecvSections([]); setRecvDepts([]); recvForm.setFieldValue('sectionId', undefined); recvForm.setFieldValue('departmentId', undefined); recvForm.setFieldValue('itemId', undefined);
+    let current = true;
     void apiService.get<{ data: OrgOption[] }>('/inventory/receipts/organization/sections', { divisionId: watchRecvDiv })
-      .then((r) => { setRecvSections(r.data || []); setRecvSectionsState('ready'); const p = prefillRecvRef.current; if (p && p.divisionId === watchRecvDiv) recvForm.setFieldValue('sectionId', p.sectionId ?? undefined); })
-      .catch(() => { setRecvSections([]); setRecvSectionsState('error'); });
+      .then((r) => { if (!current) return; setRecvSections(r.data || []); setRecvSectionsState('ready'); const p = prefillRecvRef.current; if (p && p.divisionId === watchRecvDiv) recvForm.setFieldValue('sectionId', p.sectionId ?? undefined); })
+      .catch(() => { if (!current) return; setRecvSections([]); setRecvSectionsState('error'); });
+    return () => { current = false; };
   }, [watchRecvDiv, recvForm]);
 
   useEffect(() => {
     if (!watchRecvDiv || !watchRecvSec) { setRecvDepts([]); recvForm.setFieldValue('departmentId', undefined); recvForm.setFieldValue('itemId', undefined); setRecvDeptsState('ready'); return; }
     setRecvDeptsState('loading'); setRecvDepts([]); recvForm.setFieldValue('departmentId', undefined); recvForm.setFieldValue('itemId', undefined);
+    let current = true;
     void apiService.get<{ data: OrgOption[] }>('/inventory/receipts/organization/departments', { divisionId: watchRecvDiv, sectionId: watchRecvSec })
-      .then((r) => { setRecvDepts(r.data || []); setRecvDeptsState('ready'); const p = prefillRecvRef.current; if (p && p.sectionId === watchRecvSec) recvForm.setFieldValue('departmentId', p.departmentId ?? undefined); })
-      .catch(() => { setRecvDepts([]); setRecvDeptsState('error'); });
+      .then((r) => { if (!current) return; setRecvDepts(r.data || []); setRecvDeptsState('ready'); const p = prefillRecvRef.current; if (p && p.sectionId === watchRecvSec) recvForm.setFieldValue('departmentId', p.departmentId ?? undefined); })
+      .catch(() => { if (!current) return; setRecvDepts([]); setRecvDeptsState('error'); });
+    return () => { current = false; };
   }, [watchRecvDiv, watchRecvSec, recvForm]);
 
   useEffect(() => {
@@ -185,17 +191,21 @@ const InventoryReceiving: React.FC = () => {
   useEffect(() => {
     if (!watchRetDiv) { setRetSections([]); setRetDepts([]); retForm.setFieldValue('sectionId', undefined); retForm.setFieldValue('departmentId', undefined); retForm.setFieldValue('itemId', undefined); setRetSectionsState('ready'); return; }
     setRetSectionsState('loading'); setRetSections([]); setRetDepts([]); retForm.setFieldValue('sectionId', undefined); retForm.setFieldValue('departmentId', undefined); retForm.setFieldValue('itemId', undefined);
+    let current = true;
     void apiService.get<{ data: OrgOption[] }>('/inventory/receipts/organization/sections', { divisionId: watchRetDiv })
-      .then((r) => { setRetSections(r.data || []); setRetSectionsState('ready'); const p = prefillRetRef.current; if (p && p.divisionId === watchRetDiv) retForm.setFieldValue('sectionId', p.sectionId ?? undefined); })
-      .catch(() => { setRetSections([]); setRetSectionsState('error'); });
+      .then((r) => { if (!current) return; setRetSections(r.data || []); setRetSectionsState('ready'); const p = prefillRetRef.current; if (p && p.divisionId === watchRetDiv) retForm.setFieldValue('sectionId', p.sectionId ?? undefined); })
+      .catch(() => { if (!current) return; setRetSections([]); setRetSectionsState('error'); });
+    return () => { current = false; };
   }, [watchRetDiv, retForm]);
 
   useEffect(() => {
     if (!watchRetDiv || !watchRetSec) { setRetDepts([]); retForm.setFieldValue('departmentId', undefined); retForm.setFieldValue('itemId', undefined); setRetDeptsState('ready'); return; }
     setRetDeptsState('loading'); setRetDepts([]); retForm.setFieldValue('departmentId', undefined); retForm.setFieldValue('itemId', undefined);
+    let current = true;
     void apiService.get<{ data: OrgOption[] }>('/inventory/receipts/organization/departments', { divisionId: watchRetDiv, sectionId: watchRetSec })
-      .then((r) => { setRetDepts(r.data || []); setRetDeptsState('ready'); const p = prefillRetRef.current; if (p && p.sectionId === watchRetSec) retForm.setFieldValue('departmentId', p.departmentId ?? undefined); })
-      .catch(() => { setRetDepts([]); setRetDeptsState('error'); });
+      .then((r) => { if (!current) return; setRetDepts(r.data || []); setRetDeptsState('ready'); const p = prefillRetRef.current; if (p && p.sectionId === watchRetSec) retForm.setFieldValue('departmentId', p.departmentId ?? undefined); })
+      .catch(() => { if (!current) return; setRetDepts([]); setRetDeptsState('error'); });
+    return () => { current = false; };
   }, [watchRetDiv, watchRetSec, retForm]);
 
   useEffect(() => {
@@ -217,7 +227,8 @@ const InventoryReceiving: React.FC = () => {
     setEditingId(tx.id);
     recvForm.setFieldsValue({
       divisionId: tx.division?.id, quantity: tx.quantity, uomId: tx.uom?.id,
-      warehouseId: tx.warehouse?.id, reference: tx.referenceNumber || undefined,
+      warehouseId: tx.division?.id && optionsForDivision(warehouses, tx.division.id).some(w => w.id === tx.warehouse?.id)
+        ? tx.warehouse?.id : undefined, reference: tx.referenceNumber || undefined,
       notes: tx.notes || undefined,
       receiptDate: tx.transactionDate ? dayjs(tx.transactionDate) : undefined,
     });
@@ -229,7 +240,8 @@ const InventoryReceiving: React.FC = () => {
     setEditingId(tx.id);
     retForm.setFieldsValue({
       divisionId: tx.division?.id, quantity: tx.quantity, uomId: tx.uom?.id,
-      warehouseId: tx.warehouse?.id, reference: tx.referenceNumber || undefined,
+      warehouseId: tx.division?.id && optionsForDivision(warehouses, tx.division.id).some(w => w.id === tx.warehouse?.id)
+        ? tx.warehouse?.id : undefined, reference: tx.referenceNumber || undefined,
       reason: tx.notes || undefined,
       returnDate: tx.transactionDate ? dayjs(tx.transactionDate) : undefined,
     });
@@ -386,7 +398,8 @@ const InventoryReceiving: React.FC = () => {
               placeholder={warehousesState === 'loading' ? 'Loading...' : warehousesState === 'error' ? 'Failed to load' : warehouses.length === 0 ? 'No warehouses' : 'Select warehouse'}
               loading={warehousesState === 'loading'} status={warehousesState === 'error' ? 'error' : undefined}
               notFoundContent={warehousesState === 'error' ? 'Warehouses could not be loaded' : 'No warehouses'}
-              options={warehouses.map((w) => ({ value: w.id, label: w.warehouseCode ? `${w.warehouseCode} — ${w.name}` : (w.name || w.id) }))} />
+              disabled={!watchRecvDiv}
+              options={(watchRecvDiv ? optionsForDivision(warehouses, watchRecvDiv) : []).map((w) => ({ value: w.id, label: w.warehouseCode ? `${w.warehouseCode} — ${w.name}` : (w.name || w.id) }))} />
           </Form.Item>
         </Col>
         <Col xs={24} md={8}>
@@ -442,7 +455,8 @@ const InventoryReceiving: React.FC = () => {
               placeholder={warehousesState === 'loading' ? 'Loading...' : warehousesState === 'error' ? 'Failed to load' : warehouses.length === 0 ? 'No warehouses' : 'Select warehouse'}
               loading={warehousesState === 'loading'} status={warehousesState === 'error' ? 'error' : undefined}
               notFoundContent={warehousesState === 'error' ? 'Warehouses could not be loaded' : 'No warehouses'}
-              options={warehouses.map((w) => ({ value: w.id, label: w.warehouseCode ? `${w.warehouseCode} — ${w.name}` : (w.name || w.id) }))} />
+              disabled={!watchRetDiv}
+              options={(watchRetDiv ? optionsForDivision(warehouses, watchRetDiv) : []).map((w) => ({ value: w.id, label: w.warehouseCode ? `${w.warehouseCode} — ${w.name}` : (w.name || w.id) }))} />
           </Form.Item>
         </Col>
         <Col xs={24} md={8}>

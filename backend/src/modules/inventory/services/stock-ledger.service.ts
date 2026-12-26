@@ -3,7 +3,18 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, EntityManager } from 'typeorm';
 import { StockLedger } from '../entities';
 import { applyDivisionScopeFilter } from '../../../common/division-scope.util';
+import { Warehouse, WarehouseType } from '../../organization/entities/warehouse.entity';
 import { storeItemCondition } from '../../../common/store-item-scope.util';
+
+// Warehouse type alone is insufficient. A general warehouse can be assigned to an FG store.
+const STORE_WAREHOUSE_SCOPE = `warehouse.warehouseType IN (:...storeWarehouses)
+  AND EXISTS (
+    SELECT 1 FROM stores st
+    WHERE st.warehouse_id = warehouse.id AND st.company_id = warehouse.company_id
+      AND st.division_id = warehouse.division_id AND st.status = 'ACTIVE'
+      AND st.store_type IN ('GENERAL', 'RAW_MATERIAL', 'SPARE_PARTS', 'CONSUMABLES')
+  )`;
+const STORE_WAREHOUSES = [WarehouseType.GENERAL, WarehouseType.RAW_MATERIAL];
 
 @Injectable()
 export class StockLedgerService {
@@ -74,7 +85,17 @@ export class StockLedgerService {
     return repo.save(entry);
   }
 
+  async storeWarehouses(companyId: string, allowedDivisionIds?: string[]) {
+    const qb = this.repo.manager.getRepository(Warehouse).createQueryBuilder('warehouse')
+      .select(['warehouse.id', 'warehouse.name', 'warehouse.divisionId'])
+      .where('warehouse.companyId = :companyId', { companyId })
+      .andWhere(STORE_WAREHOUSE_SCOPE, { storeWarehouses: STORE_WAREHOUSES });
+    applyDivisionScopeFilter(qb, 'warehouse.divisionId', allowedDivisionIds);
+    return qb.orderBy('warehouse.name', 'ASC').getMany();
+  }
+
   async findAll(filter: {
+    storeLedger?: boolean;
     page?: number;
     limit?: number;
     search?: string;
@@ -139,6 +160,21 @@ export class StockLedgerService {
       conditions.push('ledger.warehouseId = :warehouseId');
       params.warehouseId = warehouseId;
     }
+    if (filter.storeLedger) {
+      // Include Raw Store here only. Keep the ordinary Store Item scope unchanged.
+      conditions.push(STORE_WAREHOUSE_SCOPE);
+      params.storeWarehouses = STORE_WAREHOUSES;
+      const itemType = "REGEXP_REPLACE(UPPER(TRIM(item.item_type)), '[[:space:]-]+', '_', 'g')";
+      conditions.push(`(${storeItemCondition('item.isStoreItem', itemType)} OR ${itemType} IN ('RAW_MATERIAL', 'RM'))`);
+      // Store ledger access does not confer access to item prices or movement costs.
+      qb.select([
+        'ledger.id', 'ledger.transactionDate', 'ledger.transactionType', 'ledger.direction',
+        'ledger.quantity', 'ledger.referenceType', 'ledger.referenceNumber', 'ledger.notes',
+        'ledger.serialNumber', 'ledger.referenceId', 'location.id', 'location.name',
+        'item.id', 'item.itemCode', 'item.name', 'item.description',
+        'warehouse.id', 'warehouse.name', 'warehouse.warehouseCode', 'uom.id', 'uom.code', 'uom.name',
+      ]);
+    }
     if (filter.storeItemsOnly) {
       conditions.push(storeItemCondition('item.isStoreItem', 'item.itemType'));
     }
@@ -163,8 +199,9 @@ export class StockLedgerService {
       params.batchId = batchId;
     }
     if (divisionId) {
-      // Rows posted without a division fall back to the item's, then the warehouse's.
-      conditions.push('COALESCE(ledger.divisionId, item.divisionId, warehouse.divisionId) = :divisionId');
+      conditions.push(filter.storeLedger
+        ? 'warehouse.divisionId = :divisionId'
+        : 'COALESCE(ledger.divisionId, item.divisionId, warehouse.divisionId) = :divisionId');
       params.divisionId = divisionId;
     }
     if (sectionId) {
@@ -201,9 +238,15 @@ export class StockLedgerService {
     // caller never sees ledger rows from another division, and a client cannot
     // widen this by passing (or omitting) `?divisionId=`; the explicit filter
     // above can only ever be an ADDITIONAL restriction on top of this.
-    applyDivisionScopeFilter(qb, 'ledger.divisionId', allowedDivisionIds);
+    if (filter.storeLedger) {
+      applyDivisionScopeFilter(qb, 'warehouse.divisionId', allowedDivisionIds);
+      applyDivisionScopeFilter(qb, 'COALESCE(ledger.divisionId, warehouse.divisionId)', allowedDivisionIds);
+    } else {
+      applyDivisionScopeFilter(qb, 'ledger.divisionId', allowedDivisionIds);
+    }
 
     qb.orderBy('ledger.transactionDate', 'DESC');
+    if (filter.storeLedger) qb.addOrderBy('ledger.id', 'DESC');
     qb.skip((page - 1) * limit).take(limit);
 
     const [data, total] = await qb.getManyAndCount();

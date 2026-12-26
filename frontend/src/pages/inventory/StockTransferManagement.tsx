@@ -1,3 +1,4 @@
+import { optionsForDivision } from './divisionOptions';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
@@ -242,7 +243,7 @@ const StockTransferManagement: React.FC<StockTransferManagementProps> = ({ defau
   const [submittingItem, setSubmittingItem] = useState<StockTransfer | null>(null);
 
   const [items, setItems] = useState<DropdownOption[]>([]);
-  const [warehouses, setWarehouses] = useState<DropdownOption[]>([]);
+  const [allWarehouses, setWarehouses] = useState<DropdownOption[]>([]);
 
   // Permissions
   const canCreate = can('inventory.transfer.create');
@@ -253,6 +254,10 @@ const StockTransferManagement: React.FC<StockTransferManagementProps> = ({ defau
   // Division filter: one division's documents at a time (All Divisions optional).
   const divisionFilter = useDivisionFilter();
   const { divisionParam, ready: divisionReady } = divisionFilter;
+  const warehouses = React.useMemo(
+    () => divisionReady ? optionsForDivision(allWarehouses, divisionParam) : [],
+    [allWarehouses, divisionParam, divisionReady],
+  );
 
   // Load Counts
   const fetchCounts = useCallback(async () => {
@@ -874,7 +879,11 @@ const StockTransferManagement: React.FC<StockTransferManagementProps> = ({ defau
         {/* Toolbar with Search, Warehouse Filters, Refresh, and New Transfer Button */}
         <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--theme-border, rgba(148, 163, 184, 0.1))' }}>
           <TableToolbar
-            left={<DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />}
+            left={<DivisionFilterSelect filter={divisionFilter} onChange={() => {
+              setFilterFromWarehouse(undefined);
+              setFilterToWarehouse(undefined);
+              setPage(1);
+            }} />}
             searchPlaceholder="Search by Transfer #, Item, Warehouse, Notes..."
             searchValue={search}
             onSearchChange={(v) => { setSearch(v); setPage(1); }}
@@ -1078,8 +1087,8 @@ const StockTransferCreateEditModal: React.FC<StockTransferCreateEditModalProps> 
         form.setFieldsValue({
           itemId: editingItem.itemId,
           quantity: Number(editingItem.quantity),
-          fromWarehouseId: editingItem.fromWarehouseId,
-          toWarehouseId: editingItem.toWarehouseId,
+          fromWarehouseId: warehouses.find(w => w.id === editingItem.fromWarehouseId)?.id,
+          toWarehouseId: warehouses.find(w => w.id === editingItem.toWarehouseId)?.id,
           notes: editingItem.notes ?? '',
         });
       } else {
@@ -1087,7 +1096,7 @@ const StockTransferCreateEditModal: React.FC<StockTransferCreateEditModalProps> 
         form.setFieldsValue({ quantity: undefined });
       }
     }
-  }, [open, editingItem, form]);
+  }, [open, editingItem, form, warehouses]);
 
   // Load real-time stock balances across warehouses for selected item
   useEffect(() => {

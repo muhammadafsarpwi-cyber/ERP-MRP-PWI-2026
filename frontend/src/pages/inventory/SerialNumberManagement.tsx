@@ -1,3 +1,4 @@
+import { optionsForDivision } from './divisionOptions';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Button, Tag, Modal, Form, Input, Select, App, Space, Popconfirm,
@@ -55,7 +56,7 @@ const SerialNumberManagement: React.FC = () => {
   const [form] = Form.useForm();
 
   const [items, setItems] = useState<DropdownOption[]>([]);
-  const [warehouses, setWarehouses] = useState<DropdownOption[]>([]);
+  const [allWarehouses, setWarehouses] = useState<DropdownOption[]>([]);
 
   const user = JSON.parse(localStorage.getItem('erp_user') || '{}');
   const companyId = user?.defaultCompanyId;
@@ -63,6 +64,10 @@ const SerialNumberManagement: React.FC = () => {
   // Division filter: one division's records at a time (All Divisions optional).
   const divisionFilter = useDivisionFilter();
   const { divisionParam, ready: divisionReady } = divisionFilter;
+  const warehouses = React.useMemo(
+    () => divisionReady ? optionsForDivision(allWarehouses, divisionParam) : [],
+    [allWarehouses, divisionParam, divisionReady],
+  );
 
   const fetchSerialNumbers = useCallback(async (pageNum: number = 1) => {
     setLoading(true);
@@ -212,7 +217,10 @@ const SerialNumberManagement: React.FC = () => {
       </div>
 
       <TableToolbar
-        left={<DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />}
+        left={<DivisionFilterSelect filter={divisionFilter} onChange={() => {
+              form.setFieldValue('warehouseId', undefined);
+              setPage(1);
+            }} />}
         searchPlaceholder="Search serial numbers..."
         searchValue={search}
         onSearchChange={(v) => { setSearch(v); setPage(1); }}

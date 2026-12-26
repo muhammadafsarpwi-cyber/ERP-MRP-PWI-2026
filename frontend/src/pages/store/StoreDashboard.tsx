@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Space, Button, Alert, Row, Col, Card, Grid, theme } from 'antd';
 import { LoadingState } from '../../components/shared/LoadingState';
 import {
@@ -120,48 +120,32 @@ const StoreDashboard: React.FC = () => {
     load();
   }, [applied]);
 
-  const loadDepartmentOptions = useCallback(async (divisionId?: string, sectionId?: string) => {
-    try {
-      const res = await dashboardService.getFilterDepartments(divisionId, sectionId);
-      setDepartments(res.data);
-      return res.data;
-    } catch {
-      setDepartments([]);
-      return [];
+  useEffect(() => {
+    let current = true;
+    setSections([]);
+    if (draft.divisionId) {
+      dashboardService.getFilterSections(draft.divisionId)
+        .then(res => { if (current) setSections(res.data); })
+        .catch(() => { if (current) setSections([]); });
     }
-  }, []);
+    return () => { current = false; };
+  }, [draft.divisionId]);
 
-  const handleDivisionChange = async (value?: string) => {
-    const next: DraftFilters = {
-      ...draft,
-      divisionId: value,
-      sectionId: undefined,
-      departmentId: undefined,
-      storeId: undefined,
-    };
-    setDraft(next);
-    if (value) {
-      try {
-        const res = await dashboardService.getFilterSections(value);
-        setSections(res.data);
-      } catch {
-        setSections([]);
-      }
-    } else {
-      setSections([]);
-    }
-    loadDepartmentOptions(value, undefined);
+  useEffect(() => {
+    let current = true;
+    setDepartments([]);
+    dashboardService.getFilterDepartments(draft.divisionId, draft.sectionId)
+      .then(res => { if (current) setDepartments(res.data); })
+      .catch(() => { if (current) setDepartments([]); });
+    return () => { current = false; };
+  }, [draft.divisionId, draft.sectionId]);
+
+  const handleDivisionChange = (divisionId?: string) => {
+    setDraft(prev => ({ ...prev, divisionId, sectionId: undefined, departmentId: undefined, storeId: undefined }));
   };
 
-  const handleSectionChange = async (value?: string) => {
-    const next: DraftFilters = {
-      ...draft,
-      sectionId: value,
-      departmentId: undefined,
-      storeId: undefined,
-    };
-    setDraft(next);
-    loadDepartmentOptions(draft.divisionId, value);
+  const handleSectionChange = (sectionId?: string) => {
+    setDraft(prev => ({ ...prev, sectionId, departmentId: undefined, storeId: undefined }));
   };
 
   const handleDepartmentChange = (value?: string) => {
@@ -187,7 +171,7 @@ const StoreDashboard: React.FC = () => {
 
   const filteredStores = useMemo(() => {
     return stores.filter((s) => {
-      if (draft.divisionId && s.divisionId && s.divisionId !== draft.divisionId) return false;
+      if (draft.divisionId && s.divisionId !== draft.divisionId) return false;
       if (draft.sectionId && s.sectionId && s.sectionId !== draft.sectionId) return false;
       if (draft.departmentId && s.departmentId && s.departmentId !== draft.departmentId) return false;
       return true;
@@ -280,7 +264,7 @@ const StoreDashboard: React.FC = () => {
             options: (d) =>
               stores
                 .filter((s) => {
-                  if (d.divisionId && s.divisionId && s.divisionId !== d.divisionId) return false;
+                  if (d.divisionId && s.divisionId !== d.divisionId) return false;
                   if (d.sectionId && s.sectionId && s.sectionId !== d.sectionId) return false;
                   if (d.departmentId && s.departmentId && s.departmentId !== d.departmentId) return false;
                   return true;
@@ -332,6 +316,7 @@ const StoreDashboard: React.FC = () => {
             itemType: values.itemType,
             range: range ?? undefined,
           });
+          if (applied.divisionId !== values.divisionId) setStockSummaryStoreId(undefined);
           setApplied(nextApplied);
         }}
       />
@@ -378,7 +363,7 @@ const StoreDashboard: React.FC = () => {
               <StoreStockSummary
                 rows={summary.stockSummary.rows}
                 belowMinimum={summary.stockSummary.belowMinimum}
-                stores={filteredStores.length > 0 ? filteredStores : stores}
+                stores={filteredStores}
                 selectedStoreId={stockSummaryStoreId}
                 onStoreChange={handleStoreFilterChange}
                 itemType={applied.itemType || draft.itemType}

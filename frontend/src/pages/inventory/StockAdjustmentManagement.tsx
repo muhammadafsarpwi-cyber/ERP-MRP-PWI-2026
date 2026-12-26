@@ -1,3 +1,4 @@
+import { optionsForDivision } from './divisionOptions';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
@@ -212,7 +213,7 @@ const StockAdjustmentManagement: React.FC<StockAdjustmentManagementProps> = ({ d
   const [submittingItem, setSubmittingItem] = useState<StockAdjustment | null>(null);
 
   const [items, setItems] = useState<DropdownOption[]>([]);
-  const [warehouses, setWarehouses] = useState<DropdownOption[]>([]);
+  const [allWarehouses, setWarehouses] = useState<DropdownOption[]>([]);
 
   // Permissions
   const canCreate = can('inventory.adjustment.create');
@@ -223,6 +224,10 @@ const StockAdjustmentManagement: React.FC<StockAdjustmentManagementProps> = ({ d
   // Division filter: one division's documents at a time (All Divisions optional).
   const divisionFilter = useDivisionFilter();
   const { divisionParam, ready: divisionReady } = divisionFilter;
+  const warehouses = React.useMemo(
+    () => divisionReady ? optionsForDivision(allWarehouses, divisionParam) : [],
+    [allWarehouses, divisionParam, divisionReady],
+  );
 
   // Load Counts
   const fetchCounts = useCallback(async () => {
@@ -877,7 +882,10 @@ const StockAdjustmentManagement: React.FC<StockAdjustmentManagementProps> = ({ d
           }}
         >
           <TableToolbar
-            left={<DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />}
+            left={<DivisionFilterSelect filter={divisionFilter} onChange={() => {
+              setFilterWarehouse(undefined);
+              setPage(1);
+            }} />}
             searchPlaceholder="Search adjustment #, item, reason..."
             searchValue={search}
             onSearchChange={(v) => {
@@ -1061,7 +1069,7 @@ const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({
     if (open) {
       if (editingItem) {
         setSelectedItemId(editingItem.itemId);
-        setSelectedWarehouseId(editingItem.warehouseId);
+        setSelectedWarehouseId(warehouses.find(w => w.id === editingItem.warehouseId)?.id);
         setAdjustmentMode('DIRECT');
         const isOut = editingItem.adjustmentType === 'DECREASE' || editingItem.adjustmentType === 'ADJUSTMENT_OUT';
         setDirectType(isOut ? 'ADJUSTMENT_OUT' : 'ADJUSTMENT_IN');
@@ -1070,7 +1078,7 @@ const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({
 
         form.setFieldsValue({
           itemId: editingItem.itemId,
-          warehouseId: editingItem.warehouseId,
+          warehouseId: warehouses.find(w => w.id === editingItem.warehouseId)?.id,
           adjustmentType: isOut ? 'ADJUSTMENT_OUT' : 'ADJUSTMENT_IN',
           quantity: Number(editingItem.quantity || 0),
           reason: editingItem.reason ?? '',
@@ -1090,7 +1098,7 @@ const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({
         });
       }
     }
-  }, [open, editingItem, form]);
+  }, [open, editingItem, form, warehouses]);
 
   // Fetch balances whenever selected item changes
   useEffect(() => {
@@ -1107,11 +1115,12 @@ const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({
       })
       .then((res) => {
         if (!active) return;
-        const list = Array.isArray(res?.data) ? res.data : [];
+        const list = (Array.isArray(res?.data) ? res.data : [])
+          .filter(balance => warehouses.some(w => w.id === balance.warehouseId));
         setItemBalances(list);
 
         const currentWh = form.getFieldValue('warehouseId');
-        if (!currentWh && list.length > 0 && list[0]?.warehouseId) {
+        if (!editingItem && !currentWh && list.length > 0 && list[0]?.warehouseId) {
           form.setFieldValue('warehouseId', list[0].warehouseId);
           setSelectedWarehouseId(list[0].warehouseId);
         }
@@ -1127,7 +1136,7 @@ const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({
     return () => {
       active = false;
     };
-  }, [open, selectedItemId, form]);
+  }, [open, selectedItemId, editingItem, warehouses, form]);
 
   const currentBalance = useMemo(() => {
     if (!selectedWarehouseId || !itemBalances.length) return null;

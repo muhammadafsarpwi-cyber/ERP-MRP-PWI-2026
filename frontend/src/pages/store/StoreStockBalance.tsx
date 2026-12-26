@@ -1,3 +1,5 @@
+import { useDivisionFilter } from '../../hooks/useDivisionFilter';
+import { optionsForDivision } from '../inventory/divisionOptions';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Card, Table, Select, Tag, Spin, Row, Col, Statistic, Button, Space, Tooltip, Input } from 'antd';
 import { DatabaseOutlined, WarningOutlined, HistoryOutlined, BookOutlined, ShopOutlined, TagsOutlined } from '@ant-design/icons';
@@ -46,6 +48,8 @@ interface StockItem {
 
 const StoreStockBalance: React.FC = () => {
   const { can } = usePermission();
+  const { divisions, ready } = useDivisionFilter();
+  const requestId = React.useRef(0);
   const navigate = useNavigate();
   const [stores, setStores] = useState<Store[]>([]);
   const [selectedStoreId, setSelectedStoreId] = useState<string | undefined>();
@@ -94,6 +98,7 @@ const StoreStockBalance: React.FC = () => {
   };
 
   const loadStock = useCallback(async (whId?: string, storeId?: string) => {
+    const id = ++requestId.current;
     setLoading(true);
     try {
       let targetWhId = whId;
@@ -115,7 +120,7 @@ const StoreStockBalance: React.FC = () => {
               b.warehouse?.divisionId ||
               stores.find((s) => s.warehouseId === (b.warehouseId || b.warehouse_id))?.divisionId ||
               b.item?.divisionId;
-            if (whDivId && whDivId !== cascadeFilter.divisionId) return false;
+            if (whDivId !== cascadeFilter.divisionId) return false;
           }
           // Store Items only, in every store: never Raw Material, Semi Finished, WIP or Finished Good.
           return isStoreScopedItem(b.item);
@@ -145,12 +150,12 @@ const StoreStockBalance: React.FC = () => {
             shortage: Math.max(0, minimumStock - available),
           };
         });
-      setStockData(items);
+      if (id === requestId.current) setStockData(items);
     } catch (err) {
       console.error('Failed to load stock data:', err);
-      setStockData([]);
+      if (id === requestId.current) setStockData([]);
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   }, [stores, cascadeFilter.divisionId]);
 
@@ -351,11 +356,21 @@ const StoreStockBalance: React.FC = () => {
           loading={loading || storesLoading}
           fields={[
             {
+              key: 'divisionId',
+              label: 'Division',
+              icon: <DatabaseOutlined />,
+              allLabel: 'All Divisions',
+              options: divisions.map(d => ({ value: d.id, label: d.name })),
+              value: cascadeFilter.divisionId,
+              clears: ['storeId'],
+              loading: !ready,
+            },
+            {
               key: 'storeId',
               label: 'Warehouse',
               icon: <ShopOutlined />,
               allLabel: 'All Stores',
-              options: stores.map((s) => ({
+              options: draft => optionsForDivision(stores, draft.divisionId).map((s) => ({
                 value: s.id,
                 label: `${s.storeCode} - ${s.storeName}`,
               })),
@@ -384,17 +399,16 @@ const StoreStockBalance: React.FC = () => {
             setCascadeFilter(
               st
                 ? {
-                    divisionId: st.divisionId || undefined,
+                    divisionId: values.divisionId,
                     sectionId: st.sectionId || undefined,
                     departmentId: st.departmentId || undefined,
                     storeId: st.id,
                     warehouseId: st.warehouseId || undefined,
                   }
-                : {},
+                : { divisionId: values.divisionId },
             );
             setItemTypeFilter(values.itemType || 'ALL');
             setSearchText(text);
-            loadStock(st?.warehouseId, values.storeId);
           }}
         />
 

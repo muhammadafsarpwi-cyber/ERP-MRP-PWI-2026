@@ -107,7 +107,7 @@ const StoreManagement: React.FC = () => {
 
   const filteredDepartments = useMemo(() => {
     return departments.filter((d) => {
-      if (watchedDivisionId && d.divisionId && d.divisionId !== watchedDivisionId) return false;
+      if (watchedDivisionId && d.divisionId !== watchedDivisionId) return false;
       if (watchedSectionId && d.sectionId && d.sectionId !== watchedSectionId) return false;
       return true;
     });
@@ -115,7 +115,7 @@ const StoreManagement: React.FC = () => {
 
   const filteredWarehouses = useMemo(() => {
     if (!watchedDivisionId) return warehouses;
-    return warehouses.filter((w) => !w.divisionId || w.divisionId === watchedDivisionId);
+    return warehouses.filter((w) => w.divisionId === watchedDivisionId);
   }, [warehouses, watchedDivisionId]);
 
   const displayedData = useMemo(() => {
@@ -140,7 +140,11 @@ const StoreManagement: React.FC = () => {
 
   const handleEdit = (record: Store) => {
     setEditingRecord(record);
-    form.setFieldsValue(record);
+    form.setFieldsValue({
+      ...record,
+      warehouseId: warehouses.find(w => w.id === record.warehouseId && (!record.divisionId || w.divisionId === record.divisionId))?.id,
+      departmentId: departments.find(d => d.id === record.departmentId && (!record.divisionId || d.divisionId === record.divisionId))?.id,
+    });
     setModalVisible(true);
   };
 
@@ -314,7 +318,7 @@ const StoreManagement: React.FC = () => {
                   optionFilterProp="label"
                   placeholder="Select division..."
                   onChange={() => {
-                    form.setFieldsValue({ sectionId: undefined, departmentId: undefined });
+                    form.setFieldsValue({ sectionId: undefined, departmentId: undefined, warehouseId: undefined });
                   }}
                   options={divisions.map((d) => ({ value: d.id, label: `${d.divisionCode ? `[${d.divisionCode}] ` : ''}${d.name}` }))}
                 />

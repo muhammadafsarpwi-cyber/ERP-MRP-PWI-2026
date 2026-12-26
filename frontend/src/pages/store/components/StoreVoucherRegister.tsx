@@ -200,9 +200,13 @@ export default function StoreVoucherRegister<T extends Header>({ kind, endpoint,
   const aggregate = useColumnVisibility('store.' + kind + '.summary', summaryColumns, { lockedKeys: ['code'] });
   const statusOptions = [...new Set(['ALL', 'DRAFT', 'POSTED', 'CANCELLED', ...(receipt ? [] : data.map(r => r.status))])];
   const options = (values: string[]) => [...new Set(values)].filter(v => v && v !== '—').sort().map(value => ({ value, label: value }));
+  const draftDivision = receipt ? draft.division : resolve(draft.division);
+  const scopedVouchers = data.filter(r => !draftDivision || (receipt ? r.division : r.divisionId) === draftDivision);
   const select = (key: 'store' | 'party' | 'division' | 'condition', placeholder: string, values: string[]) => (
     <Select allowClear showSearch optionFilterProp="label" placeholder={placeholder} aria-label={placeholder}
-      style={{ width: 174 }} options={options(values)} value={draft[key]} onChange={value => setDraft({ ...draft, [key]: value })} />
+      style={{ width: 174 }} options={options(values)} value={draft[key]} onChange={value => setDraft(key === 'division'
+        ? { ...draft, division: value, store: undefined, party: undefined }
+        : { ...draft, [key]: value })} />
   );
   return <>
     <PageHeader icon={receipt ? <InboxOutlined /> : <RollbackOutlined />} title={title}
@@ -215,9 +219,9 @@ export default function StoreVoucherRegister<T extends Header>({ kind, endpoint,
         {!receipt && <Select showSearch optionFilterProp="label" aria-label="Division" style={{ width: 214 }}
           popupMatchSelectWidth={false} disabled={!!only} value={resolve(draft.division) ?? ALL_DIVISIONS}
           options={only ? divisionOptions : [{ value: ALL_DIVISIONS, label: 'All Divisions' }, ...divisionOptions]}
-          onChange={division => setDraft({ ...draft, division })} />}
-        {select('store', 'Store', data.map(r => r.store))}
-        {select('party', partyLabel, data.map(r => r.party))}
+          onChange={division => setDraft({ ...draft, division, store: undefined, party: undefined })} />}
+        {select('store', 'Store', scopedVouchers.map(r => r.store))}
+        {select('party', partyLabel, scopedVouchers.map(r => r.party))}
         {receipt ? select('division', 'Division', data.map(r => r.division))
           : select('condition', 'Condition', data.flatMap(r => r.lines.map(l => l.condition)))}
         <DatePicker.RangePicker value={draft.dates || null} placeholder={['Start date', 'End date']}

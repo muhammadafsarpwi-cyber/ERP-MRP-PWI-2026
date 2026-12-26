@@ -323,8 +323,8 @@ export default function ReorderWorkbench({ viewSwitch, divisions, initialDivisio
               },
               {
                 key: 'storeId', label: 'Store', icon: <ShopOutlined />, allLabel: 'All Stores',
-                options: (draft) => stores.filter((s) => !s.divisionId || (draft.divisionId
-                  ? s.divisionId === draft.divisionId : divisions.some(d => d.id === s.divisionId)))
+                options: (draft) => stores.filter((s) => (draft.divisionId
+                  ? s.divisionId === draft.divisionId : !s.divisionId || divisions.some(d => d.id === s.divisionId)))
                   .map((s) => ({ value: s.id, label: `${s.storeName} · [${s.storeCode}]` })),
                 value: filters.storeId,
               },

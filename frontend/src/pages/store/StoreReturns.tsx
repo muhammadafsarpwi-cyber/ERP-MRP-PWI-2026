@@ -353,7 +353,7 @@ const StoreReturns: React.FC = () => {
                 optionFilterProp="label"
                 placeholder={entryDivision ? 'Select a store' : 'Select a division first'}
                 onChange={handleStoreChange}
-                disabled={!entryDivision} options={stores.filter(s => !s.divisionId || s.divisionId === entryDivision).map((s) => ({ value: s.id, label: nameCode(s.storeName, s.storeCode) }))}
+                disabled={!entryDivision} options={stores.filter(s => s.divisionId === entryDivision).map((s) => ({ value: s.id, label: nameCode(s.storeName, s.storeCode) }))}
               />
             </Form.Item>
             <Form.Item name="returnDate" label="Return date" className="sheet-required" rules={[{ required: true, message: 'Select the return date.' }]}>

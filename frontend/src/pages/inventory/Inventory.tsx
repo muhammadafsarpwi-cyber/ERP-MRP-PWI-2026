@@ -1,3 +1,5 @@
+import { optionsForDivision } from './divisionOptions';
+import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Typography, Card, Row, Col, Statistic, Alert, Button, Empty, Select, Input, Space, Tag, Tooltip } from 'antd';
 import {
@@ -105,6 +107,8 @@ interface WarehouseOption {
 const Inventory: React.FC = () => {
   const isDark = useThemeStore((state) => state.draft.mode === 'dark');
   const [summary, setSummary] = useState<StockBalance[]>([]);
+  const divisionFilter = useDivisionFilter();
+  const { divisionParam, ready } = divisionFilter;
   const [warehouses, setWarehouses] = useState<WarehouseOption[]>([]);
   const [selectedWarehouse, setSelectedWarehouse] = useState<string | undefined>(undefined);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -128,11 +132,14 @@ const Inventory: React.FC = () => {
       .catch((err) => console.error('Failed to load warehouses list:', err));
   }, []);
 
+  const latestSummary = React.useRef(0);
   const fetchSummary = useCallback(async (warehouseId?: string) => {
+    const id = ++latestSummary.current;
     setLoading(true);
     setError(null);
     try {
       const params: Record<string, any> = { limit: 1000 };
+      if (divisionParam) params.divisionId = divisionParam;
       if (warehouseId) params.warehouseId = warehouseId;
       const res = await apiService.get<{ data: StockBalance[]; total: number }>('/inventory/balances', params);
       const records = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
@@ -175,18 +182,19 @@ const Inventory: React.FC = () => {
         const codeB = (b.item?.itemCode || (b as any).itemCode || '').trim();
         return codeA.localeCompare(codeB, undefined, { numeric: true, sensitivity: 'base' });
       });
-      setSummary(aggregatedRecords);
+      if (id === latestSummary.current) setSummary(aggregatedRecords);
     } catch (err: any) {
+      if (id !== latestSummary.current) return;
       const msg = err?.response?.data?.message || err?.message || 'Failed to fetch inventory balances';
       setError(Array.isArray(msg) ? msg[0] : String(msg));
     } finally {
-      setLoading(false);
+      if (id === latestSummary.current) setLoading(false);
     }
-  }, []);
+  }, [divisionParam]);
 
   useEffect(() => {
-    fetchSummary(selectedWarehouse);
-  }, [fetchSummary, selectedWarehouse]);
+    if (ready) fetchSummary(selectedWarehouse);
+  }, [ready, fetchSummary, selectedWarehouse]);
 
   // Client-side text search filter with natural ascending sort
   const filteredBalances = useMemo(() => {
@@ -481,6 +489,7 @@ const Inventory: React.FC = () => {
         </div>
 
         <Space size={10} wrap align="center">
+          <DivisionFilterSelect filter={divisionFilter} onChange={() => { setSelectedWarehouse(undefined); setSummary([]); }} />
           <Select
             placeholder="Select Warehouse"
             allowClear
@@ -489,8 +498,8 @@ const Inventory: React.FC = () => {
             onChange={(val) => setSelectedWarehouse(val)}
             prefix={<DatabaseOutlined style={{ color: 'var(--theme-text-muted)' }} />}
             options={[
-              { label: '🏢 All Warehouses', value: '' },
-              ...warehouses.map((w) => ({
+              { label: 'All Warehouses', value: '' },
+              ...(ready ? optionsForDivision(warehouses, divisionParam) : []).map((w) => ({
                 label: `${w.warehouseCode} — ${w.name}${w.division?.name ? ` (${w.division.name})` : ''}`,
                 value: w.id,
               })),

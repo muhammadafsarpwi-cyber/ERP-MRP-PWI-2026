@@ -1,3 +1,4 @@
+import { optionsForDivision } from '../inventory/divisionOptions';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Card, Table, Button, Space, Modal, Form, Input, Select, Tag, App, DatePicker, Row, Col, Tabs, Drawer, Descriptions, Typography,
@@ -66,7 +67,9 @@ const MaterialReturnManagement: React.FC = () => {
   const [modalState, setModalState] = useState<{ open: boolean; edit: MaterialReturn | null }>({ open: false, edit: null });
   const [form] = Form.useForm();
   const [lineItems, setLineItems] = useState<StoreLineItem[]>([]);
-  const [stores, setStores] = useState<Array<{ id: string; code: string; name: string }>>([]);
+  const [stores, setStores] = useState<Array<{ id: string; code: string; name: string; divisionId?: string }>>([]);
+  const storeId = Form.useWatch('storeId', form);
+  const divisionId = stores.find(store => store.id === storeId)?.divisionId;
   const [storeMap, setStoreMap] = useState<Record<string, string>>({});
   const [departments, setDepartments] = useState<Array<{ id: string; name: string }>>([]);
 
@@ -315,13 +318,14 @@ const MaterialReturnManagement: React.FC = () => {
             <Col span={6}>
               <Form.Item name="storeId" label="Store" rules={[{ required: true }]}>
                 <Select showSearch optionFilterProp="label"
+                  onChange={() => form.setFieldValue('fromDepartmentId', undefined)}
                   options={stores.map((s) => ({ value: s.id, label: `${s.code} — ${s.name}` }))} />
               </Form.Item>
             </Col>
             <Col span={6}>
               <Form.Item name="fromDepartmentId" label="Return From Department">
                 <Select showSearch optionFilterProp="label" allowClear
-                  options={departments.map((d) => ({ value: d.id, label: d.name }))} />
+                  options={optionsForDivision(departments, divisionId).map((d) => ({ value: d.id, label: d.name }))} />
               </Form.Item>
             </Col>
           </Row>

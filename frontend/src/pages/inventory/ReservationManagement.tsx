@@ -1,3 +1,4 @@
+import { optionsForDivision } from './divisionOptions';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Button, Tag, Modal, Form, Input, Select, App,
@@ -54,12 +55,16 @@ const ReservationManagement: React.FC = () => {
   const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
 
   const [items, setItems] = useState<DropdownOption[]>([]);
-  const [warehouses, setWarehouses] = useState<DropdownOption[]>([]);
+  const [allWarehouses, setWarehouses] = useState<DropdownOption[]>([]);
   const [pageSize] = useState(20);
 
   // Division filter: one division's records at a time (All Divisions optional).
   const divisionFilter = useDivisionFilter();
   const { divisionParam, ready: divisionReady } = divisionFilter;
+  const warehouses = React.useMemo(
+    () => divisionReady ? optionsForDivision(allWarehouses, divisionParam) : [],
+    [allWarehouses, divisionParam, divisionReady],
+  );
 
   const fetchReservations = useCallback(async (pageNum: number = 1) => {
     setLoading(true);
@@ -228,7 +233,7 @@ const ReservationModal: React.FC<ReservationModalProps> = ({
       if (editingItem) {
         form.setFieldsValue({
           itemId: editingItem.itemId,
-          warehouseId: editingItem.warehouseId,
+          warehouseId: warehouses.find(w => w.id === editingItem.warehouseId)?.id,
           quantity: Number(editingItem.quantity),
           referenceType: editingItem.referenceType ?? '',
           referenceNumber: editingItem.referenceNumber ?? '',
@@ -239,7 +244,7 @@ const ReservationModal: React.FC<ReservationModalProps> = ({
         form.setFieldsValue({ quantity: 0, fulfilledQuantity: 0 });
       }
     }
-  }, [open, editingItem, form]);
+  }, [open, editingItem, form, warehouses]);
 
   const handleSubmit = async () => {
     try {

@@ -663,8 +663,8 @@ const ReplenishmentQueue: React.FC<LowStockViewProps> = ({ viewSwitch, divisions
               label: 'Store',
               icon: <ShopOutlined />,
               allLabel: 'All Stores',
-              options: draft => stores.filter(st => !st.divisionId || (draft.divisionId
-                ? st.divisionId === draft.divisionId : divisions.some(d => d.id === st.divisionId)))
+              options: draft => stores.filter(st => (draft.divisionId
+                ? st.divisionId === draft.divisionId : !st.divisionId || divisions.some(d => d.id === st.divisionId)))
                 .map((st) => ({ value: st.id, label: `${st.storeCode} - ${st.storeName}` })),
               value: storeId,
             },

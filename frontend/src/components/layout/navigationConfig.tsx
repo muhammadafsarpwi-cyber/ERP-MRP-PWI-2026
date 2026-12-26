@@ -398,6 +398,7 @@ export const NAV_ENTRIES: NavEntry[] = [
       { key: '/store/low-stock', label: 'Low Stock / Reorder', icon: WarningOutlined, color: 'orange', permissions: ['store.replenishment.view'] },
       { key: '/store/items', label: 'Store Items', icon: AppstoreOutlined, color: 'info', permissions: ['store.item.view'] },
       { key: '/store/stock-balance', label: 'Store Stock Balance', icon: DatabaseOutlined, color: 'info', permissions: ['store.stock_balance.view'] },
+      { key: '/store/stock-ledger', label: 'Store Stock Ledger', icon: DatabaseOutlined, color: 'indigo', permissions: ['store.ledger.view'] },
       { key: '/store/ledger', label: 'Store Item Ledger', icon: DatabaseOutlined, color: 'cyan', permissions: ['store.ledger.view'] },
       { key: '/store/tool-life-history', label: 'Machine Tooling & Belt', icon: ToolOutlined, color: 'info', permissions: ['store.view'] },
       { key: '/store/opening-stock', label: 'Opening Stock', icon: PlusOutlined, color: 'success', permissions: ['inventory.opening_stock.view'] },

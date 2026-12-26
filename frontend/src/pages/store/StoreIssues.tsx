@@ -771,7 +771,7 @@ const StoreIssues: React.FC = () => {
   // Filtered stores strictly based on active division
   const filteredStores = useMemo(() => {
     if (!activeDivisionId) return stores;
-    return stores.filter((s) => !s.divisionId || s.divisionId === activeDivisionId);
+    return stores.filter((s) => s.divisionId === activeDivisionId);
   }, [stores, activeDivisionId]);
 
   // Load operator & shift incharge suggestions for the selected department / machine (cached)
@@ -831,7 +831,7 @@ const StoreIssues: React.FC = () => {
     // Book / Slip No. and Machine start blank and are required, so no default is ever saved by accident.
     setSinNumberSynced(true);
     // Start in the default division, with a store of that division like any division change.
-    const startStore = startDivision ? stores.find((s) => !s.divisionId || s.divisionId === startDivision)?.id : undefined;
+    const startStore = startDivision ? stores.find((s) => s.divisionId === startDivision)?.id : undefined;
     form.setFieldsValue({
       divisionId: startDivision,
       storeId: startStore,
@@ -984,7 +984,7 @@ const StoreIssues: React.FC = () => {
     }
 
     // Align source store to the newly selected division
-    const matchingStores = divId ? stores.filter((s) => !s.divisionId || s.divisionId === divId) : stores;
+    const matchingStores = divId ? stores.filter((s) => s.divisionId === divId) : stores;
     if (selectedSourceStoreId && !matchingStores.some((s) => s.id === selectedSourceStoreId)) {
       if (matchingStores.length > 0) {
         setSelectedSourceStoreId(matchingStores[0].id);
@@ -2456,14 +2456,14 @@ const StoreIssues: React.FC = () => {
               value: filterDivisionId,
               required: !!onlyDivision,
               disabled: !!onlyDivision,
-              clears: ['destination'],
+              clears: ['destination', 'storeId'],
             },
             {
               key: 'destination',
               label: 'Department / Section',
               icon: <ApartmentOutlined />,
               allLabel: 'All Departments and Sections',
-              options: d => destinations.filter(o => !d.divisionId || !o.division || o.division === d.divisionId),
+              options: d => destinations.filter(o => !d.divisionId || o.division === d.divisionId),
               value: destination,
             },
             {
@@ -2471,7 +2471,8 @@ const StoreIssues: React.FC = () => {
               label: 'Source Store',
               icon: <ShopOutlined />,
               allLabel: 'All Source Stores',
-              options: stores.map(s => ({ value: s.id, label: storeMap[s.id] })),
+              options: d => stores.filter(s => !d.divisionId || s.divisionId === d.divisionId)
+                .map(s => ({ value: s.id, label: storeMap[s.id] })),
               value: filterStoreId,
             },
             ...(view === 'register' ? [{

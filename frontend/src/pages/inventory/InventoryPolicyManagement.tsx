@@ -277,6 +277,8 @@ const InventoryPolicyManagement: React.FC = () => {
   // Item auto-population state
   const [selectedItemDetail, setSelectedItemDetail] = useState<ItemDetail | null>(null);
   const [itemLoading, setItemLoading] = useState(false);
+  const policyDivision = filterDivision ?? selectedItemDetail?.division?.name;
+  const policyWarehouses = warehouses.filter(w => !policyDivision || w.division === policyDivision);
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
@@ -391,7 +393,7 @@ const InventoryPolicyManagement: React.FC = () => {
       ]);
       setCompanies(Array.isArray(companyRes?.data) ? companyRes.data.map((c: any) => ({ id: c.id, name: c.legalName || c.tradeName || c.companyCode || 'Unknown' })) : []);
       setItems(Array.isArray(itemRes?.data) ? itemRes.data.map((i: any) => ({ id: i.id, name: i.name || 'Unknown', code: i.itemCode, division: i.division?.name || i.divisionName, section: i.section?.name || i.sectionName, department: i.department?.name || i.departmentName })) : []);
-      setWarehouses(Array.isArray(warehouseRes?.data) ? warehouseRes.data.map((w: any) => ({ id: w.id, name: w.name || w.warehouseCode || 'Unknown' })) : []);
+      setWarehouses(Array.isArray(warehouseRes?.data) ? warehouseRes.data.map((w: any) => ({ id: w.id, division: w.division?.name || w.divisionName, name: w.name || w.warehouseCode || 'Unknown' })) : []);
       setLocations(Array.isArray(locationRes?.data) ? locationRes.data.map((l: any) => ({ id: l.id, name: l.name || l.locationCode || 'Unknown' })) : []);
     } catch (error: unknown) {
       const err = error as { response?: { data?: { message?: string | string[] } }; message?: string };
@@ -423,6 +425,7 @@ const InventoryPolicyManagement: React.FC = () => {
     try {
       const res = await apiService.get<{ data: ItemDetail }>(`/master-data/items/${itemId}`);
       const item = res.data;
+      if (form.getFieldValue('itemId') !== itemId) return;
       setSelectedItemDetail(item);
       const updates: Record<string, any> = {};
       if (item.companyId) updates.companyId = item.companyId;
@@ -435,12 +438,13 @@ const InventoryPolicyManagement: React.FC = () => {
   }, [form]);
 
   const handleItemChange = useCallback((itemId: string) => {
+    form.setFieldsValue({ warehouseId: undefined, preferredLocationId: undefined });
     if (itemId) {
       fetchItemDetail(itemId);
     } else {
       setSelectedItemDetail(null);
     }
-  }, [fetchItemDetail]);
+  }, [fetchItemDetail, form]);
 
   /* ─── Create / Edit handlers ─────────────────────────────────────── */
   const handleCreate = () => {
@@ -462,13 +466,15 @@ const InventoryPolicyManagement: React.FC = () => {
   };
 
   const handleEdit = (record: InventoryPolicy) => {
+    const division = filterDivision ?? record.divisionName;
+    const policyWarehouse = warehouses.find(w => w.id === record.warehouseId && (!division || w.division === division));
     setEditingItem(record);
     setSelectedItemDetail(null);
     form.setFieldsValue({
       companyId: record.companyId,
       itemId: record.itemId,
-      warehouseId: record.warehouseId,
-      preferredLocationId: record.preferredLocationId,
+      warehouseId: policyWarehouse?.id,
+      preferredLocationId: policyWarehouse ? record.preferredLocationId : undefined,
       minimumStock: Number(record.minimumStock),
       maximumStock: Number(record.maximumStock),
       reorderLevel: Number(record.reorderLevel),
@@ -1178,7 +1184,7 @@ const InventoryPolicyManagement: React.FC = () => {
               <Select
                 placeholder="All Divisions"
                 value={filterDivision}
-                onChange={(v) => { setFilterDivision(v); setFilterSection(undefined); setFilterDepartment(undefined); }}
+                onChange={(v) => { setFilterDivision(v); setFilterSection(undefined); setFilterDepartment(undefined); setFilterWarehouse(undefined); setFilterLocation(undefined); }}
                 allowClear
                 showSearch
                 optionFilterProp="label"
@@ -1410,7 +1416,7 @@ const InventoryPolicyManagement: React.FC = () => {
           <Row gutter={16}>
             <Col span={12}>
               <Form.Item name="warehouseId" label="Warehouse" rules={[{ required: true, message: 'Please select a warehouse' }]}>
-                <Select placeholder="Select warehouse" showSearch optionFilterProp="label" options={warehouses.map((w) => ({ value: w.id, label: w.name }))} />
+                <Select placeholder="Select warehouse" showSearch optionFilterProp="label" disabled={itemLoading} options={policyWarehouses.map((w) => ({ value: w.id, label: w.name }))} />
               </Form.Item>
             </Col>
             <Col span={12}>

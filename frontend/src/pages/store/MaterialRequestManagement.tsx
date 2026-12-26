@@ -1,3 +1,4 @@
+import { optionsForDivision } from '../inventory/divisionOptions';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Table, Button, Space, Tag, Modal, Form, Input, Select, DatePicker, App, Card,
@@ -151,10 +152,12 @@ const MaterialRequestManagement: React.FC = () => {
   }, [searchParams, setSearchParams, can, handleCreate]);
 
   const handleStoreChange = (storeId?: string) => {
+    form.setFieldValue('departmentId', undefined);
     const selected = stores.find((s) => s.id === storeId);
     if (selected) {
       setStoreOrg({ divisionId: selected.divisionId || undefined, sectionId: selected.sectionId || undefined });
-      if (selected.departmentId && isValidUUID(selected.departmentId)) {
+      if (selected.departmentId && isValidUUID(selected.departmentId)
+        && optionsForDivision(departments, selected.divisionId).some(d => d.id === selected.departmentId)) {
         form.setFieldsValue({ departmentId: selected.departmentId });
       }
     } else {
@@ -164,9 +167,12 @@ const MaterialRequestManagement: React.FC = () => {
 
   const handleEdit = async (record: MaterialRequest) => {
     form.resetFields();
-    setStoreOrg({});
+    const store = stores.find(s => s.id === record.storeId);
+    const divisionId = store?.divisionId ?? record.divisionId;
+    setStoreOrg({ divisionId, sectionId: store?.sectionId ?? record.sectionId });
     const sanitized = { ...record };
-    if (sanitized.departmentId && !isValidUUID(sanitized.departmentId)) {
+    if (sanitized.departmentId && (!isValidUUID(sanitized.departmentId)
+      || (departments.length > 0 && !optionsForDivision(departments, divisionId).some(d => d.id === sanitized.departmentId)))) {
       sanitized.departmentId = null;
     }
     if (sanitized.divisionId && !isValidUUID(sanitized.divisionId)) {
@@ -501,7 +507,7 @@ const MaterialRequestManagement: React.FC = () => {
                   showSearch
                   optionFilterProp="label"
                   allowClear
-                  options={departments.map((d) => ({ value: d.id, label: d.name }))}
+                  options={optionsForDivision(departments, storeOrg.divisionId).map((d) => ({ value: d.id, label: d.name }))}
                 />
               </Form.Item>
             </Col>

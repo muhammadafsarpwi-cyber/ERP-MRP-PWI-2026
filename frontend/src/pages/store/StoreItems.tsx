@@ -400,27 +400,20 @@ const StoreItems: React.FC = () => {
     return ids;
   }, [stores, departments]);
 
-  const availableSections = useMemo(() => {
-    return sections.filter((s) => {
-      if (selectedDivisionId && s.divisionId !== selectedDivisionId) return false;
-      const isStoreSection =
-        storeLinkedSectionIds.has(s.id) || s.name.toLowerCase().includes('store');
-      return isStoreSection;
-    });
-  }, [sections, selectedDivisionId, storeLinkedSectionIds]);
+  const storeSections = useMemo(() => sections.filter(s =>
+    storeLinkedSectionIds.has(s.id) || s.name.toLowerCase().includes('store')
+  ), [sections, storeLinkedSectionIds]);
 
-  const availableDepartments = useMemo(() => {
-    return departments.filter((d) => {
-      if (selectedDivisionId && d.divisionId !== selectedDivisionId) return false;
-      if (selectedSectionId) {
-        return d.sectionId === selectedSectionId;
-      }
-      const isStoreDept =
-        stores.some((st) => st.departmentId === d.id) ||
-        d.name.toLowerCase().includes('store');
-      return isStoreDept;
-    });
-  }, [departments, selectedDivisionId, selectedSectionId, stores]);
+  // Use the draft division while the user is still choosing filters.
+  const departmentsFor = React.useCallback((divisionId?: string, sectionId?: string) =>
+    departments.filter(d => {
+      if (divisionId && d.divisionId !== divisionId) return false;
+      if (sectionId) return d.sectionId === sectionId;
+      return stores.some(st => st.departmentId === d.id) || d.name.toLowerCase().includes('store');
+    }), [departments, stores]);
+
+  const availableDepartments = useMemo(() =>
+    departmentsFor(selectedDivisionId, selectedSectionId), [departmentsFor, selectedDivisionId, selectedSectionId]);
 
   // Auto-select Department when a Section is chosen and has exactly 1 matching department
   useEffect(() => {
@@ -435,7 +428,7 @@ const StoreItems: React.FC = () => {
   // Stores filtered by current hierarchy selection
   const matchingStores = useMemo(() => {
     return stores.filter((st) => {
-      if (selectedDivisionId && st.divisionId && st.divisionId !== selectedDivisionId) return false;
+      if (selectedDivisionId && st.divisionId !== selectedDivisionId) return false;
       if (selectedSectionId && st.sectionId && st.sectionId !== selectedSectionId) return false;
       if (selectedDepartmentId && st.departmentId && st.departmentId !== selectedDepartmentId) return false;
       return true;
@@ -479,7 +472,7 @@ const StoreItems: React.FC = () => {
 
     // Progressive live filter across all General Store items & warehouses
     const activeWhIds = stores
-      .filter((s) => !selectedDivisionId || !s.divisionId || s.divisionId === selectedDivisionId)
+      .filter((s) => !selectedDivisionId || s.divisionId === selectedDivisionId)
       .map((s) => s.warehouseId)
       .filter((id): id is string => Boolean(id));
 
@@ -1690,11 +1683,7 @@ const StoreItems: React.FC = () => {
               icon: <BranchesOutlined />,
               allLabel: 'All Store Sections',
               options: (d) =>
-                sections
-                  .filter((s) => {
-                    if (d.divisionId && s.divisionId && s.divisionId !== d.divisionId) return false;
-                    return availableSections.some((a) => a.id === s.id);
-                  })
+                storeSections.filter(s => !d.divisionId || s.divisionId === d.divisionId)
                   .map((s) => ({
                     value: s.id,
                     label: `${s.sectionCode ? `${s.sectionCode} - ` : ''}${s.name}`,
@@ -1709,12 +1698,7 @@ const StoreItems: React.FC = () => {
               icon: <BuildOutlined />,
               allLabel: 'All Store Departments',
               options: (d) =>
-                departments
-                  .filter((dp) => {
-                    if (d.divisionId && dp.divisionId && dp.divisionId !== d.divisionId) return false;
-                    if (d.sectionId && dp.sectionId && dp.sectionId !== d.sectionId) return false;
-                    return availableDepartments.some((a) => a.id === dp.id);
-                  })
+                departmentsFor(d.divisionId, d.sectionId)
                   .map((dp) => ({
                     value: dp.id,
                     label: `${dp.departmentCode ? `${dp.departmentCode} - ` : ''}${dp.name}`,

@@ -1,3 +1,4 @@
+import { optionsForDivision } from '../inventory/divisionOptions';
 import { inDivision } from '../../components/procurement/sheetDivision';
 import { EngineeringSheetModal } from '../../components/procurement/EngineeringSheetForm';
 import { ProcurementSheetFrame } from '../../components/procurement/ProcurementSheet';
@@ -360,7 +361,7 @@ const MaterialReceiptManagement: React.FC<{ onBack?: () => void }> = ({ onBack }
                 }} />
             </Form.Item>
             <Form.Item name="warehouseId" label="Warehouse" rules={[{ required: true }]}>
-              <Select disabled={!entryDivision} options={warehouses.filter(w => inDivision(w, entryDivision, scope)).map((w) => ({ value: w.id, label: `${w.warehouseCode} — ${w.name}` }))} />
+              <Select disabled={!entryDivision} options={optionsForDivision(warehouses, entryDivision).map((w) => ({ value: w.id, label: `${w.warehouseCode} — ${w.name}` }))} />
             </Form.Item>
             <Form.Item name="poId" label="Purchase Order (GRN reference)" rules={[{ required: true }]}>
               <Select

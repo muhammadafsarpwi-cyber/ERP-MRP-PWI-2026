@@ -1,3 +1,4 @@
+import { optionsForDivision } from './divisionOptions';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Button, Tag, Modal, Form, Input, Select, App, Row, Col,
@@ -51,12 +52,16 @@ const BatchManagement: React.FC = () => {
   const [filterStatus, setFilterStatus] = useState<string | undefined>(undefined);
 
   const [items, setItems] = useState<DropdownOption[]>([]);
-  const [warehouses, setWarehouses] = useState<DropdownOption[]>([]);
+  const [allWarehouses, setWarehouses] = useState<DropdownOption[]>([]);
   const [pageSize] = useState(20);
 
   // Division filter: one division's records at a time (All Divisions optional).
   const divisionFilter = useDivisionFilter();
   const { divisionParam, ready: divisionReady } = divisionFilter;
+  const warehouses = React.useMemo(
+    () => divisionReady ? optionsForDivision(allWarehouses, divisionParam) : [],
+    [allWarehouses, divisionParam, divisionReady],
+  );
 
   const fetchBatches = useCallback(async (pageNum: number = 1) => {
     setLoading(true);
@@ -285,7 +290,7 @@ const BatchModal: React.FC<BatchModalProps> = ({
         form.setFieldsValue({
           batchNumber: editingItem.batchNumber,
           itemId: editingItem.itemId,
-          warehouseId: editingItem.warehouseId,
+          warehouseId: warehouses.find(w => w.id === editingItem.warehouseId)?.id,
           status: editingItem.status,
         });
       } else {
@@ -293,7 +298,7 @@ const BatchModal: React.FC<BatchModalProps> = ({
         form.setFieldsValue({ status: 'ACTIVE' });
       }
     }
-  }, [open, editingItem, form]);
+  }, [open, editingItem, form, warehouses]);
 
   const handleSubmit = async () => {
     try {

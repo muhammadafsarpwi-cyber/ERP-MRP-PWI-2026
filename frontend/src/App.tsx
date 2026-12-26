@@ -441,6 +441,7 @@ const App: React.FC = () => {
                   <Route path="/store/adjustments" element={<StoreAdjustments />} />
                   <Route path="/store/opening-stock" element={<StoreOpeningStock />} />
                   <Route path="/store/stock-balance" element={<StoreStockBalance />} />
+                  <Route path="/store/stock-ledger" element={<PermissionRoute permissions={['store.ledger.view']}><StockLedgerView key="store" storeLedger /></PermissionRoute>} />
                   <Route path="/store/ledger" element={<StoreItemLedger />} />
                   <Route path="/store/tool-life-history" element={<MachineToolLifeHistory />} />
                   <Route path="/store/material-trace" element={<StoreItemLifecycle />} />

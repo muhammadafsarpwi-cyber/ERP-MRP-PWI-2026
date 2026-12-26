@@ -13,7 +13,9 @@ import {
   Space,
   Typography,
   App,
+  theme,
 } from 'antd';
+import { optionsForDivision } from './divisionOptions';
 import {
   DownloadOutlined,
   UploadOutlined,
@@ -39,6 +41,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import apiService from '../../services/api';
@@ -48,6 +51,8 @@ import { formatNumber } from '../../utils/numberFormat';
 import { ERPTable, DirectionTag, TableActions, ItemBadge } from '../../components/shared';
 
 const { Text } = Typography;
+dayjs.extend(utc);
+const inPakistan = (date?: string) => dayjs(date).utcOffset(300);
 const { RangePicker } = DatePicker;
 
 const TRANSACTION_TYPES = [
@@ -115,7 +120,18 @@ interface WarehouseOption {
   name: string;
 }
 
-const StockLedgerView: React.FC = () => {
+const STORE_TRANSACTIONS = [
+  ...TRANSACTION_TYPES,
+  ...['MATERIAL_ISSUE', 'RETURN_OUT', 'HOLDING_RETURN', 'PRODUCTION_REVERSAL', 'SALES_RETURN']
+    .map(value => ({ value, label: formatTxType(value) })),
+];
+
+const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = false }) => {
+  const { token } = theme.useToken();
+  const title = storeLedger ? 'Store Stock Ledger' : 'Stock Ledger';
+  const fileName = storeLedger ? 'store-stock-ledger' : 'stock-ledger';
+  const endpoint = storeLedger ? '/inventory/reports/store-ledger' : '/inventory/reports/ledger';
+  const requestId = React.useRef(0);
   const { message } = App.useApp();
 
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
@@ -131,8 +147,8 @@ const StockLedgerView: React.FC = () => {
   const [filterDirection, setFilterDirection] = useState<string | undefined>(undefined);
   // Default initial ledger load to weekly (Last 7 Days); pick dates/month or Clear Filters to widen
   const [dateRange, setDateRange] = useState<[any, any] | null>(() => [
-    dayjs().subtract(6, 'day'),
-    dayjs(),
+    inPakistan().subtract(6, 'day'),
+    inPakistan(),
   ]);
 
   // UI state
@@ -154,7 +170,7 @@ const StockLedgerView: React.FC = () => {
 
   const fetchWarehouses = async () => {
     try {
-      const res = await apiService.get<{ data: WarehouseOption[] }>('/warehouses', { limit: 100 });
+      const res = await apiService.get<{ data: WarehouseOption[] }>(storeLedger ? `${endpoint}/warehouses` : '/warehouses', { limit: 500 });
       setWarehouses(Array.isArray(res?.data) ? res.data : []);
     } catch {
       // ignore
@@ -165,7 +181,10 @@ const StockLedgerView: React.FC = () => {
   const divisionFilter = useDivisionFilter();
   const { divisionParam, ready: divisionReady } = divisionFilter;
 
+  const availableWarehouses = divisionReady ? optionsForDivision(warehouses, divisionParam) : [];
+
   const fetchEntries = useCallback(async (pageNum: number = 1, curPageSize: number = pageSize) => {
+    const id = ++requestId.current;
     setLoading(true);
     try {
       const params: any = { page: pageNum, limit: curPageSize };
@@ -174,18 +193,21 @@ const StockLedgerView: React.FC = () => {
       if (divisionParam) params.divisionId = divisionParam;
       if (filterTxType) params.transactionType = filterTxType;
       if (filterDirection) params.direction = filterDirection;
-      if (dateRange && dateRange[0]) params.dateFrom = dateRange[0].format('YYYY-MM-DD');
-      if (dateRange && dateRange[1]) params.dateTo = dateRange[1].format('YYYY-MM-DD');
-      const response = await apiService.get<{ data: LedgerEntry[]; total: number }>('/inventory/reports/ledger', params);
+      if (dateRange && dateRange[0]) params.dateFrom = `${dateRange[0].format('YYYY-MM-DD')}T00:00:00+05:00`;
+      if (dateRange && dateRange[1]) params.dateTo = `${dateRange[1].format('YYYY-MM-DD')}T23:59:59.999+05:00`;
+      const response = await apiService.get<{ data: LedgerEntry[]; total: number }>(endpoint, params);
+      if (id !== requestId.current) return;
       setEntries(response.data || []);
       setTotal(response.total || 0);
     } catch {
+      if (id !== requestId.current) return;
       setEntries([]);
       setTotal(0);
+      message.error('Could not load the stock ledger. Please try again.');
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  }, [search, filterWarehouse, divisionParam, filterTxType, filterDirection, dateRange, pageSize]);
+  }, [search, filterWarehouse, divisionParam, filterTxType, filterDirection, dateRange, pageSize, endpoint, message]);
 
   useEffect(() => {
     fetchWarehouses();
@@ -208,14 +230,10 @@ const StockLedgerView: React.FC = () => {
     setFilterDirection(undefined);
     setDateRange(null);
     setPage(1);
-    setTimeout(() => {
-      void fetchEntries(1, pageSize);
-    }, 0);
   };
 
   const handleRefresh = () => {
     void fetchEntries(page, pageSize);
-    message.success('Stock ledger refreshed');
   };
 
   // CSV Export
@@ -225,7 +243,7 @@ const StockLedgerView: React.FC = () => {
       return;
     }
     const headers = [
-      'Date & Time',
+      'Date & Time (PKT)',
       'Item Code',
       'Item Name',
       'Warehouse',
@@ -241,15 +259,15 @@ const StockLedgerView: React.FC = () => {
       'Notes',
     ];
     const rows = entries.map((e) => [
-      e.transactionDate ? dayjs(e.transactionDate).format('YYYY-MM-DD HH:mm:ss') : '',
+      e.transactionDate ? inPakistan(e.transactionDate).format('YYYY-MM-DD HH:mm:ss') : '',
       `"${(e.item?.itemCode || '').replace(/"/g, '""')}"`,
       `"${(e.item?.name || '').replace(/"/g, '""')}"`,
       `"${(e.warehouse?.name || '').replace(/"/g, '""')}"`,
       `"${(e.location?.name || '').replace(/"/g, '""')}"`,
       `"${formatTxType(e.transactionType).replace(/"/g, '""')}"`,
       `"${e.direction || ''}"`,
-      formatNumber(e.quantity, 2),
-      e.balanceAfter != null ? formatNumber(e.balanceAfter, 2) : '',
+      Number(e.quantity).toFixed(2),
+      e.balanceAfter != null ? Number(e.balanceAfter).toFixed(2) : '',
       `"${e.uom?.code || ''}"`,
       `"${(e.referenceNumber || '').replace(/"/g, '""')}"`,
       `"${formatTxType(e.referenceType || '').replace(/"/g, '""')}"`,
@@ -261,7 +279,7 @@ const StockLedgerView: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `stock-ledger-${dayjs().format('YYYY-MM-DD')}.csv`);
+    link.setAttribute('download', `${fileName}-${inPakistan().format('YYYY-MM-DD')}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -280,18 +298,18 @@ const StockLedgerView: React.FC = () => {
       const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
       doc.setFontSize(14);
       doc.setTextColor(33);
-      doc.text('Stock Ledger Report', 40, 36);
+      doc.text(`${title} Report`, 40, 36);
       doc.setFontSize(9);
       doc.setTextColor(120);
-      const dateStr = dayjs().format('DD MMM YYYY, HH:mm');
-      doc.text(`Generated: ${dateStr} · Total entries: ${total || entries.length}`, 40, 50);
+      const dateStr = inPakistan().format('DD MMM YYYY, HH:mm [PKT]');
+      doc.text(`Generated: ${dateStr} · Entries on this page: ${entries.length}`, 40, 50);
 
       const head = [
         ['Date & Time', 'Item Code', 'Item Name', 'Warehouse', 'Location', 'Type', 'Dir', 'Quantity', 'Balance', 'UOM', 'Reference']
       ];
 
       const body = entries.map((e) => [
-        e.transactionDate ? dayjs(e.transactionDate).format('YYYY-MM-DD HH:mm') : '—',
+        e.transactionDate ? inPakistan(e.transactionDate).format('YYYY-MM-DD HH:mm') : '—',
         e.item?.itemCode || '—',
         e.item?.name || '—',
         e.warehouse?.name || '—',
@@ -309,8 +327,8 @@ const StockLedgerView: React.FC = () => {
         body,
         startY: 60,
         styles: { fontSize: 8, cellPadding: 4 },
-        headStyles: { fillColor: [37, 99, 235], textColor: 255, fontStyle: 'bold' },
-        alternateRowStyles: { fillColor: [248, 250, 252] },
+        headStyles: { fillColor: token.colorPrimary, textColor: 255, fontStyle: 'bold' },
+        alternateRowStyles: { fillColor: token.colorPrimaryBg },
       });
 
       const pageCount = (doc as any).internal.getNumberOfPages();
@@ -325,7 +343,7 @@ const StockLedgerView: React.FC = () => {
           { align: 'right' }
         );
       }
-      doc.save(`stock-ledger-${dayjs().format('YYYY-MM-DD')}.pdf`);
+      doc.save(`${fileName}-${inPakistan().format('YYYY-MM-DD')}.pdf`);
       message.success(`Exported ${entries.length} ledger entries to PDF`);
     } catch (err: any) {
       message.error(err?.message || 'PDF export failed');
@@ -341,18 +359,18 @@ const StockLedgerView: React.FC = () => {
       return;
     }
     const rowHtml = entries.map((e) => {
-      const dateFormatted = e.transactionDate ? dayjs(e.transactionDate).format('YYYY-MM-DD HH:mm') : '—';
+      const dateFormatted = e.transactionDate ? inPakistan(e.transactionDate).format('YYYY-MM-DD HH:mm') : '—';
       const itemName = e.item?.name || e.item?.itemCode || '—';
       const itemCode = e.item?.itemCode || '—';
       const whName = e.warehouse?.name || '—';
       const typeStr = formatTxType(e.transactionType);
       const isDirIn = String(e.direction).toUpperCase() === 'IN';
-      const dirColor = isDirIn ? '#15803d' : '#b91c1c';
+      const dirColor = isDirIn ? token.colorSuccess : token.colorError;
       const refStr = e.referenceNumber || e.referenceType || '—';
 
       return `<tr>
         <td>${dateFormatted}</td>
-        <td><strong>${itemCode.replace(/[<>&]/g, '')}</strong><br/><span style="color:#64748b;font-size:10.5px;">${itemName.replace(/[<>&]/g, '')}</span></td>
+        <td><strong>${itemCode.replace(/[<>&]/g, '')}</strong><br/><span style="color:${token.colorTextSecondary};font-size:10.5px;">${itemName.replace(/[<>&]/g, '')}</span></td>
         <td>${whName.replace(/[<>&]/g, '')}</td>
         <td>${typeStr}</td>
         <td style="color:${dirColor}; font-weight:600;">${isDirIn ? '↑ IN' : '↓ OUT'}</td>
@@ -365,15 +383,15 @@ const StockLedgerView: React.FC = () => {
     const html = `<!doctype html>
     <html>
     <head>
-      <title>Stock Ledger Report</title>
+      <title>${title} Report</title>
       <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 20px; color: #0f172a; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 20px; color: ${token.colorText}; }
         h1 { font-size: 18px; margin: 0 0 4px 0; }
-        p { font-size: 11px; color: #64748b; margin: 0 0 14px 0; }
+        p { font-size: 11px; color: ${token.colorTextSecondary}; margin: 0 0 14px 0; }
         table { border-collapse: collapse; width: 100%; font-size: 11px; }
-        th, td { border: 1px solid #cbd5e1; padding: 5px 8px; text-align: left; }
-        th { background: #f1f5f9; font-weight: 600; color: #334155; }
-        tbody tr:nth-child(even) { background: #f8fafc; }
+        th, td { border: 1px solid ${token.colorBorder}; padding: 5px 8px; text-align: left; }
+        th { background: ${token.colorFillSecondary}; font-weight: 600; color: ${token.colorText}; }
+        tbody tr:nth-child(even) { background: ${token.colorFillAlter}; }
         @media print {
           @page { size: landscape; margin: 10mm; }
           body { margin: 0; }
@@ -381,8 +399,8 @@ const StockLedgerView: React.FC = () => {
       </style>
     </head>
     <body>
-      <h1>Stock Ledger Report</h1>
-      <p>Generated on ${dayjs().format('DD MMM YYYY, HH:mm')} · ${entries.length} record(s)</p>
+      <h1>${title} Report</h1>
+      <p>Generated on ${inPakistan().format('DD MMM YYYY, HH:mm [PKT]')} · ${entries.length} record(s)</p>
       <table>
         <thead>
           <tr>
@@ -419,7 +437,7 @@ const StockLedgerView: React.FC = () => {
     {
       title: (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <CalendarOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+          <CalendarOutlined style={{ color: token.colorPrimary }} />
           <span>Date & Time</span>
         </span>
       ),
@@ -427,12 +445,12 @@ const StockLedgerView: React.FC = () => {
       key: 'transactionDate',
       width: 125,
       render: (v: string) => {
-        if (!v) return <span style={{ color: 'var(--theme-text-muted)' }}>—</span>;
-        const d = dayjs(v);
+        if (!v) return <span style={{ color: token.colorTextSecondary }}>—</span>;
+        const d = inPakistan(v);
         return (
           <div style={{ whiteSpace: 'nowrap', lineHeight: 1.3 }}>
             <div style={{ fontWeight: 500, fontSize: 12 }}>{d.format('DD MMM YYYY')}</div>
-            <div style={{ fontSize: 10.5, color: 'var(--theme-text-muted)' }}>
+            <div style={{ fontSize: 10.5, color: token.colorTextSecondary }}>
               {d.format('HH:mm:ss')}
             </div>
           </div>
@@ -442,14 +460,14 @@ const StockLedgerView: React.FC = () => {
     {
       title: (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <AppstoreOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+          <AppstoreOutlined style={{ color: token.colorPrimary }} />
           <span>Item / Product</span>
         </span>
       ),
       key: 'item',
       width: 195,
       render: (_, r) => {
-        if (!r.item) return <span style={{ color: 'var(--theme-text-muted)' }}>—</span>;
+        if (!r.item) return <span style={{ color: token.colorTextSecondary }}>—</span>;
         const itemName = r.item.name || r.item.itemCode;
         const itemCode = r.item.itemCode;
         const hasDiffCode = itemCode && itemName && itemCode !== itemName;
@@ -460,7 +478,7 @@ const StockLedgerView: React.FC = () => {
               <div
                 style={{
                   fontSize: 10.5,
-                  color: 'var(--theme-text-muted, #64748b)',
+                  color: token.colorTextSecondary,
                   marginLeft: 14,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
@@ -478,21 +496,21 @@ const StockLedgerView: React.FC = () => {
     {
       title: (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <HomeOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+          <HomeOutlined style={{ color: token.colorPrimary }} />
           <span>Warehouse</span>
         </span>
       ),
       key: 'warehouse',
       width: 135,
       render: (_, r) => {
-        if (!r.warehouse) return <span style={{ color: 'var(--theme-text-muted)' }}>—</span>;
+        if (!r.warehouse) return <span style={{ color: token.colorTextSecondary }}>—</span>;
         return (
           <div style={{ lineHeight: 1.3 }}>
             <div style={{ fontWeight: 500, fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={r.warehouse.name}>
               {r.warehouse.name}
             </div>
             {r.location?.name && (
-              <div style={{ fontSize: 10.5, color: 'var(--theme-text-muted)', whiteSpace: 'nowrap' }}>
+              <div style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'nowrap' }}>
                 Loc: {r.location.name}
               </div>
             )}
@@ -503,7 +521,7 @@ const StockLedgerView: React.FC = () => {
     {
       title: (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <TagOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+          <TagOutlined style={{ color: token.colorPrimary }} />
           <span>Transaction</span>
         </span>
       ),
@@ -524,7 +542,7 @@ const StockLedgerView: React.FC = () => {
     {
       title: (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <CalculatorOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+          <CalculatorOutlined style={{ color: token.colorPrimary }} />
           <span>Quantity</span>
         </span>
       ),
@@ -541,7 +559,7 @@ const StockLedgerView: React.FC = () => {
               fontWeight: 600,
               fontFamily: "'SF Mono', 'Cascadia Code', monospace",
               fontSize: 12.5,
-              color: isOut ? '#e11d48' : '#059669',
+              color: isOut ? token.colorError : token.colorSuccess,
               whiteSpace: 'nowrap',
             }}
           >
@@ -553,7 +571,7 @@ const StockLedgerView: React.FC = () => {
     {
       title: (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <DatabaseOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+          <DatabaseOutlined style={{ color: token.colorPrimary }} />
           <span>Balance</span>
         </span>
       ),
@@ -562,7 +580,7 @@ const StockLedgerView: React.FC = () => {
       align: 'right',
       render: (_, r) => {
         if (r.balanceAfter === undefined || r.balanceAfter === null) {
-          return <span style={{ color: 'var(--theme-text-muted)' }}>—</span>;
+          return <span style={{ color: token.colorTextSecondary }}>—</span>;
         }
         const bal = Number(r.balanceAfter);
         const isNeg = bal < 0;
@@ -572,7 +590,7 @@ const StockLedgerView: React.FC = () => {
               fontWeight: 700,
               fontFamily: "'SF Mono', 'Cascadia Code', monospace",
               fontSize: 12.5,
-              color: isNeg ? '#dc2626' : 'var(--theme-text, #0f172a)',
+              color: isNeg ? token.colorError : token.colorText,
               whiteSpace: 'nowrap',
             }}
           >
@@ -584,7 +602,7 @@ const StockLedgerView: React.FC = () => {
     {
       title: (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <DeploymentUnitOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+          <DeploymentUnitOutlined style={{ color: token.colorPrimary }} />
           <span>UOM</span>
         </span>
       ),
@@ -601,7 +619,7 @@ const StockLedgerView: React.FC = () => {
     {
       title: (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <FileTextOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+          <FileTextOutlined style={{ color: token.colorPrimary }} />
           <span>Reference</span>
         </span>
       ),
@@ -624,14 +642,14 @@ const StockLedgerView: React.FC = () => {
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
-                  color: refNum ? 'var(--theme-text)' : 'var(--theme-text-muted, #64748b)',
+                  color: refNum ? token.colorText : token.colorTextSecondary,
                 }}
               >
                 {displayRef}
               </div>
             </Tooltip>
             {refNum && refType && (
-              <div style={{ fontSize: 10.5, color: 'var(--theme-text-muted)', whiteSpace: 'nowrap' }}>
+              <div style={{ fontSize: 10.5, color: token.colorTextSecondary, whiteSpace: 'nowrap' }}>
                 {refType}
               </div>
             )}
@@ -642,7 +660,7 @@ const StockLedgerView: React.FC = () => {
     {
       title: (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <CommentOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+          <CommentOutlined style={{ color: token.colorPrimary }} />
           <span>Notes</span>
         </span>
       ),
@@ -653,7 +671,7 @@ const StockLedgerView: React.FC = () => {
       responsive: ['lg'],
       render: (v: string) => (
         <Tooltip title={v || undefined}>
-          <span style={{ color: v ? 'var(--theme-text)' : 'var(--theme-text-muted)', fontSize: 11.5 }}>
+          <span style={{ color: v ? token.colorText : token.colorTextSecondary, fontSize: 11.5 }}>
             {v || '—'}
           </span>
         </Tooltip>
@@ -662,7 +680,7 @@ const StockLedgerView: React.FC = () => {
     {
       title: (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <SettingOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+          <SettingOutlined style={{ color: token.colorPrimary }} />
           <span>Actions</span>
         </span>
       ),
@@ -686,53 +704,53 @@ const StockLedgerView: React.FC = () => {
   ];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: token.marginLG, fontVariantNumeric: 'tabular-nums' }}>
       {/* ── Single Main Page Header Meta with Actions ───────────────── */}
       <PageHeader
         icon={<DatabaseOutlined />}
-        title="Stock Ledger"
-        subtitle="Real-time material transactions, audit trail, and stock movements."
+        title={title}
+        subtitle={storeLedger ? 'Store items, consumables, spares and raw materials in general and raw material warehouses.' : 'Real-time material transactions, audit trail, and stock movements.'}
         extra={
           <>
             <Tag color="blue" style={{ borderRadius: 10, margin: 0, fontWeight: 500 }}>
               {total || 0} records
             </Tag>
 
-            <Tooltip title="Export current ledger records to CSV">
+            <Tooltip title="Export this page to CSV">
               <Button
                 icon={<DownloadOutlined />}
                 onClick={handleExport}
-                disabled={!entries.length}
+                disabled={loading || !entries.length}
               >
-                Export
+                CSV
               </Button>
             </Tooltip>
 
-            <Tooltip title="Batch import restricted for audit compliance">
+            {!storeLedger && <Tooltip title="Batch import restricted for audit compliance">
               <Button
                 icon={<UploadOutlined />}
                 onClick={() => setImportModalVisible(true)}
               >
                 Import
               </Button>
-            </Tooltip>
+            </Tooltip>}
 
-            <Tooltip title="Export current ledger records to PDF">
+            <Tooltip title="Export this page to PDF">
               <Button
                 icon={<FilePdfOutlined />}
                 onClick={exportPdf}
                 loading={pdfLoading}
-                disabled={!entries.length}
+                disabled={loading || !entries.length}
               >
                 PDF
               </Button>
             </Tooltip>
 
-            <Tooltip title="Print professional ledger view">
+            <Tooltip title="Print this page">
               <Button
                 icon={<PrinterOutlined />}
                 onClick={handlePrint}
-                disabled={!entries.length}
+                disabled={loading || !entries.length}
               >
                 Print
               </Button>
@@ -758,9 +776,16 @@ const StockLedgerView: React.FC = () => {
             className="erp-collapsible-filters__toggle"
             onClick={() => setFiltersCollapsed((prev) => !prev)}
             role="button"
+            aria-expanded={!filtersCollapsed}
             tabIndex={0}
+            onKeyDown={event => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                setFiltersCollapsed(prev => !prev);
+              }
+            }}
           >
-            <FilterOutlined style={{ color: 'var(--theme-primary, #2563eb)' }} />
+            <FilterOutlined style={{ color: token.colorPrimary }} />
             <span>Filters</span>
             {activeFilterCount > 0 && (
               <span className="erp-collapsible-filters__badge">
@@ -778,14 +803,19 @@ const StockLedgerView: React.FC = () => {
           </div>
 
           <Space size={8}>
-            <DivisionFilterSelect filter={divisionFilter} onChange={() => setPage(1)} />
+            <DivisionFilterSelect filter={divisionFilter} onChange={() => {
+              setFilterWarehouse(undefined);
+              setEntries([]);
+              setTotal(0);
+              setPage(1);
+            }} />
             {activeFilterCount > 0 && (
               <Button
                 type="text"
                 size="small"
                 icon={<ClearOutlined />}
                 onClick={handleResetFilters}
-                style={{ fontSize: 12, color: 'var(--theme-text-muted)' }}
+                style={{ fontSize: 12, color: token.colorTextSecondary }}
               >
                 Clear Filters
               </Button>
@@ -802,7 +832,7 @@ const StockLedgerView: React.FC = () => {
                 </Text>
                 <Input
                   placeholder="Search item, code, reference…"
-                  prefix={<SearchOutlined style={{ color: 'var(--theme-text-muted, #94a3b8)' }} />}
+                  prefix={<SearchOutlined style={{ color: token.colorTextSecondary }} />}
                   value={search}
                   onChange={(e) => {
                     setSearch(e.target.value);
@@ -825,7 +855,7 @@ const StockLedgerView: React.FC = () => {
                   allowClear
                   showSearch
                   optionFilterProp="label"
-                  options={warehouses.map((w) => ({ value: w.id, label: w.name }))}
+                  options={availableWarehouses.map((w) => ({ value: w.id, label: w.name }))}
                 />
               </Col>
 
@@ -839,7 +869,7 @@ const StockLedgerView: React.FC = () => {
                   onChange={(v) => { setFilterTxType(v); setPage(1); }}
                   style={{ width: '100%' }}
                   allowClear
-                  options={TRANSACTION_TYPES}
+                  options={storeLedger ? STORE_TRANSACTIONS : TRANSACTION_TYPES}
                 />
               </Col>
 
@@ -930,7 +960,7 @@ const StockLedgerView: React.FC = () => {
         {selectedEntry && (
           <Descriptions column={2} size="small" bordered style={{ marginTop: 12 }}>
             <Descriptions.Item label="Date & Time" span={2}>
-              {selectedEntry.transactionDate ? new Date(selectedEntry.transactionDate).toLocaleString() : '—'}
+              {selectedEntry.transactionDate ? inPakistan(selectedEntry.transactionDate).format('DD MMM YYYY, HH:mm:ss [PKT]') : '—'}
             </Descriptions.Item>
             <Descriptions.Item label="Item Code">
               <span style={{ fontWeight: 600 }}>{selectedEntry.item?.itemCode || '—'}</span>
@@ -952,7 +982,7 @@ const StockLedgerView: React.FC = () => {
               </span>
             </Descriptions.Item>
             <Descriptions.Item label="Balance After">
-              <span style={{ fontWeight: 700, color: 'var(--theme-primary, #2563eb)' }}>
+              <span style={{ fontWeight: 700, color: token.colorPrimary }}>
                 {selectedEntry.balanceAfter != null
                   ? `${formatNumber(selectedEntry.balanceAfter, 2)} ${selectedEntry.uom?.code || ''}`
                   : '—'}
@@ -995,7 +1025,7 @@ const StockLedgerView: React.FC = () => {
           <p style={{ margin: '0 0 10px 0' }}>
             Direct bulk file import into the Stock Ledger is strictly <strong>restricted</strong> to guarantee accounting traceability and immutable material audit compliance.
           </p>
-          <p style={{ margin: 0, color: 'var(--theme-text-muted, #64748b)', fontSize: 13 }}>
+          <p style={{ margin: 0, color: token.colorTextSecondary, fontSize: 13 }}>
             Stock ledger entries are automatically posted by authorized system transactions, including Goods Receiving, Production Consumption/Receipts, and Approved Stock Adjustments. Please use the appropriate inventory workflow to register movements.
           </p>
         </div>
