@@ -452,6 +452,7 @@ export const NAV_ENTRIES: NavEntry[] = [
     color: 'success',
     permissions: ['finance.account.view'],
     children: [
+      { key: '/finance', label: 'Director Overview', icon: DashboardOutlined, color: 'success', permissions: ['finance.account.view', 'finance.journal.view', 'finance.report.trial_balance'] },
       { key: '/finance/accounts', label: 'Chart of Accounts', icon: DatabaseOutlined, color: 'success', permissions: ['finance.account.view'] },
       { key: '/finance/journals', label: 'Vouchers & Journals', icon: EditOutlined, color: 'success', permissions: ['finance.journal.view'] },
       { key: '/finance/cash-bank', label: 'Cash & Bank Book', icon: WalletOutlined, color: 'success', permissions: ['finance.report.cash_bank_book'] },
@@ -543,7 +544,6 @@ const NAV_DETAIL_ALIASES: Record<string, string> = {
   '/production/entries/select': '/production/entries',
   '/production/fast-entry': '/production/entries',
   '/maintenance/preventive-maintenance': '/maintenance/pm-plans',
-  '/finance': '/finance/accounts',
   '/qc': '/qc/inspections',
   '/communication': '/communication/email-settings',
 };
@@ -603,7 +603,6 @@ const SECONDARY_ROUTE_ENTRIES: NavItem[] = [
   { key: '/store/scrap-disposals', label: 'Material Returns', icon: DeleteOutlined, color: 'info', permissions: ['store.return.view'] },
   { key: '/store/material-trace', label: 'Store Item Ledger', icon: HistoryOutlined, color: 'info', permissions: ['store.ledger.view', 'store.item.view'] },
   { key: '/notifications/preferences', label: 'Notification Settings', icon: SettingOutlined, color: 'warning', permissions: ['notifications.view'] },
-  { key: '/finance', label: 'Finance', icon: CalculatorOutlined, color: 'success', permissions: ['finance.account.view', 'finance.journal.view', 'finance.report.trial_balance'] },
   { key: '/finance/reports', label: 'Financial Reports', icon: BarChartOutlined, color: 'success', permissions: ['finance.report.trial_balance', 'finance.report.general_ledger', 'finance.report.cash_bank_book', 'finance.report.pl', 'finance.report.balance_sheet', 'finance.report.ar', 'finance.report.ap'] },
   { key: '/qc', label: 'Inspections', icon: CheckCircleOutlined, color: 'cyan', permissions: ['qc.inspection.view', 'qc.ncr.view', 'qc.capa.view'] },
 ];
