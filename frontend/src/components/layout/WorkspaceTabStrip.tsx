@@ -20,6 +20,11 @@ import { hasUnsavedChanges } from '../../store/unsavedChangesRegistry';
 import { resolveNavMeta } from './navigationConfig';
 import './workspaceTabStrip.css';
 
+// Restored transfer tabs can still carry the old Overview title.
+function workspaceTitle(tab: WorkspaceTab, meta: ReturnType<typeof resolveNavMeta>): string {
+  return meta?.key === '/inventory/transfers' ? meta.label : getWorkspaceTabDisplayTitle(tab);
+}
+
 export const WorkspaceTabStrip: React.FC = () => {
   const navigate = useNavigate();
   const tabs = useWorkspaceTabStore((state) => state.tabs);
@@ -223,7 +228,7 @@ export const WorkspaceTabStrip: React.FC = () => {
         const isActive = tab.id === activeTabId;
         const isSettingsTab = tab.id === '/settings' || (Boolean(tab.pathname) && tab.pathname.startsWith('/settings'));
         const navMeta = isSettingsTab ? null : resolveNavMeta(tab.pathname);
-        const displayTitle = getWorkspaceTabDisplayTitle(tab);
+        const displayTitle = workspaceTitle(tab, navMeta);
         const IconComponent = isSettingsTab ? SettingOutlined : (navMeta?.icon || (tab.id === '/dashboard' ? HomeOutlined : null));
 
         return {
@@ -290,7 +295,7 @@ export const WorkspaceTabStrip: React.FC = () => {
           const isActive = tab.id === activeTabId;
           const isSettingsTab = tab.id === '/settings' || (Boolean(tab.pathname) && tab.pathname.startsWith('/settings'));
           const navMeta = isSettingsTab ? null : resolveNavMeta(tab.pathname);
-          const displayTitle = getWorkspaceTabDisplayTitle(tab);
+          const displayTitle = workspaceTitle(tab, navMeta);
           const IconComponent = isSettingsTab ? SettingOutlined : (navMeta?.icon || (tab.id === '/dashboard' ? HomeOutlined : null));
 
           return (

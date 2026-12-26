@@ -797,7 +797,10 @@ export function resolveNavActiveKeys(path: string, search = ''): ResolvedNavKeys
  */
 export function resolveNavMeta(path: string, search = ''): ResolvedNavMeta | null {
   const combined = search ? `${path}?${search.replace(/^\?/, '')}` : path;
-  const item = findNavEntry(combined);
+  // Transfers share the Overview sidebar selection, but have their own workspace title.
+  const item = /^\/inventory\/(?:stock-)?transfers(?:\/pending-approval)?\/?(?:[?#]|$)/.test(path)
+    ? getNavItemByKey('/inventory/transfers')
+    : findNavEntry(combined);
   if (!item) return null;
   return {
     key: item.key,
