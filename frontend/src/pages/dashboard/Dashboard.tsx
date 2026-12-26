@@ -302,6 +302,32 @@ const AchievementCard: React.FC<{ data: ProductionSummary | null; loading: boole
   );
 };
 
+/** Measure the stationary wrapper so the button's tilt cannot shift its own centre. */
+function KpiHover({ children }: React.PropsWithChildren) {
+  const frame = useRef(0);
+  const motion = useMemo(() => window.matchMedia?.('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)'), []);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+
+  const track = (event: React.PointerEvent<HTMLDivElement>) => {
+    const { target, pointerType, clientX, clientY } = event;
+    if (!motion?.matches || pointerType === 'touch' || !(target instanceof Element)) return;
+    const item = target.closest<HTMLElement>('.dh-kpis > [role="listitem"]');
+    cancelAnimationFrame(frame.current);
+    if (!item) return;
+    frame.current = requestAnimationFrame(() => {
+      const rect = item.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const x = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+      const y = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+      item.style.setProperty('--kpi-x', `${x * 100}%`);
+      item.style.setProperty('--kpi-y', `${y * 100}%`);
+      item.style.setProperty('--kpi-pitch', `${(0.5 - y) * 9}deg`);
+      item.style.setProperty('--kpi-yaw', `${(x - 0.5) * 11}deg`);
+    });
+  };
+  return <div className="dh-kpi-hover" onPointerMove={track}>{children}</div>;
+}
+
 const DashboardContent: React.FC = () => {
   const navigate = useNavigate();
   const { message } = App.useApp();
@@ -777,15 +803,17 @@ const DashboardContent: React.FC = () => {
       />
 
       {/* ━━━ KPI SUMMARY ROW ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <AnimatedKpiStrip
-        kpis={execKpis}
-        summary={summary}
-        trend={trend}
-        loading={loading}
-        dateRangePreset={dateRangePreset}
-        divisionLabel={activeDivision?.name}
-        nav={navigate}
-      />
+      <KpiHover>
+        <AnimatedKpiStrip
+          kpis={execKpis}
+          summary={summary}
+          trend={trend}
+          loading={loading}
+          dateRangePreset={dateRangePreset}
+          divisionLabel={activeDivision?.name}
+          nav={navigate}
+        />
+      </KpiHover>
 
       <div className="dh-command-row">
         <DepartmentPerformance
