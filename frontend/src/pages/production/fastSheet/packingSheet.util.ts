@@ -5,6 +5,9 @@ import {
 import { PCS_PER_GROSS, computeLockedPackingTarget } from '../packing/packingTargetConfig';
 import { nameCode } from '../../../components/sales/SheetGuide';
 import type { Choice, Hours } from './fastSheet.util';
+import {
+  rejectIssues, rejectPayload, rejectRemarks, rejectSummary, rejectTotals, rejectedKg, rejectedPieces, type Reject, type RejectPart,
+} from './packReject.util';
 
 /*
  * Spoke Packing on the sheet. Carton sizes, weights, shift target, stores and
@@ -71,6 +74,7 @@ export interface PackingData {
 }
 
 export type PartKind = 'INNER' | 'OUTER' | 'NIPPLE' | 'OTHER';
+export const PART_NAMES: Record<PartKind, string> = { INNER: 'Inner spokes', OUTER: 'Outer spokes', NIPPLE: 'Nipples', OTHER: 'Other part' };
 /** A component of the active BOM. Quantities are in its base unit, the one its stock is kept in. */
 export interface PackPart {
   id: string;
@@ -128,10 +132,14 @@ export interface BomLine {
 }
 
 /** The API tells the parts apart by the same words. */
-function kindOf(code: string, name: string): PartKind {
+export function partKind(code: string, name: string): PartKind {
   const has = (inCode: string, inName: string) => code.toLowerCase().includes(inCode) || name.toLowerCase().includes(inName);
   return has('np', 'nipple') ? 'NIPPLE' : has('inn', 'inner') ? 'INNER' : has('out', 'outer') ? 'OUTER' : 'OTHER';
 }
+
+/** Cartons, bags and labels are packed with, not rejected as a part. */
+export const isPackaging = (code: string, name: string) =>
+  partKind(code, name) === 'OTHER' && /carton|poly|\bbags?\b|\bbox(es)?\b|label|sticker|\btapes?\b|wrap/i.test(`${code} ${name}`);
 
 /** A line of a packing BOM is for one carton. It can be in another unit than the stock of its part, which only the unit list tells. */
 export function partOf(line: BomLine, { stores, units }: Pick<PackingData, 'stores' | 'units'>): Omit<PackPart, 'available'> {
@@ -139,7 +147,7 @@ export function partOf(line: BomLine, { stores, units }: Pick<PackingData, 'stor
   const name = line.item?.name ?? '';
   const lineUnit = (line.uom?.code ?? 'PCS').toUpperCase();
   const unit = (units[line.item?.baseUomId ?? ''] ?? lineUnit).toUpperCase();
-  const kind = kindOf(code, name);
+  const kind = partKind(code, name);
   const from = PIECES_PER_UNIT[lineUnit];
   const to = PIECES_PER_UNIT[unit];
   return {
@@ -191,6 +199,8 @@ export interface Pack {
   mode: PackingMode;
   style?: string;
   cartons: number | null;
+  /** Rejected parts. They leave the stock on top of what the cartons take. */
+  rejects: Reject[];
   posted?: { id: string; entryNumber: string | null; batchNo: string; downtimeMinutes: number };
 }
 
@@ -200,6 +210,8 @@ export interface PartUse extends PackPart {
   /** What this batch takes, and what the other open batches of the sheet take of the same part. */
   needed: number;
   other: number;
+  /** Rejected by this batch, in the same unit. */
+  rejected: number;
   /** Cartons its stock is good for after the other open batches. Undefined when the mode leaves the part out. */
   cartons?: number;
 }
@@ -212,6 +224,8 @@ export interface PackView {
   pieces: number;
   gross: number;
   weightKg: number;
+  rejectedPcs: number;
+  rejectedKg: number;
   parts: PartUse[];
   /** The part that runs out first. */
   tightest?: PartUse;
@@ -238,8 +252,14 @@ const SHARES: Partial<Record<PackingMode, Partial<Record<PartKind, number>>>> = 
   WITHOUT_NIPPLE: { NIPPLE: 0 },
 };
 const shareOf = (part: PackPart, mode: PackingMode) => SHARES[mode]?.[part.kind] ?? 1;
-const roomFor = (part: PartUse) => (part.available - part.other) / (part.perCarton * part.share);
+const roomFor = (part: PartUse) => (part.available - part.other - part.rejected) / (part.perCarton * part.share);
 const cartonsFor = (part: PartUse) => (part.share && part.perCarton > 0 ? Math.max(0, Math.floor(roomFor(part) + 1e-6)) : undefined);
+
+/** The parts a batch can reject: those its packing mode takes from stock. */
+export const rejectParts = (parts: PartUse[]): RejectPart[] => parts.filter((p) => p.share && !isPackaging(p.code, p.name)).map((p) => ({
+  id: p.id, code: p.code, name: p.name, label: PART_NAMES[p.kind], pieceWeightKg: p.pieceWeightKg, warehouseId: p.store.id,
+  maxPieces: p.unit !== 'KG' ? p.needed * p.piecesPerUnit : p.pieceWeightKg ? p.needed / p.pieceWeightKg : undefined,
+}));
 
 /** Every batch with its figures. Posted ones keep theirs, but their parts have already left the stock. */
 export function viewPacks(packs: Pack[], data: PackingData | null, details: PackDetails): PackView[] {
@@ -250,13 +270,19 @@ export function viewPacks(packs: Pack[], data: PackingData | null, details: Pack
     const cartons = pack.cartons ?? 0;
     const piecesPerCarton = item ? getItemPackagingFactors(item.itemCode, item.name, item.packagingSize).pcsPerCarton : 0;
     const pieces = Math.round(cartons * piecesPerCarton);
+    const rejects = rejectTotals(pack.rejects);
     const parts = (found?.parts ?? []).map((part) => {
       const share = shareOf(part, pack.mode);
-      return { ...part, share, needed: round(part.perCarton * share * cartons, 4), other: 0 };
+      const lost = share ? rejects.find((r) => r.part === part.code)?.pieces ?? 0 : 0;
+      return {
+        ...part, share, needed: round(part.perCarton * share * cartons, 4), other: 0,
+        rejected: round(part.unit === 'KG' ? lost * part.pieceWeightKg : lost / part.piecesPerUnit, 4),
+      };
     });
     const partsKg = round(parts.reduce((sum, p) => sum + Math.round(p.needed * p.piecesPerUnit) * p.pieceWeightKg, 0), 1);
     return {
       pack, item, detail, piecesPerCarton, pieces, parts,
+      rejectedPcs: rejectedPieces(pack.rejects), rejectedKg: rejectedKg(pack.rejects, rejectParts(parts)),
       gross: round(pieces / PCS_PER_GROSS, 2),
       weightKg: partsKg || (item && cartons ? computeFgBatchWeightKg(item.itemCode, item.name, cartons, pack.mode === 'WITHOUT_NIPPLE') : 0),
       order: found?.orders.find((o) => o.orderNumber === pack.soc && customerOf(o) === pack.customer),
@@ -265,7 +291,7 @@ export function viewPacks(packs: Pack[], data: PackingData | null, details: Pack
   return drafts.map((view) => {
     const others = drafts.filter((v) => v.pack.key !== view.pack.key && !v.pack.posted);
     const parts = view.parts.map((part) => {
-      const other = round(others.flatMap((v) => v.parts).reduce((sum, p) => (p.id === part.id && p.store.id === part.store.id ? sum + p.needed : sum), 0), 4);
+      const other = round(others.flatMap((v) => v.parts).reduce((sum, p) => (p.id === part.id && p.store.id === part.store.id ? sum + p.needed + p.rejected : sum), 0), 4);
       return { ...part, other, cartons: cartonsFor({ ...part, other }) };
     });
     const [tightest] = parts.filter((p) => p.share && p.perCarton > 0).sort((a, b) => roomFor(a) - roomFor(b));
@@ -332,14 +358,15 @@ export function packIssues(view: PackView): string[] {
   if (setup) return [setup];
   const { pack, order, orderCartons, orderGross } = view;
   if (!pack.cartons) return ['Enter the cartons.'];
-  const issues = view.parts.filter((p) => p.needed > 0 && round(p.available - p.other - p.needed, 4) < 0).map((p) => (
-    `${nameCode(p.name, p.code)}: ${p.other > 0 ? 'these batches together need' : 'this batch needs'} ${formatNumber(p.needed + p.other)} ${p.unit}, `
+  const rejection = rejectIssues(pack.rejects, rejectParts(view.parts), view.pieces);
+  const issues = view.parts.filter((p) => p.needed > 0 && round(p.available - p.other - p.needed - p.rejected, 4) < 0).map((p) => (
+    `${nameCode(p.name, p.code)}: ${p.other > 0 ? 'these batches together need' : 'this batch needs'} ${formatNumber(p.needed + p.rejected + p.other)} ${p.unit}${p.rejected > 0 ? ' with the rejection' : ''}, `
     + `${p.store.name} has ${formatNumber(p.available)} ${p.unit}.${p.kind === 'NIPPLE' ? ' Receive nipples or pack Without Nipple.' : ''}`
   ));
   if (order && pack.cartons > orderCartons) {
     issues.push(`${order.orderNumber} needs only ${formatNumber(orderCartons)} CTN (${formatNumber(orderGross)} GRS) more of this item.`);
   }
-  return issues;
+  return [...issues, ...rejection];
 }
 
 /** Each unit has its own total: cartons, gross, pieces and KG are never added together. */
@@ -350,6 +377,8 @@ export function packTotals(views: PackView[]) {
     gross: round(pieces / PCS_PER_GROSS, 2),
     cartons: views.reduce((sum, v) => sum + (v.pack.cartons ?? 0), 0),
     weightKg: round(views.reduce((sum, v) => sum + v.weightKg, 0), 1),
+    rejectedPcs: views.reduce((sum, v) => sum + v.rejectedPcs, 0),
+    rejectedKg: round(views.reduce((sum, v) => sum + v.rejectedKg, 0), 3),
   };
 }
 
@@ -373,7 +402,8 @@ export interface PackRun {
 
 /** Body of POST /production/entries for one batch. Consumption is worked out by the API from the BOM and the cartons in the remarks. */
 export function packPayload(view: PackView, run: PackRun, stores: PackStores, batchNo: string, downtimeMinutes: number) {
-  const { pack, item, parts, pieces, gross, weightKg } = view;
+  const { pack, item, parts, pieces, gross, weightKg, rejectedPcs } = view;
+  const rejectable = rejectParts(parts);
   const { mode } = pack;
   const soc = pack.customer === SAFETY_STOCK ? SAFETY_SOC : pack.soc!;
   const nipple = parts.find((p) => p.kind === 'NIPPLE');
@@ -384,7 +414,7 @@ export function packPayload(view: PackView, run: PackRun, stores: PackStores, ba
     uomId: run.uomId,
     targetQuantity: computeLockedPackingTarget(run.overtimeHours).totalPcs,
     actualQuantity: pieces,
-    scrapQuantity: 0,
+    scrapQuantity: rejectedPcs,
     runningHours: round((run.hours.shift - downtimeMinutes) / 60, 2),
     packingMode: mode,
   };
@@ -414,13 +444,14 @@ export function packPayload(view: PackView, run: PackRun, stores: PackStores, ba
     warehouseId: stores.finished.id,
     rawMaterialWarehouseId: stores.spokes.id,
     componentWarehouses: parts.filter((p) => p.share).map((p) => ({ itemId: p.id, warehouseId: p.store.id })),
-    componentRejections: [],
+    componentRejections: rejectPayload(pack.rejects, rejectable),
     remarks: `[HAND PACKING] Batch: ${batchNo} | Division: ${run.division.name} | DivCode: ${run.division.divisionCode} | SOC: ${soc} | Customer: ${pack.customer}`
       + ` | Style: ${pack.style} | Line: ${STATION} | OT: ${run.overtimeHours}h | Cartons: ${pack.cartons} (${gross} Gross / ${pieces} PCS)`
-      + ` | Weight: ${weightKg} KG | SpokePackingMode: ${mode}${pending ? '' : ` | Packing: ${packingText(pack)}`}${nipple ? ` | NippleCode: ${nipple.code}` : ''}${pending}${single}`,
+      + ` | Weight: ${weightKg} KG | SpokePackingMode: ${mode}${pending ? '' : ` | Packing: ${packingText(pack)}`}${nipple ? ` | NippleCode: ${nipple.code}` : ''}`
+      + `${rejectRemarks(pack.rejects, rejectable)}${pending}${single}`,
     items: [{
       ...line, lineNumber: 1,
-      remarks: `${pack.cartons} Cartons (${gross} Gross) — Customer: ${pack.customer} (SOC: ${soc}) | OT: ${run.overtimeHours}h${single}`,
+      remarks: `${pack.cartons} Cartons (${gross} Gross) — Customer: ${pack.customer} (SOC: ${soc}) | OT: ${run.overtimeHours}h${rejectSummary(pack.rejects, rejectable)}${single}`,
     }],
   };
 }

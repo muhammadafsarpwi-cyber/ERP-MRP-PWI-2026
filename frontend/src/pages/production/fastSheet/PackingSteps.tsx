@@ -7,9 +7,11 @@ import { nameCode } from '../../../components/sales/SheetGuide';
 import { formatNumber } from '../../../utils/numberFormat';
 import { StockBadge } from '../../store/components/StoreEntrySheet';
 import {
-  MODES, SAFETY_STOCK, customerChoices, customerText, itemText, orderChoices, packingStyles, packingText, packsText, pickCustomer,
-  type PackView, type PartKind, type PartUse,
+  MODES, PART_NAMES, SAFETY_STOCK, customerChoices, customerText, itemText, orderChoices, packingStyles, packingText, packsText, pickCustomer, rejectParts,
+  type PackView, type PartUse,
 } from './packingSheet.util';
+import { PackRejects } from './PackRejects';
+import { rejectTotals } from './packReject.util';
 import { ChoiceSelect, FxButton, Pills, QuantityInput, fillOf, moveInColumn } from './SheetControls';
 import type { PackingSheet } from './usePackingSheet';
 import './cuttingSheet.css';
@@ -17,7 +19,6 @@ import './packingSheet.css';
 
 interface StepProps { sheet: PackingSheet }
 
-const PARTS: Record<PartKind, string> = { INNER: 'Inner spokes', OUTER: 'Outer spokes', NIPPLE: 'Nipples', OTHER: 'Other part' };
 const gross = (value: number) => `${formatNumber(value)} GRS`;
 const pieces = (value: number) => `${formatNumber(value)} PCS`;
 const cartons = (value: number) => `${formatNumber(value)} CTN`;
@@ -47,7 +48,7 @@ const CartonRecipe: React.FC<{ view: PackView }> = ({ view: { pack, parts, tight
         {parts.map((p) => (
           <li key={p.id} data-part={p.kind} data-out={!p.share || undefined}>
             <div>
-              <strong>{PARTS[p.kind]}</strong> {p.share ? pieces(inCarton(p)) : later(p) ? 'added later' : 'not packed'}
+              <strong>{PART_NAMES[p.kind]}</strong> {p.share ? pieces(inCarton(p)) : later(p) ? 'added later' : 'not packed'}
               <div className="fx-note fx-from">{nameCode(p.name, p.code)}</div>
             </div>
             <div className="fx-part-stock">
@@ -206,13 +207,13 @@ export const PackSetupStep: React.FC<StepProps & { loading: boolean; onRefresh: 
 
 // ─── Step 3: cartons ─────────────────────────────────────────────────────────
 
-/** The part that runs out first: this batch, the other batches of the sheet, and what stays in the store. */
-const StockBar: React.FC<{ part: PartUse }> = ({ part: { available, needed, other } }) => {
-  const whole = Math.max(available, needed + other) || 1;
+/** The part that runs out first: this batch, what it rejects, the other batches of the sheet, and what stays in the store. */
+const StockBar: React.FC<{ part: PartUse }> = ({ part: { available, needed, rejected, other } }) => {
+  const whole = Math.max(available, needed + rejected + other) || 1;
   const width = (value: number) => ({ width: `${(value / whole) * 100}%` });
   return (
-    <div className="fx-coil" data-short={needed + other > available || undefined} aria-hidden="true">
-      <span data-part="net" style={width(needed)} /><span data-part="other" style={width(other)} />
+    <div className="fx-coil" data-short={needed + rejected + other > available || undefined} aria-hidden="true">
+      <span data-part="net" style={width(needed)} /><span data-part="scrap" style={width(rejected)} /><span data-part="other" style={width(other)} />
     </div>
   );
 };
@@ -266,7 +267,10 @@ export const PackQuantityStep: React.FC<StepProps & { attempted: boolean; /** Th
           <span className="fx-label">Stock left</span>
           <span className={`fx-reached${left < 0 ? ' fx-bad' : ''}`}>{left < 0 ? `Short ${cartons(-left)}` : cartons(left)}</span>
           {tightest && <StockBar part={tightest} />}
-          {tightest && <span className="fx-note fx-from">{PARTS[tightest.kind]} run out first</span>}
+          {tightest && <span className="fx-note fx-from">{PART_NAMES[tightest.kind]} run out first</span>}
+        </div>
+        <div className="fx-cell" data-cell="rejects">
+          <PackRejects label={name} parts={rejectParts(view.parts)} value={pack.rejects} onChange={(rejects) => sheet.patch(pack.key, { rejects })} />
         </div>
         {showIssues && <ul className="fx-issues">{found.map((text) => <li key={text}>{text}</li>)}</ul>}
       </article>
@@ -281,6 +285,7 @@ export const PackQuantityStep: React.FC<StepProps & { attempted: boolean; /** Th
         {totals.cartons > 0 && (
           <p className="fx-note" role="status">
             Sheet total: <strong className="fx-sum">{cartons(totals.cartons)}, {gross(totals.gross)}, {pieces(totals.pieces)}, {kilos(totals.weightKg)}</strong>
+            {totals.rejectedPcs > 0 && <>, rejected <strong className="fx-warn">{pieces(totals.rejectedPcs)}</strong></>}
           </p>
         )}
       </div>
@@ -288,6 +293,7 @@ export const PackQuantityStep: React.FC<StepProps & { attempted: boolean; /** Th
         <div className="fx-row-head" data-kind="pack" aria-hidden="true">
           {['Batch', 'Cartons (CTN)'].map((t) => <span key={t} className="fx-label">{t}</span>)}
           {['Total GRS', 'Total PCS', 'Net weight', 'Stock left'].map((t) => <span key={t} className="fx-label" data-num>{t}</span>)}
+          <span className="fx-reject">{['Rejected (PCS)', 'Reason'].map((t) => <span key={t} className="fx-label">{t}</span>)}</span>
         </div>
         <div className="fx-rows">{openViews.map(row)}</div>
       </div>
@@ -312,13 +318,17 @@ export const PackSummaryStep: React.FC<StepProps> = ({ sheet }) => {
         <div data-tone="primary"><span className="fx-label">Total gross</span><span className="fx-figure">{gross(totals.gross)}</span></div>
         <div data-tone="primary"><span className="fx-label">Total pieces</span><span className="fx-figure">{pieces(totals.pieces)}</span></div>
         <div data-tone="primary"><span className="fx-label">Net weight</span><span className="fx-figure">{kilos(totals.weightKg)}</span></div>
+        <div data-tone={totals.rejectedPcs > 0 ? 'warning' : 'primary'}>
+          <span className="fx-label">Total rejection</span><span className="fx-figure">{pieces(totals.rejectedPcs)}</span>
+          {totals.rejectedPcs > 0 && <span className="fx-note">{kilos(totals.rejectedKg)}</span>}
+        </div>
       </section>
       <section className="fx-glass fx-panel fx-review-panel" aria-label="Batches to post">
         <table className="fx-review">
           <thead>
             <tr>
               {['Batch', 'Customer and SOC', 'Packing'].map((t) => <th key={t} className="fx-label" style={{ display: 'table-cell' }}>{t}</th>)}
-              {['Cartons', 'Gross', 'Pieces', 'Net weight'].map((t) => (
+              {['Cartons', 'Gross', 'Pieces', 'Net weight', 'Rejected'].map((t) => (
                 <th key={t} data-num className="fx-label" style={{ display: 'table-cell' }}>{t}</th>
               ))}
               <th className="fx-label" style={{ display: 'table-cell' }}>Status</th>
@@ -340,6 +350,14 @@ export const PackSummaryStep: React.FC<StepProps> = ({ sheet }) => {
                 <td data-label="Gross" data-num>{gross(v.gross)}</td>
                 <td data-label="Pieces" data-num>{pieces(v.pieces)}</td>
                 <td data-label="Net weight" data-num>{kilos(v.weightKg)}</td>
+                <td data-label="Rejected" data-num>
+                  {pieces(v.rejectedPcs)}
+                  {rejectTotals(v.pack.rejects).map((r) => (
+                    <div key={r.part ?? ''} className="fx-note">
+                      {rejectParts(v.parts).find((p) => p.code === r.part)?.label} {formatNumber(r.pieces)}{r.reason && `, ${r.reason}`}
+                    </div>
+                  ))}
+                </td>
                 <td data-label="Status">{status(v)}</td>
               </tr>
             ))}

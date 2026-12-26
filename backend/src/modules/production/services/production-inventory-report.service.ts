@@ -339,7 +339,7 @@ export class ProductionInventoryReportService {
       .addSelect(`COALESCE(SUM(CASE WHEN sl.direction = 'IN' AND sl.transactionType = :movementType ${inRangeCond} THEN sl.quantity ELSE 0 END), 0)`, 'movIn')
       .addSelect(`COALESCE(SUM(CASE WHEN sl.direction = 'OUT' AND sl.transactionType = :movementType ${outRangeCond} THEN sl.quantity ELSE 0 END), 0)`, 'movOut')
       .addSelect(`COALESCE(SUM(CASE WHEN sl.direction = 'OUT' AND sl.transactionType IN ('PRODUCTION_CONSUMPTION', 'PRODUCTION_ISSUE') ${outRangeCond} THEN sl.quantity WHEN sl.direction = 'IN' AND sl.transactionType = 'PRODUCTION_REVERSAL' ${inRangeCond} THEN -sl.quantity ELSE 0 END), 0)`, 'consumed')
-      .addSelect(`COALESCE(SUM(CASE WHEN sl.transactionType = 'PRODUCTION_SCRAP' ${outRangeCond} THEN sl.quantity ELSE 0 END), 0)`, 'scrapOut')
+      .addSelect(`COALESCE(SUM(CASE WHEN sl.transactionType = 'PRODUCTION_SCRAP' ${outRangeCond} THEN (CASE WHEN sl.direction = 'IN' THEN -sl.quantity ELSE sl.quantity END) ELSE 0 END), 0)`, 'scrapOut')
       .addSelect('MAX(sl.transactionDate)', 'lastMovementDate')
       .where('sl.companyId = :companyId', { companyId })
       .andWhere('sl.itemId IN (:...itemIds)', { itemIds })
@@ -582,7 +582,7 @@ export class ProductionInventoryReportService {
               COALESCE(SUM(CASE WHEN sl.direction = 'IN' AND sl.transaction_type NOT IN ('PRODUCTION_SCRAP', 'PRODUCTION_REVERSAL') THEN sl.quantity WHEN sl.direction = 'OUT' AND sl.transaction_type = 'PRODUCTION_REVERSAL' THEN -sl.quantity ELSE 0 END), 0) as "rangeIn",
               COALESCE(SUM(CASE WHEN sl.direction = 'OUT' AND sl.transaction_type NOT IN ('PRODUCTION_SCRAP', 'PRODUCTION_REVERSAL') THEN sl.quantity WHEN sl.direction = 'IN' AND sl.transaction_type = 'PRODUCTION_REVERSAL' THEN -sl.quantity ELSE 0 END), 0) as "rangeOut",
               COALESCE(SUM(CASE WHEN sl.direction = 'OUT' AND sl.transaction_type IN ('PRODUCTION_CONSUMPTION', 'PRODUCTION_ISSUE') THEN sl.quantity WHEN sl.direction = 'IN' AND sl.transaction_type = 'PRODUCTION_REVERSAL' THEN -sl.quantity ELSE 0 END), 0) as "consumed",
-              COALESCE(SUM(CASE WHEN sl.transaction_type = 'PRODUCTION_SCRAP' THEN sl.quantity ELSE 0 END), 0) as "scrapOut"
+              COALESCE(SUM(CASE WHEN sl.transaction_type = 'PRODUCTION_SCRAP' THEN (CASE WHEN sl.direction = 'IN' THEN -sl.quantity ELSE sl.quantity END) ELSE 0 END), 0) as "scrapOut"
             FROM stock_ledger sl
             WHERE sl.company_id = $1
               AND sl.item_id = ANY($2)
@@ -1549,8 +1549,8 @@ export class ProductionInventoryReportService {
             WHEN sl.direction = 'OUT' AND sl.transaction_type IN ('PRODUCTION_CONSUMPTION', 'PRODUCTION_ISSUE') AND sl.transaction_date >= $2 AND sl.transaction_date < $3 THEN sl.quantity
             WHEN sl.direction = 'IN' AND sl.transaction_type = 'PRODUCTION_REVERSAL' AND sl.transaction_date >= $2 AND sl.transaction_date < $3 THEN -sl.quantity
             ELSE 0 END), 0) AS "consumed",
-          COALESCE(SUM(CASE WHEN sl.transaction_type = 'PRODUCTION_SCRAP' AND sl.transaction_date >= $2 AND sl.transaction_date < $3 THEN sl.quantity ELSE 0 END), 0) AS "scrapOut",
-          COALESCE(SUM(CASE WHEN sl.transaction_type = 'PRODUCTION_SCRAP' AND sl.transaction_date >= $4 AND sl.transaction_date < $3 THEN sl.quantity ELSE 0 END), 0) AS "monthScrapLedger",
+          COALESCE(SUM(CASE WHEN sl.transaction_type = 'PRODUCTION_SCRAP' AND sl.transaction_date >= $2 AND sl.transaction_date < $3 THEN (CASE WHEN sl.direction = 'IN' THEN -sl.quantity ELSE sl.quantity END) ELSE 0 END), 0) AS "scrapOut",
+          COALESCE(SUM(CASE WHEN sl.transaction_type = 'PRODUCTION_SCRAP' AND sl.transaction_date >= $4 AND sl.transaction_date < $3 THEN (CASE WHEN sl.direction = 'IN' THEN -sl.quantity ELSE sl.quantity END) ELSE 0 END), 0) AS "monthScrapLedger",
           MAX(sl.transaction_date) AS "lastMovementDate"
         FROM public.stock_ledger sl
         WHERE sl.company_id = $1

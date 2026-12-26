@@ -3785,7 +3785,7 @@ addToDept(org, {
   private async writeInputAuditLines(
     companyId: string,
     entry: ProductionEntry,
-    consumed: Array<{ itemId: string; uomId: string | null; quantity: number; warehouseId: string }>,
+    consumed: Array<{ itemId: string; uomId: string | null; quantity: number; warehouseId: string; scrap?: number }>,
     routingCode: string | null,
     userId?: string,
     manager?: EntityManager,
@@ -3799,12 +3799,14 @@ addToDept(org, {
     await itemRepo.delete({ productionEntryId: entry.id, entryKind: ProductionEntryItemKind.INPUT });
     if (!consumed.length) return;
 
-    const byItem = new Map<string, { itemId: string; uomId: string | null; quantity: number; warehouseId: string }>();
+    const byItem = new Map<string, { itemId: string; uomId: string | null; quantity: number; warehouseId: string; scrap?: number }>();
     for (const line of consumed) {
       const key = `${line.itemId}|${line.warehouseId}`;
       const existing = byItem.get(key);
-      if (existing) existing.quantity += line.quantity;
-      else byItem.set(key, { ...line });
+      if (existing) {
+        existing.quantity += line.quantity;
+        existing.scrap = Number(existing.scrap || 0) + Number(line.scrap || 0);
+      } else byItem.set(key, { ...line });
     }
     const rows = [...byItem.values()].map((line, idx) =>
       itemRepo.create({
@@ -3817,10 +3819,12 @@ addToDept(org, {
         sourceWarehouseId: line.warehouseId,
         targetQuantity: this.round4(line.quantity),
         actualQuantity: this.round4(line.quantity),
-        scrapQuantity: 0,
+        scrapQuantity: this.round4(Number(line.scrap || 0)),
         runningHours: 0,
         routingCode,
-        remarks: 'Routing-configured raw material consumption (exact item)',
+        remarks: Number(line.scrap) > 0
+          ? 'Raw material consumption (incl. component-level packing scrap)'
+          : 'Routing-configured raw material consumption (exact item)',
         createdBy: userId ?? null,
         updatedBy: userId ?? null,
       }),
@@ -3844,12 +3848,12 @@ addToDept(org, {
     componentRejections?: ComponentRejectionLine[],
     componentConsumptions?: ComponentConsumptionOverride[],
   ): Promise<{
-    lines: Array<{ itemId: string; uomId: string | null; warehouseId: string; quantity: number }>;
+    lines: Array<{ itemId: string; uomId: string | null; warehouseId: string; quantity: number; scrap?: number }>;
     routingCode: string | null;
   }> {
     const routing = await this.safeGetEffectiveRouting(companyId, entry.itemId);
     const outputs = this.buildProductionOutputs(entry, lines);
-    const planned: Array<{ itemId: string; uomId: string | null; warehouseId: string; quantity: number }> = [];
+    const planned: Array<{ itemId: string; uomId: string | null; warehouseId: string; quantity: number; scrap?: number }> = [];
     const activeOutputsCount = outputs.filter(
       (o) => Number(o.actualQuantity) > 0 || Number(o.scrapQuantity || 0) > 0,
     ).length;
@@ -3866,7 +3870,7 @@ addToDept(org, {
         componentRejections, scopedComponentConsumptions,
       );
       for (const line of consumed) {
-        planned.push({ itemId: line.itemId, uomId: line.uomId, warehouseId: line.warehouseId, quantity: line.required });
+        planned.push({ itemId: line.itemId, uomId: line.uomId, warehouseId: line.warehouseId, quantity: line.required, scrap: line.scrap });
       }
     }
     return { lines: planned, routingCode: (routing as any)?.routingCode ?? null };
@@ -3929,11 +3933,12 @@ addToDept(org, {
     receiptWarehouseId: string,
     sourceStoreId: string | null,
     previous: PostedMovements,
-    plan: { lines: Array<{ itemId: string; uomId: string | null; warehouseId: string; quantity: number }>; routingCode: string | null },
+    plan: { lines: Array<{ itemId: string; uomId: string | null; warehouseId: string; quantity: number; scrap?: number }>; routingCode: string | null },
     userId?: string,
   ): Promise<void> {
     // ── 1. What the entry posts NOW ───────────────────────────────────────
-    const deferFgReceipt = this.isHandPackingRef(entry) && this.isWithoutNippleEntry(entry);
+    const handPacking = this.isHandPackingRef(entry);
+    const deferFgReceipt = handPacking && this.isWithoutNippleEntry(entry);
     const newReceipts: MovementBucket = new Map();
     const newScraps: MovementBucket = new Map();
     const newUoms = new Map<string, string | null>();
@@ -3945,12 +3950,14 @@ addToDept(org, {
         bumpBucket(newReceipts, key, actual);
         newUoms.set(key, output.uomId);
       }
-      if (scrap > 0) bumpBucket(newScraps, key, scrap);
+      // Packing rejects parts, never the finished set: its scrap rows are on the components, as create() writes them.
+      if (scrap > 0 && !handPacking) bumpBucket(newScraps, key, scrap);
     }
     const newConsumptions: MovementBucket = new Map();
     for (const line of plan.lines) {
       const key = movementKey(line.itemId, line.warehouseId);
       bumpBucket(newConsumptions, key, line.quantity);
+      if (handPacking && Number(line.scrap) > 0) bumpBucket(newScraps, key, Number(line.scrap));
       if (line.uomId) newUoms.set(key, line.uomId);
     }
 
@@ -4035,7 +4042,9 @@ addToDept(org, {
 
       const posted = await this.stockLedgerService.create({
         companyId,
-        transactionType: increasing ? familyType : 'PRODUCTION_REVERSAL',
+        // Less rejected parts stay a scrap row going IN: stock read from the ledger leaves scrap rows
+        // out, but would count a PRODUCTION_REVERSAL of one as parts that came back.
+        transactionType: increasing || (handPacking && delta.family === 'scrap') ? familyType : 'PRODUCTION_REVERSAL',
         transactionDate,
         itemId: delta.itemId,
         warehouseId: delta.warehouseId,

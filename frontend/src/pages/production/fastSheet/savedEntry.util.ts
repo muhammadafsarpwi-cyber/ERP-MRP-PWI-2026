@@ -1,4 +1,5 @@
 import { nameCode } from '../../../components/sales/SheetGuide';
+import { lookupComponentWeightPerPieceKg } from '../packing/HandPackingEntry';
 import { formatNumber, toNum } from '../../../utils/numberFormat';
 import { formatPktDateTime, type ReportSection, type SalesAnalyticsReport } from '../../sales/salesAnalyticsExport';
 import { calculateCut, showDate, showRef, type CuttingEntry } from '../cutting/cutData';
@@ -10,6 +11,10 @@ import { entryOvertimeHours, manHours } from '../entries/overtimeHours';
 import { shiftPlanHours } from '../entries/packingHours';
 import { checkProductionScrap, expectsProcessScrap, productionQtyToKg } from '../entries/ScrapEntryWarnings';
 import { formatShiftLabel, isHandPackingRow } from '../shiftLabel';
+import { isPackaging, partKind, PART_NAMES } from './packingSheet.util';
+import {
+  noReject, readRejects, rejectIssues, rejectPayload, rejectRemarks, rejectSummary, rejectTotals, rejectedPieces, withoutRejects, type Reject, type RejectPart,
+} from './packReject.util';
 import {
   dutyHours, hoursWith, joinRemarks, minutesText, outputQuantity, ownDowntime, readSplit, rejectedOf, rejectedQuantity, rejectionLimitIssues, rejectionLineIssues, rejectionSplit,
   rejectionTotals, shiftMinutes, splitRemarks,
@@ -189,17 +194,53 @@ export function packedBatch(entry: SavedEntry): PackedBatch {
   };
 }
 
-/** Why the cartons of a batch can only be changed in Daily Packing Entry. Null when this sheet can do it. */
+/** The parts of a batch that can be rejected: what it took from stock, without nipples that are added separately. */
+export function rejectPartsOf(entry: SavedEntry, posted: PostedConsumption | null, cartons?: number | null): RejectPart[] {
+  const saved = rejectTotals(rejectsOf(entry) ?? []);
+  const growth = cartons ? cartons / (packedBatch(entry).cartons || cartons) : 1;
+  const inputs = [...splitEntryItemLines(entry.items).inputs, ...(entry.componentItems ?? [])];
+  const parts = new Map((posted?.consumption ?? []).filter((c) => toNum(c.quantity) > 0 && !isPackaging(c.itemCode, c.itemName)).map((c): [string, RejectPart] => {
+    const kind = partKind(c.itemCode, c.itemName);
+    const unit = inputs.find((l) => l.itemId === c.itemId)?.uom?.code?.toUpperCase();
+    const perUnit = unit === 'PCS' ? 1 : unit === 'GRS' ? 144 : 0;
+    // What it took holds the rejection it was saved with.
+    const needed = toNum(c.quantity) * perUnit - (saved.find((r) => r.part === c.itemCode)?.pieces ?? 0);
+    return [c.itemId, {
+      id: c.itemId, code: c.itemCode, name: c.itemName, label: PART_NAMES[kind], warehouseId: c.warehouseId,
+      pieceWeightKg: toNum(inputs.find((l) => l.itemId === c.itemId)?.item?.weightPerPiece) || lookupComponentWeightPerPieceKg(c.itemCode, c.itemName),
+      maxPieces: perUnit ? needed * growth : undefined,
+    }];
+  }));
+  const separate = posted?.nippleManagedByCompletion || entry.packingMode === 'WITHOUT_NIPPLE';
+  return [...parts.values()].filter((p) => !separate || partKind(p.code, p.name) !== 'NIPPLE');
+}
+
+const rejectsOf = (entry: SavedEntry) => readRejects(entry.remarks ?? '', toNum(entry.scrapQuantity));
+
+/** Why the rejection of a batch can only be changed in Daily Packing Entry. Null when this sheet can do it. */
+export const rejectsLock = (entry: SavedEntry, posted: PostedConsumption | null) => batchLock(entry, posted, 'rejection');
+
+/** The same for its cartons. */
 export function cartonsLock(entry: SavedEntry, posted: PostedConsumption | null): string | null {
+  const locked = batchLock(entry, posted, 'cartons');
+  if (locked) return locked;
+  return posted!.nippleManagedByCompletion || entry.packingMode === 'WITHOUT_NIPPLE' || !isPosted(entry) || /WITHOUT[_ ]NIPPLE/i.test(entry.remarks ?? '')
+    ? 'The nipples of this batch are handled separately. Change its cartons in Daily Packing Entry.' : null;
+}
+
+function batchLock(entry: SavedEntry, posted: PostedConsumption | null, what: 'cartons' | 'rejection'): string | null {
   const remarks = entry.remarks ?? '';
-  if (!posted) return 'The stock of this batch could not be read, so its cartons are locked.';
-  if (toNum(entry.scrapQuantity) > 0 || /Part Rejection|Reject Detail|Scrap Reasons|Component Scrap/i.test(remarks)) {
-    return 'This batch has part rejection. Change its cartons in Daily Packing Entry, where the rejected parts are recorded.';
+  if (!posted) return `The stock of this batch could not be read, so its ${what} cannot be changed.`;
+  const parts = rejectPartsOf(entry, posted);
+  if (!rejectsOf(entry)?.every((r) => parts.some((p) => p.code === r.part))) {
+    return `The rejected parts of this batch cannot be matched to its material. Change its ${what} in Daily Packing Entry.`;
   }
-  if (posted.nippleManagedByCompletion || entry.packingMode === 'WITHOUT_NIPPLE' || !isPosted(entry) || /WITHOUT[_ ]NIPPLE|Nipple Stock Deducted|Partial Complet/i.test(remarks)) {
-    return 'The nipples of this batch are handled separately. Change its cartons in Daily Packing Entry.';
+  // Still waiting for its nipples, the batch holds only its spokes. Once they were added, its stock is no longer this entry's alone.
+  const waiting = entry.packingMode === 'WITHOUT_NIPPLE';
+  if ((!waiting && (posted.nippleManagedByCompletion || !isPosted(entry))) || /Nipple Stock Deducted|Partial Complet/i.test(remarks)) {
+    return `The nipples of this batch are handled separately. Change its ${what} in Daily Packing Entry.`;
   }
-  if (/SHIFTED FROM|ALLOCATED FROM|SPLIT FROM/i.test(remarks)) return 'This batch came out of Safety Stock. Change its cartons in Daily Packing Entry.';
+  if (/SHIFTED FROM|ALLOCATED FROM|SPLIT FROM/i.test(remarks)) return `This batch came out of Safety Stock. Change its ${what} in Daily Packing Entry.`;
   const [, cartons, , pieces] = remarks.match(CARTONS) ?? [];
   if (outputLines(entry).length !== 1 || !(Number(cartons) > 0) || Number(pieces) !== toNum(entry.actualQuantity)) {
     return 'The cartons and pieces of this batch do not match. Correct it in Daily Packing Entry.';
@@ -211,16 +252,20 @@ const piecesPerCarton = (entry: SavedEntry) => toNum(entry.actualQuantity) / pac
 export const piecesFor = (entry: SavedEntry, cartons: number) => Math.round(cartons * piecesPerCarton(entry));
 
 /** The API works out the used parts from the cartons in the remarks, so every figure in them follows. */
-function packedRemarks(entry: SavedEntry, cartons: number) {
+function packedRemarks(entry: SavedEntry, cartons: number, rejects: Reject[], parts: RejectPart[]) {
   const pieces = piecesFor(entry, cartons);
   const gross = round2(pieces / 144);
   const share = cartons / packedBatch(entry).cartons;
+  const line = outputLines(entry)[0].remarks;
+  const rejection = { remarks: rejectRemarks(rejects, parts), line: rejectSummary(rejects, parts) };
+  const remarks = withoutRejects(entry.remarks ?? '');
+  if (share === 1) return { remarks: remarks + rejection.remarks, line: line && withoutRejects(line) + rejection.line };
   return {
-    remarks: (entry.remarks ?? '')
+    remarks: remarks
       .replace(CARTONS, `Cartons: ${cartons} (${gross} Gross / ${pieces} PCS)`)
-      .replace(/\bWeight:\s*([\d.]+)\s*KG/i, (_, kg) => `Weight: ${Number((Number(kg) * share).toFixed(1))} KG`),
-    line: outputLines(entry)[0].remarks?.replace(CARTONS, `Cartons: ${cartons} (${gross} Gross / ${pieces} PCS)`)
-      .replace(/^[\d.]+ Cartons \([\d.]+ Gross\)/, `${cartons} Cartons (${gross} Gross)`),
+      .replace(/\bWeight:\s*([\d.]+)\s*KG/i, (_, kg) => `Weight: ${Number((Number(kg) * share).toFixed(1))} KG`) + rejection.remarks,
+    line: line && withoutRejects(line).replace(CARTONS, `Cartons: ${cartons} (${gross} Gross / ${pieces} PCS)`)
+      .replace(/^[\d.]+ Cartons \([\d.]+ Gross\)/, `${cartons} Cartons (${gross} Gross)`) + rejection.line,
   };
 }
 
@@ -231,11 +276,15 @@ export interface EntryDraft {
   /** Undefined until typed: the running hours then follow the downtime and the overtime. */
   running?: number | null;
   cartons: number | null;
+  /** Rejected parts of a packing batch. */
+  rejects: Reject[];
 }
 
 export function draftOf(entry: SavedEntry): EntryDraft {
   const rejections = savedRejections(entry);
   const carried = savedRemarks(entry);
+  const packing = kindOf(entry) === 'packing';
+  const rejects = packing ? rejectsOf(entry) : null;
   return {
     row: {
       active: true,
@@ -246,7 +295,8 @@ export function draftOf(entry: SavedEntry): EntryDraft {
       downtimes: savedDowntimes(entry),
       ...carried,
     },
-    cartons: kindOf(entry) === 'packing' ? packedBatch(entry).cartons : null,
+    cartons: packing ? packedBatch(entry).cartons : null,
+    rejects: rejects?.length ? rejects : [noReject()],
   };
 }
 
@@ -277,6 +327,7 @@ export function changesOf(entry: SavedEntry, draft: EntryDraft) {
     quantity: !same(row.lines, saved.row.lines) || draft.cartons !== saved.cartons,
     // Moving rejection to another item changes the material it takes, also when the total stays.
     rejected: row.lines.some((_, i) => Math.abs(rejectedOf(row, i) - rejectedOf(saved.row, i)) > 0.00005),
+    parts: !same(rejectTotals(draft.rejects), rejectTotals(saved.rejects)),
     rejection: !same(tidyRejections(row), tidyRejections(saved.row)),
     process: (row.processScrapKg ?? 0) !== (saved.row.processScrapKg ?? 0),
     pvc: (row.pvcRejectionKg ?? 0) !== (saved.row.pvcRejectionKg ?? 0),
@@ -290,20 +341,24 @@ export function changesOf(entry: SavedEntry, draft: EntryDraft) {
 }
 
 /** What still stops the entry from being saved. Problems it was saved with only count once that part is changed. */
-export function draftIssues(entry: SavedEntry, draft: EntryDraft, materialRead: boolean): string[] {
+export function draftIssues(entry: SavedEntry, draft: EntryDraft, posted: PostedConsumption | null): string[] {
+  const materialRead = Boolean(posted);
   const changed = changesOf(entry, draft);
   const { row } = draft;
   const issues: string[] = [];
   const packing = kindOf(entry) === 'packing';
   if (changed.operator && !row.operator.trim()) issues.push('Enter the operator.');
   if (row.lines.some((l) => l.quantity === null)) issues.push('Enter the output quantity. Use 0 if nothing was produced.');
-  if ((changed.quantity || changed.rejected) && !materialRead) {
+  if ((changed.quantity || changed.rejected || changed.parts) && !materialRead) {
     issues.push('The material and store of this entry could not be read. Close it and open it again before you change quantities.');
   }
   if (packing && changed.quantity && !(Number(draft.cartons) > 0)) issues.push('Enter the cartons. To remove the batch, delete the entry.');
+  if (packing && (changed.quantity || changed.parts)) {
+    issues.push(...rejectIssues(draft.rejects, rejectPartsOf(entry, posted, draft.cartons), piecesFor(entry, draft.cartons ?? 0)));
+  }
 
   if (changed.rejection) issues.push(...rejectionLineIssues(row));
-  if (changed.quantity || changed.rejected) issues.push(...rejectionLimitIssues(row, outputLines(entry).map((l) => l.item?.name)));
+  if (!packing && (changed.quantity || changed.rejected)) issues.push(...rejectionLimitIssues(row, outputLines(entry).map((l) => l.item?.name)));
   if (row.processScrapKg && (changed.process || changed.quantity)) {
     const items = outputLines(entry);
     const { error } = checkProductionScrap(row.lines.map((l, i) => ({
@@ -341,15 +396,16 @@ export function updatePayload(entry: SavedEntry, draft: EntryDraft, posted: Post
   const changed = changesOf(entry, draft);
   const { row } = draft;
   const body: Record<string, unknown> = {};
-  const packed = kindOf(entry) === 'packing' && changed.quantity ? packedRemarks(entry, draft.cartons!) : null;
+  const parts = rejectPartsOf(entry, posted);
+  const packed = kindOf(entry) === 'packing' && (changed.quantity || changed.parts) ? packedRemarks(entry, draft.cartons!, draft.rejects, parts) : null;
 
   if (changed.operator) body.operatorName = row.operator.trim();
   if (changed.hours || changed.downtime) body.runningHours = runningOf(entry, draft);
   if (row.overtimeHours !== entryOvertimeHours(entry)) body.overtimeHours = row.overtimeHours;
   if (changed.process) body.processScrapKg = row.processScrapKg ?? 0;
 
-  if (changed.quantity || changed.rejected) {
-    const rejected = changed.rejected ? Number(rejectedQuantity(row).toFixed(4)) : toNum(entry.scrapQuantity);
+  if (changed.quantity || changed.rejected || changed.parts) {
+    const rejected = packed ? rejectedPieces(draft.rejects) : changed.rejected ? Number(rejectedQuantity(row).toFixed(4)) : toNum(entry.scrapQuantity);
     const lines = outputLines(entry);
     // Stock follows the lines, and many older entries hold their rejection on the entry only, or in KG on the line.
     const spread = Math.abs(lines.reduce((sum, l) => sum + toNum(l.scrapQuantity), 0) - rejected) < 0.0001;
@@ -361,6 +417,8 @@ export function updatePayload(entry: SavedEntry, draft: EntryDraft, posted: Post
       scrapQuantity: changed.rejected ? Number(rejectedOf(row, i).toFixed(4)) : spread ? toNum(l.scrapQuantity) : i === 0 ? rejected : 0,
       runningHours: toNum(l.runningHours), routingCode: l.routingCode ?? undefined, remarks: packed?.line ?? l.remarks ?? undefined,
     }));
+    // The rejected parts go with every new quantity: without them the server would put their stock back.
+    if (packed) body.componentRejections = rejectPayload(draft.rejects, parts);
     if (entry.warehouseId) body.warehouseId = entry.warehouseId;
     // The material keeps coming from the store it was taken from. The server takes one store per item: the one that gave most.
     const stores = new Map((posted?.consumption ?? []).filter((c) => toNum(c.quantity) > 0)
@@ -445,7 +503,7 @@ export function entryReport(entry: SavedEntry, materials: Material[], cuts: Cutt
     ['Output store', entry.warehouse?.name], ['Saved', formatPktDateTime(new Date(entry.createdAt))],
     ...(batch ? [
       ['Customer', batch.customer], ['SOC', batch.soc], ['Packing', `${batch.mode}, ${batch.style}`],
-      ['Cartons', `${formatNumber(batch.cartons)} CTN (${formatNumber(batch.gross)} GRS)`], ['Net weight', batch.weight],
+      ['Cartons', `${formatNumber(batch.cartons)} CTN (${formatNumber(batch.gross)} GRS)`], ['Net weight', batch.weight], ['Rejection reasons', batch.faults],
     ] as Array<[string, string | undefined]> : []),
     ['Rejection remarks', kind === 'machine' ? rejectionReason : null], ['Remarks', kind === 'machine' ? remarks : null],
   ];

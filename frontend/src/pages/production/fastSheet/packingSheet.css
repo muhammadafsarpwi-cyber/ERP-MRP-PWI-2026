@@ -49,11 +49,26 @@
 .fx-ready[data-some] { border-color: color-mix(in srgb, var(--fx-primary) 40%, var(--fx-hair)); background: var(--fx-primary-bg); color: var(--fx-text); }
 .fx-ready[data-some] > .anticon { color: var(--fx-primary-text); }
 
+/* Rejected pieces and their reason side by side. The part they belong to is asked below, once there is a quantity. */
+.fx-rejects { display: grid; gap: 10px; min-width: 0; }
+.fx-reject { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; min-width: 0; }
+.fx-reject > span { display: grid; gap: 6px; min-width: 0; }
+.fx-reject > .fx-reject-part { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; }
+.fx-reject + .fx-reject { padding-top: 10px; border-top: 1px solid var(--fx-hair); }
+.fx-reject :is(.ant-select, .ant-input-number) { width: 100%; }
+.fx-rejects > .fx-add-item { justify-self: start; }
+
 @container fx (width > 1140px) {
   .fx-row[data-kind='pack'], .fx-row-head[data-kind='pack'] {
-    grid-template-columns: minmax(260px, 2.4fr) 132px minmax(104px, 1fr) minmax(112px, 1fr) minmax(104px, 1fr) 150px;
-    gap: 8px 18px;
+    grid-template-columns: minmax(190px, 1.8fr) 108px minmax(90px, .8fr) minmax(98px, .8fr) minmax(90px, .8fr) 118px minmax(270px, 1.6fr);
+    gap: 8px 14px;
   }
+  .fx-panel.fx-totals[data-kind='pack'] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+
+@container fx (max-width: 1140px) {
+  .fx-cell[data-cell='rejects'] { grid-column: 1 / -1; }
+  .fx-totals[data-kind='pack'] > div:nth-child(5) { grid-column: 1 / -1; border-left: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

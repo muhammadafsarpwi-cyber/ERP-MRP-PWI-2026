@@ -934,7 +934,7 @@ const FastBatchProductionEntry: React.FC = () => {
     if (!shift || !department) return [];
     const run: DraftRun = {
       date: header.date.format('YYYY-MM-DD'), division: lookups.divisions.find((d) => d.id === divisionId), department, shift, overtimeHours, hours,
-      commonReason: header.common.reason,
+      commonReason: header.common.reason, supervisor: supervisor.trim(),
     };
     return isCutting ? cutDrafts(run, cutting.openViews)
       : isPacking ? packDrafts(run, packing.openViews, userName || supervisor.trim())

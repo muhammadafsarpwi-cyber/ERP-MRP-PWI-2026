@@ -4,6 +4,7 @@ import { triggerTabRefresh } from '../../../services/tabSessionCache';
 import { formatApiError } from '../../../utils/apiError';
 import type { PackingSocChoice } from '../packing/HandPackingEntry';
 import type { Hours } from './fastSheet.util';
+import { noReject } from './packReject.util';
 import {
   SAFETY_STOCK, batchName, isSameBatch, itemText, lastBatchNumber, packIssues, packPayload, packTotals, partOf, readyStock, setupIssue,
   usableStock, viewPacks, type BalanceRow, type BatchRow, type BomLine, type Pack, type PackDetail, type PackDetails, type PackItem, type PackRun, type PackStores, type PackingData,
@@ -72,7 +73,7 @@ export function usePackingSheet() {
 
   const newPack = (from: Partial<Pack>): Pack => {
     lastKey.current += 1;
-    return { customer: SAFETY_STOCK, mode: 'FULL_SET', cartons: null, ...from, key: lastKey.current };
+    return { customer: SAFETY_STOCK, mode: 'FULL_SET', cartons: null, rejects: [noReject()], ...from, key: lastKey.current };
   };
   const patch = (key: number, change: Partial<Pack>) => setPacks((all) => all.map((p) => (p.key === key ? { ...p, ...change } : p)));
 

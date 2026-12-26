@@ -22,9 +22,11 @@ import { withPackingHours } from '../entries/packingHours';
 import { MAX_OVERTIME, isSpiral, kgPerMetre, minutesText, weightText, type MachineRow } from './fastSheet.util';
 import { fastSheetVars } from './fastSheetTheme';
 import { DowntimePopover, RejectionPopover } from './MachinePopovers';
+import { PackRejects } from './PackRejects';
+import { rejectedPieces } from './packReject.util';
 import {
   cartonsLock, changesOf, cutChanged, cutDraftIssues, cutDraftOf, cutFigures, cutUpdate, draftIssues, draftOf, entryReport,
-  hoursOf, isPosted, kindOf, machineOf, materialsOf, outputLines, packedBatch, piecesFor, processScrapExpected, rejectionName, reportLineOf, runningOf,
+  hoursOf, isPosted, kindOf, machineOf, materialsOf, outputLines, packedBatch, piecesFor, processScrapExpected, rejectPartsOf, rejectionName, rejectsLock, reportLineOf, runningOf,
   savedDowntimes, savedRejections, savedRemarks, shiftOf, unitOf, updatePayload,
   type CutDraft, type EntryDraft, type PostedConsumption, type SavedEntry,
 } from './savedEntry.util';
@@ -117,7 +119,7 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
   const changed = Boolean(editing && loaded && draft && (kind === 'cutting' ? changedCuts.length : changesOf(loaded.entry, draft).any));
   const issues = !changed || !loaded || !draft ? []
     : kind === 'cutting' ? changedCuts.flatMap((c) => cutDraftIssues(c, cutDrafts[c.id]).map((text) => `${c.entryNumber}: ${text}`))
-      : draftIssues(loaded.entry, draft, Boolean(loaded.posted));
+      : draftIssues(loaded.entry, draft, loaded.posted);
 
   /** Nothing typed is lost without asking. */
   const leave = async (go: () => void) => {
@@ -181,6 +183,9 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
     const line = reportLineOf(entry);
     const batch = kind === 'packing' ? packedBatch(entry) : null;
     const lock = batch && editing ? cartonsLock(entry, posted) : null;
+    const rejectLock = batch && editing ? rejectsLock(entry, posted) : null;
+    /** The rejected parts are typed here, not only shown. */
+    const typing = Boolean(batch && editing && !rejectLock);
     const rejections = savedRejections(entry);
     const downtimes = savedDowntimes(entry);
     const rejected = toNum(entry.scrapQuantity);
@@ -383,10 +388,14 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
                   {correcting && !batch
                     ? <RejectionPopover code={machineOf(entry)} row={row} unit={unit} items={lines.map((l) => l.item)}
                         processScrap={scrapKg > 0 || processScrapExpected(entry)} pvc={isSpiral(entry.department?.name)} onChange={patchRow} />
-                    : <strong>{formatNumber(rejected)} {unit}</strong>}
+                    : <strong>{formatNumber(typing ? rejectedPieces(values.rejects) : rejected)} {unit}</strong>}
                 </div>
+                {typing && (
+                  <PackRejects label={`Batch ${batch!.batchNo}`} parts={rejectPartsOf(entry, posted)} value={values.rejects}
+                    onChange={(rejects) => setDraft({ ...values, rejects })} />
+                )}
                 <ul className="fx-list">
-                  {(correcting ? row.rejections : rejections).map((r, i) => (
+                  {!typing && (correcting ? row.rejections : rejections).map((r, i) => (
                     // eslint-disable-next-line react/no-array-index-key
                     <li key={i}><span>{rejectionName(r, lines)}</span><strong>{formatNumber(r.quantity ?? 0)} {unit}</strong></li>
                   ))}
@@ -396,9 +405,10 @@ export const SavedEntrySheet: React.FC<Props> = ({ entryId, mode, zIndex, onClos
                   {Boolean(pvcRejectionKg) && <li><span>PVC rejection</span><strong>{formatNumber(pvcRejectionKg)} KG</strong></li>}
                 </ul>
                 {!batch && rejectionReason.trim() && <p className="fx-note">Rejection remarks: {rejectionReason}</p>}
-                {!(correcting ? row.rejections : rejections).length && !pvcRejectionKg && <p className="fx-note">No rejection recorded.</p>}
-                {batch?.faults && rejected > 0 && <p className="fx-note">Reasons: {batch.faults}</p>}
-                {batch && editing && rejected > 0 && <p className="fx-note">Rejected parts are changed in Daily Packing Entry.</p>}
+                {!typing && !(correcting ? row.rejections : rejections).length && !pvcRejectionKg && <p className="fx-note">No rejection recorded.</p>}
+                {!typing && batch?.faults && rejected > 0 && <p className="fx-note">Reasons: {batch.faults}</p>}
+                {rejectLock && <p className="fx-note">{rejectLock}</p>}
+                {typing && <p className="fx-note">Rejected parts leave the store on top of what the cartons take.</p>}
               </div>
               <div>
                 <div className="fx-bar">
