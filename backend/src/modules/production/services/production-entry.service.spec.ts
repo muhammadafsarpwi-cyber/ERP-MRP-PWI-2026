@@ -107,6 +107,7 @@ beforeEach(async () => {
   };
   downtimeReasonRepo = { findOne: jest.fn().mockResolvedValue(null), find: jest.fn().mockResolvedValue([]) };
   itemRepo = {
+    find: jest.fn().mockResolvedValue([]),
     findOne: jest.fn().mockResolvedValue({ id: 'item-1', companyId: COMPANY, itemCode: 'CC-SPIRAL', baseUomId: 'uom-m', status: 'ACTIVE' }),
   };
   uomConversionRepo = {
@@ -125,7 +126,7 @@ beforeEach(async () => {
   bomRepo = { find: jest.fn().mockResolvedValue([]) };
   bomLineRepo = { find: jest.fn().mockResolvedValue([]) };
   warehouseRepo = { find: jest.fn().mockResolvedValue([]), findOne: jest.fn().mockResolvedValue(null) };
-  uomRepo = { findOne: jest.fn().mockResolvedValue(null) };
+  uomRepo = { findOne: jest.fn().mockResolvedValue(null), find: jest.fn().mockResolvedValue([]) };
   machineTargetService = {
     resolveEffectiveEntity: jest.fn().mockResolvedValue({ target: null, usedGeneralFallback: false }),
     resolve: jest.fn().mockResolvedValue({ effectiveTargetRecordId: 'mt-1', usedGeneralFallback: false }),
@@ -1811,6 +1812,69 @@ describe('ProductionEntryService — automatic BOM consumption', () => {
     );
     expect(consumes).toHaveLength(1);
     expect(consumes[0][0]).toMatchObject({ itemId: 'st-016', quantity: 17728, direction: 'OUT', warehouseId: 'wh-st' });
+  });
+
+  describe('consumption figure sent by the entry form', () => {
+    const item = (id: string, code: string, uom: 'M' | 'KG', extra: Record<string, unknown> = {}) => ({
+      id, companyId: COMPANY, itemCode: code, name: code, status: 'ACTIVE',
+      baseUomId: `uom-${uom.toLowerCase()}`,
+      baseUom: { id: `uom-${uom.toLowerCase()}`, code: uom, uomType: uom === 'M' ? 'LENGTH' : 'WEIGHT' },
+      ...extra,
+    });
+
+    const consumedQty = async (output: any, input: any, sent: number, good: number, scrap: number, withRouting = true) => {
+      makeOrgMocks();
+      bomRepo.find.mockResolvedValue([]);
+      warehouseRepo.findOne.mockResolvedValue({ id: 'wh-src', companyId: COMPANY, warehouseCode: 'CCD-FT-022', status: 'ACTIVE' });
+      productionRoutingService.getEffectiveRouteForItem.mockResolvedValue(
+        withRouting
+          ? {
+              id: 'rtg-1', routingCode: 'RTG-1',
+              operations: [{
+                id: 'op-1', sequenceNo: 10, operationName: 'Op',
+                inputs: [{ itemId: input.id, uomId: input.baseUomId, quantity: 1, sourceWarehouseId: 'wh-src' }],
+                outputs: [{ itemId: output.id, quantity: 1 }],
+              }],
+            }
+          : null,
+      );
+      itemRepo.findOne.mockImplementation(({ where }: any) =>
+        Promise.resolve([output, input].find((i) => i.id === where?.id) ?? null));
+      balanceService.getAvailableStock.mockResolvedValue(1000000);
+
+      await service.create(
+        {
+          ...validDto(), itemId: output.id, uomId: output.baseUomId, targetQuantity: good,
+          actualQuantity: good, scrapQuantity: scrap, postToInventory: true,
+          warehouseId: 'wh-out', rawMaterialWarehouseId: 'wh-src',
+          componentConsumptions: [{ itemId: input.id, quantity: sent, uomId: input.baseUomId, warehouseId: 'wh-src' }],
+        } as any,
+        COMPANY,
+      );
+      const consumes = stockLedgerService.create.mock.calls.filter((c: any) => c[0].transactionType === 'PRODUCTION_CONSUMPTION');
+      expect(consumes).toHaveLength(1);
+      return consumes[0][0].quantity;
+    };
+
+    const strip = item('strip-1', 'FLAT-STRIP-001', 'KG', { weightPerMeter: 0.032 });
+    const core = item('cs-3', 'WIP-CS-003', 'M', { weightPerMeter: 0.033, productionInItemId: 'strip-1' });
+    const pvc = item('pvc-3', 'WIP-PVC-003', 'M', { productionInItemId: 'cs-3' });
+
+    it.each([true, false])('M to M: deducts good + scrap when the form is a digit behind (PE-2026-05644, routing %s)', async (withRouting) => {
+      expect(await consumedQty(pvc, core, 964.95, 9288, 36.95, withRouting)).toBeCloseTo(9324.95, 4);
+    });
+
+    it('M to KG: replaces a figure that is a digit short (PE-2026-05636)', async () => {
+      expect(await consumedQty(core, strip, 4.4072, 1290, 6.55)).toBeCloseTo(41.4896, 4);
+    });
+
+    it('M to KG: replaces a figure that is a digit too high', async () => {
+      expect(await consumedQty(core, strip, 427.86, 1290, 6.55)).toBeCloseTo(41.4896, 4);
+    });
+
+    it('M to KG: keeps a figure that only differs by the weight per metre', async () => {
+      expect(await consumedQty(core, strip, 42.7862, 1290, 6.55)).toBe(42.7862);
+    });
   });
 
   it('consumes raw material converted from PCS to KG using weightPerPiece (50,000 PCS @ 0.01049 kg/pc = 524.5 KG)', async () => {

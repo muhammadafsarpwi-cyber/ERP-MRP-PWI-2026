@@ -5255,12 +5255,12 @@ addToDept(org, {
         : (bomRatio006 > 0 ? bomRatio006 : 0.045);
       const explicit005 = explicitConsumptionMap.get(strip005.id);
       const explicit006 = explicitConsumptionMap.get(strip006.id);
-      const req005 = explicit005 && Number(explicit005.quantity) > 0
-        ? this.round4(Number(explicit005.quantity))
-        : this.round4(inputMeters * wpm005);
-      const req006 = explicit006 && Number(explicit006.quantity) > 0
-        ? this.round4(Number(explicit006.quantity))
-        : this.round4(inputMeters * wpm006);
+      const req005 = this.resolveConsumptionQty(
+        explicit005?.quantity, this.round4(inputMeters * wpm005), inputMeters, product, strip005,
+      );
+      const req006 = this.resolveConsumptionQty(
+        explicit006?.quantity, this.round4(inputMeters * wpm006), inputMeters, product, strip006,
+      );
 
       const avail005 = await this.inventoryBalanceService.getAvailableStock(
         companyId, strip005.id, wh005, undefined, undefined, manager,
@@ -5502,15 +5502,13 @@ addToDept(org, {
         continue;
       }
 
-      const explicitLineOverride =
-        !isHandPacking && !(this.isCountUomItem(product) && this.isCountUomItem(component))
-          ? explicitConsumptionMap.get(line.itemId)
-          : undefined;
-      let required = explicitLineOverride && Number(explicitLineOverride.quantity) > 0
-        ? this.round4(Number(explicitLineOverride.quantity))
-        : (isHandPacking
-            ? await this.computeHandPackingRequirement(line, handPackingCartons)
-            : await this.computeBomRequirement(companyId, output, bom!, line, productionQty));
+      let required = isHandPacking
+        ? await this.computeHandPackingRequirement(line, handPackingCartons)
+        : this.resolveConsumptionQty(
+            explicitConsumptionMap.get(line.itemId)?.quantity,
+            await this.computeBomRequirement(companyId, output, bom!, line, productionQty),
+            productionQty, product, component,
+          );
 
       if (isHandPacking && ((isOnlyInner && isLineInner) || (isOnlyOuter && isLineOuter))) {
         // When packing only inner or only outer, the single spoke takes the full carton quantity (doubled)
@@ -5650,9 +5648,11 @@ addToDept(org, {
           : await this.convertQty(output.uomId, productBaseUomId, totalProdQty);
         const units = qtyInBase / Number(bom?.baseQuantity || 1);
         const explicitIn = explicitConsumptionMap.get(inItemId);
-        const convertedRequired = explicitIn && Number(explicitIn.quantity) > 0
-          ? Number(explicitIn.quantity)
-          : await this.convertProductQtyToComponentUom(product, component, units);
+        const convertedRequired = this.resolveConsumptionQty(
+          explicitIn?.quantity,
+          await this.convertProductQtyToComponentUom(product, component, units),
+          units, product, component,
+        );
         const uomId = explicitIn?.uomId ?? component?.baseUomId ?? output.uomId;
         const uomCode = component?.baseUom?.code ?? '';
         const effectiveInWh = await this.enforceSpiralCoreSourceWarehouse(
@@ -5843,16 +5843,8 @@ addToDept(org, {
         Math.abs(inpQty - prodWpm) < 0.0005 &&
         Math.abs(inpQty - compWpm) > 0.0005;
 
-      // Count → count (PCS / GRS / CTN) consumption is exact on the server, so a
-      // client-computed quantity is never trusted for it: the entry form's
-      // snapshot can lag the typed output (PE-2026-04517 sent 1,832 for 17,662 + 66).
-      const useExplicitQty =
-        !!explicitCons && Number(explicitCons.quantity) > 0 && !(this.isCountUomItem(product) && this.isCountUomItem(component));
-
       let required: number;
-      if (useExplicitQty) {
-        required = this.round4(Number(explicitCons!.quantity));
-      } else if (routingInputs.length > 1 && isProdLength && isCompWeight && compWpm > 0 && (inpQty === 1 || inpQty <= 0 || isStaleCombinedInpQty)) {
+      if (routingInputs.length > 1 && isProdLength && isCompWeight && compWpm > 0 && (inpQty === 1 || inpQty <= 0 || isStaleCombinedInpQty)) {
         // Authoritative per-component Item Master kg/m (e.g. FLAT-STRIP-005 = 0.037, FLAT-STRIP-006 = 0.045)
         required = this.round4(totalProdQty * compWpm);
       } else if (inpQty > 0 && inpQty !== 1) {
@@ -5870,6 +5862,7 @@ addToDept(org, {
       } else {
         required = this.round4(await this.convertProductQtyToComponentUom(product, component, totalProdQty));
       }
+      required = this.resolveConsumptionQty(explicitCons?.quantity, required, totalProdQty, product, component);
       const uomCode = component?.baseUom?.code ?? '';
       const available = await this.inventoryBalanceService.getAvailableStock(
         companyId, inp.itemId, warehouseId, undefined, undefined, manager,
@@ -5987,6 +5980,38 @@ addToDept(org, {
       remarks.includes('hand packing') ||
       remarks.includes('pkg-')
     );
+  }
+
+  /**
+   * Chooses between the consumption the entry form sent and the server's own figure.
+   * The form's figure can lag the typed output by a digit (PE-2026-04517 sent 1,832 for
+   * 17,662 + 66; PE-2026-05644 sent 964.95 for 9,288 + 36.95), so:
+   *   - same unit on both sides (PCS → PCS, M → M, KG → KG): the server figure is exact and always wins;
+   *   - different units (M → KG): the form's figure stands unless it is more than 25% off.
+   *     Normal weight-per-unit differences stay within that; a missing digit never does.
+   */
+  private resolveConsumptionQty(
+    submitted: number | string | null | undefined,
+    serverQty: number,
+    outputQty: number,
+    product: Item | null | undefined,
+    component: Item | null | undefined,
+  ): number {
+    const sent = Number(submitted);
+    if (!(sent > 0)) return serverQty;
+    const productUom = (product?.baseUom?.code || '').toUpperCase();
+    const sameUnit =
+      (!!productUom && productUom === (component?.baseUom?.code || '').toUpperCase()) ||
+      (this.isCountUomItem(product) && this.isCountUomItem(component));
+    if (sameUnit) return serverQty;
+    // Units differ but nothing was converted: no weight is set up, so there is no figure to compare with.
+    if (!(serverQty > 0) || Math.abs(serverQty - outputQty) < 0.0001) return this.round4(sent);
+    const ratio = sent / serverQty;
+    if (ratio >= 0.75 && ratio <= 1.25) return this.round4(sent);
+    this.logger.warn(
+      `Consumption of ${component?.itemCode ?? 'component'} for ${product?.itemCode ?? 'item'}: form sent ${sent}, used ${serverQty} for output ${outputQty}`,
+    );
+    return serverQty;
   }
 
   /** Factory packing unit factors by UOM code (PCS / GRS / CTN). */

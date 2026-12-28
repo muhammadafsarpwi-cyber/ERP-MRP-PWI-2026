@@ -5741,6 +5741,10 @@ const RawMaterialAvailability: React.FC<{
     if (mainRow && p === mainRow && s < 0.0001) return toNum(fallbackScrapQty);
     return s;
   };
+  // Always the rows on screen now. The lookup below is async, so the rows it started
+  // with can be a keystroke behind by the time it finishes (PE-2026-05644).
+  const liveQtyRef = useRef({ selected, rowScrap });
+  liveQtyRef.current = { selected, rowScrap };
 
   const emptyTrace: Required<Pick<RawMatItem, 'itemId' | 'itemCode' | 'itemName' | 'traceStatus' | 'bomFound' | 'baseQuantity' | 'lines' | 'loading'>> = {
     itemId: '', itemCode: '', itemName: '', traceStatus: 'loading',
@@ -5849,12 +5853,18 @@ const RawMaterialAvailability: React.FC<{
           const prevStageItemCode = rawItemRef?.item?.itemCode ?? null;
           const prevStageItemName = rawItemRef?.item?.name ?? null;
 
-          const productBaseUomId = item?.baseUomId ?? p.uomId;
           // Consumption basis = Good actual output + Rejection scrap (in product UOM), converted to component UOM.
-          const prodQty = Math.max(0, toNum(p.actualQuantity));
-          const scrapQty = rowScrap(p);
-          const totalProdQty = prodQty + scrapQty;
-          const qtyInBase = convertBetweenUoms(p.uomId, productBaseUomId, totalProdQty, lookups.uomConversions);
+          // Call after the last await before the result is stored, never earlier.
+          const readLiveQty = () => {
+            const live = liveQtyRef.current;
+            const row = live.selected.find((r) => r.itemId === itemId) ?? p;
+            const total = Math.max(0, toNum(row.actualQuantity)) + live.rowScrap(row);
+            return {
+              uomId: row.uomId,
+              total,
+              inBase: convertBetweenUoms(row.uomId, item?.baseUomId ?? row.uomId, total, lookups.uomConversions),
+            };
+          };
 
           if (!rawItemRef || !prevStageItemId) {
             setData((prev) => ({
@@ -5919,7 +5929,6 @@ const RawMaterialAvailability: React.FC<{
           }
           if (cancelled) return;
           const baseQuantity = Math.max(1, toNum(bom?.baseQuantity, 1));
-          const units = qtyInBase / baseQuantity;
           const bomLine = (bom?.lines ?? []).find((l) => l.itemId === prevStageItemId);
           const component = rawItemRef.item;
           const componentBaseUomId = component?.baseUomId ?? bomLine?.uomId ?? null;
@@ -5968,7 +5977,9 @@ const RawMaterialAvailability: React.FC<{
             ...(componentItem || {}),
             uomCode: compUom,
           };
-          const prodUom = lookups.uoms.find((u) => u.id === (p.uomId || item?.baseUomId));
+          const liveQty = readLiveQty();
+          const units = liveQty.inBase / baseQuantity;
+          const prodUom = lookups.uoms.find((u) => u.id === (liveQty.uomId || item?.baseUomId));
           const enrichedProduct = {
             ...(item || {}),
             uomCode: prodUom?.code || item?.baseUom?.code || 'PCS',
@@ -6021,7 +6032,7 @@ const RawMaterialAvailability: React.FC<{
               } catch {}
             }
 
-            const totalMeters = totalProdQty;
+            const totalMeters = readLiveQty().total;
             const bom005 = (bom?.lines ?? []).find((bl) => bl.itemId === (strip005?.id || masterInItemId));
             const bom006 = (bom?.lines ?? []).find((bl) => bl.itemId === (strip006?.id || strip006Id));
             const bomRatio005 = bom005 && toNum(bom005.quantity) > 0 && toNum(bom005.quantity) !== 1
@@ -6210,25 +6221,26 @@ const RawMaterialAvailability: React.FC<{
                 // When editing an already-posted entry (alreadyConsumed > 0):
                 // The material was ALREADY issued/deducted by this entry at creation.
                 // Demand is satisfied up to alreadyConsumed. Only excess demand requires new warehouse stock.
-                let shortage = 0;
-                let balance = available - line.required;
-                if (alreadyConsumed > 0) {
-                  if (line.required <= alreadyConsumed) {
-                    shortage = 0;
-                    balance = Math.max(0, available - line.required);
+                const stockFor = (required: number) => {
+                  let shortage = 0;
+                  let balance = available - required;
+                  if (alreadyConsumed > 0) {
+                    if (required <= alreadyConsumed) {
+                      balance = Math.max(0, available - required);
+                    } else {
+                      shortage = Math.max(0, required - alreadyConsumed - Math.max(0, rawCurrent));
+                    }
                   } else {
-                    const extraDemand = line.required - alreadyConsumed;
-                    shortage = Math.max(0, extraDemand - Math.max(0, rawCurrent));
+                    shortage = Math.max(0, -balance);
                   }
-                } else {
-                  shortage = Math.max(0, -balance);
-                }
+                  return { balance, shortage };
+                };
                 setData((prev) => ({
                   ...prev,
                   [itemId]: {
                     ...prev[itemId]!,
                     lines: prev[itemId]!.lines.map((l) => l.lineId === line.lineId
-                      ? { ...l, available, balance, shortage, loadingAvailable: false, availableError: false }
+                      ? { ...l, available, ...stockFor(l.required), loadingAvailable: false, availableError: false }
                       : l),
                   },
                 }));
