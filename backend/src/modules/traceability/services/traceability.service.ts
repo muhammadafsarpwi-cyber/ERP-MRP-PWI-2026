@@ -136,7 +136,9 @@ export class TraceabilityService {
     };
     for (const r of breakdownRows) {
       const key = typeMap[r.type] || (r.dir === 'IN' ? 'otherIn' : 'otherOut');
-      categories[key] = r4((categories[key] || 0) + n(r.qty));
+      // A scrap row going IN is scrap taken off an entry.
+      const sign = r.type === 'PRODUCTION_SCRAP' && r.dir === 'IN' ? -1 : 1;
+      categories[key] = r4((categories[key] || 0) + sign * n(r.qty));
     }
 
     // In-range net (excluding scrap)
@@ -542,7 +544,7 @@ export class TraceabilityService {
       .addSelect('ledger.locationId AS "locationId"')
       .addSelect("COALESCE(SUM(CASE WHEN ledger.transactionType='PRODUCTION_RECEIPT' AND ledger.direction='IN' THEN ledger.quantity ELSE 0 END),0) AS \"produced\"")
       .addSelect("COALESCE(SUM(CASE WHEN ledger.transactionType IN ('PRODUCTION_CONSUMPTION','PRODUCTION_ISSUE') AND ledger.direction='OUT' THEN ledger.quantity ELSE 0 END),0) AS \"consumed\"")
-      .addSelect("COALESCE(SUM(CASE WHEN ledger.transactionType='PRODUCTION_SCRAP' AND ledger.direction='OUT' THEN ledger.quantity ELSE 0 END),0) AS \"scrap\"")
+      .addSelect("COALESCE(SUM(CASE WHEN ledger.transactionType='PRODUCTION_SCRAP' THEN (CASE WHEN ledger.direction='IN' THEN -ledger.quantity ELSE ledger.quantity END) ELSE 0 END),0) AS \"scrap\"")
       .addSelect("COALESCE(SUM(CASE WHEN ledger.transactionType='TRANSFER_IN' AND ledger.direction='IN' THEN ledger.quantity ELSE 0 END),0) AS \"transferIn\"")
       .addSelect("COALESCE(SUM(CASE WHEN ledger.transactionType='TRANSFER_OUT' AND ledger.direction='OUT' THEN ledger.quantity ELSE 0 END),0) AS \"transferOut\"")
       .addSelect("COALESCE(SUM(CASE WHEN ledger.transactionType='ADJUSTMENT_IN' AND ledger.direction='IN' THEN ledger.quantity ELSE 0 END),0) AS \"adjustmentIn\"")
@@ -728,7 +730,7 @@ export class TraceabilityService {
       .select('ledger.itemId AS "itemId"')
       .addSelect("COALESCE(SUM(CASE WHEN ledger.transactionType = 'PRODUCTION_RECEIPT' AND ledger.direction = 'IN' THEN ledger.quantity ELSE 0 END),0) AS \"produced\"")
       .addSelect("COALESCE(SUM(CASE WHEN ledger.transactionType IN ('PRODUCTION_CONSUMPTION','PRODUCTION_ISSUE') AND ledger.direction = 'OUT' THEN ledger.quantity ELSE 0 END),0) AS \"consumed\"")
-      .addSelect("COALESCE(SUM(CASE WHEN ledger.transactionType = 'PRODUCTION_SCRAP' AND ledger.direction = 'OUT' THEN ledger.quantity ELSE 0 END),0) AS \"scrap\"")
+      .addSelect("COALESCE(SUM(CASE WHEN ledger.transactionType = 'PRODUCTION_SCRAP' THEN (CASE WHEN ledger.direction = 'IN' THEN -ledger.quantity ELSE ledger.quantity END) ELSE 0 END),0) AS \"scrap\"")
       .where('ledger.companyId = :companyId', { companyId })
       .andWhere('ledger.itemId IN (:...itemIds)', { itemIds: [...new Set(filtered.map((b) => b.itemId))] });
     if (dateFrom) prodConsScrapQb.andWhere('ledger.transactionDate >= :dateFrom', { dateFrom });

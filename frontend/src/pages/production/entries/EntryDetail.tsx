@@ -906,8 +906,8 @@ export const EntryDetail: React.FC<EntryDetailProps> = ({
     .filter((m) => m.transactionType === 'PRODUCTION_RECEIPT' && m.direction === 'IN')
     .reduce((s, m) => s + toNum(m.quantity), 0);
   const scrapOutTotal = movements
-    .filter((m) => m.transactionType === 'PRODUCTION_SCRAP' && m.direction === 'OUT')
-    .reduce((s, m) => s + toNum(m.quantity), 0);
+    .filter((m) => m.transactionType === 'PRODUCTION_SCRAP')
+    .reduce((s, m) => s + (m.direction === 'IN' ? -toNum(m.quantity) : toNum(m.quantity)), 0);
   const consumptionOutTotal = movements
     .filter((m) => m.transactionType === 'PRODUCTION_CONSUMPTION' && m.direction === 'OUT')
     .reduce((s, m) => s + toNum(m.quantity), 0);

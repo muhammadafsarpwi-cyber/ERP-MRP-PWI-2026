@@ -2406,7 +2406,7 @@ export class RawMaterialReceivingService implements OnModuleInit {
       .addSelect(
         `COALESCE(SUM(CASE 
            WHEN sl.direction = 'OUT' AND (sl.transactionType IN ('PRODUCTION_CONSUMPTION', 'PRODUCTION_ISSUE') OR sl.referenceType = 'PRODUCTION_ENTRY') THEN sl.quantity 
-           WHEN sl.direction = 'IN' AND sl.transactionType = 'PRODUCTION_REVERSAL' THEN -sl.quantity
+           WHEN sl.direction = 'IN' AND sl.transactionType IN ('PRODUCTION_REVERSAL', 'PRODUCTION_SCRAP') THEN -sl.quantity
            ELSE 0 
          END), 0)`,
         'usedInProduction',
@@ -2624,7 +2624,7 @@ export class RawMaterialReceivingService implements OnModuleInit {
     const signedQtyExpr = `CASE WHEN sl.direction = 'IN' THEN sl.quantity ELSE -sl.quantity END`;
     const prodUsedSignedExpr = `CASE
       WHEN sl.direction = 'OUT' AND (sl.transaction_type IN ('PRODUCTION_CONSUMPTION', 'PRODUCTION_ISSUE') OR sl.reference_type = 'PRODUCTION_ENTRY') THEN sl.quantity
-      WHEN sl.direction = 'IN' AND sl.transaction_type = 'PRODUCTION_REVERSAL' THEN -sl.quantity
+      WHEN sl.direction = 'IN' AND sl.transaction_type IN ('PRODUCTION_REVERSAL', 'PRODUCTION_SCRAP') THEN -sl.quantity
       ELSE 0
     END`;
 

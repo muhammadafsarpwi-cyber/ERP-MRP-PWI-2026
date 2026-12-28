@@ -329,7 +329,7 @@ export function exportItemLedgerPdf(data: ItemStockLedgerData, warehouseName?: s
 
       let outVal = '—';
       if (isScrapAudit) {
-        outVal = `Audit: ${formatNumber(m.quantity || m.outQuantity || 0, 2)} (0 bal.)`;
+        outVal = `Audit: ${m.direction === 'IN' ? '−' : ''}${formatNumber(m.quantity || m.outQuantity || 0, 2)} (0 bal.)`;
       } else if (m.outQuantity > 0) {
         outVal = outConv
           ? `-${outConv.fmtCtn}\n-${outConv.fmtGrs} • -${outConv.fmtPcs}`
@@ -457,7 +457,7 @@ export function printItemLedger(data: ItemStockLedgerData, warehouseName?: strin
 
     let outHtml = '<span style="color:#94a3b8;">—</span>';
     if (isScrapAudit) {
-      outHtml = `<div style="color:#b45309;font-weight:600;font-size:8.5px;">Audit: ${formatNumber(m.quantity || m.outQuantity || 0, 2)} (0 bal.)</div>`;
+      outHtml = `<div style="color:#b45309;font-weight:600;font-size:8.5px;">Audit: ${m.direction === 'IN' ? '−' : ''}${formatNumber(m.quantity || m.outQuantity || 0, 2)} (0 bal.)</div>`;
     } else if (m.outQuantity > 0) {
       outHtml = outConv
         ? `<div style="color:#dc2626;font-weight:800;font-size:9.5px;">-${outConv.fmtCtn}</div>

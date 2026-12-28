@@ -387,7 +387,7 @@ export class ItemService implements OnModuleInit {
         operatorName: null,
         targetQuantity: null,
         actualQuantity: sl.direction === 'IN' ? Number(sl.quantity) : -Number(sl.quantity),
-        scrapQuantity: sl.transactionType === 'PRODUCTION_SCRAP' ? Number(sl.quantity) : 0,
+        scrapQuantity: sl.transactionType === 'PRODUCTION_SCRAP' ? (sl.direction === 'IN' ? -Number(sl.quantity) : Number(sl.quantity)) : 0,
         uom: sl.uom,
         status: sl.transactionType,
         referenceNumber: sl.referenceNumber || sl.id,

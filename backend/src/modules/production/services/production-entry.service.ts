@@ -3929,6 +3929,7 @@ addToDept(org, {
    *
    * Reductions are written as `PRODUCTION_REVERSAL` rows (the movement family
    * the system already understands) so later reads net them out correctly.
+   * Scrap is the exception: it never moved stock, so less scrap is a scrap row going IN.
    */
   private async applyInventoryDelta(
     manager: EntityManager,
@@ -4047,9 +4048,9 @@ addToDept(org, {
 
       const posted = await this.stockLedgerService.create({
         companyId,
-        // Less rejected parts stay a scrap row going IN: stock read from the ledger leaves scrap rows
-        // out, but would count a PRODUCTION_REVERSAL of one as parts that came back.
-        transactionType: increasing || (handPacking && delta.family === 'scrap') ? familyType : 'PRODUCTION_REVERSAL',
+        // Less scrap stays a scrap row going IN: stock read from the ledger leaves scrap rows
+        // out, but would count a PRODUCTION_REVERSAL of one as stock that came back.
+        transactionType: increasing || delta.family === 'scrap' ? familyType : 'PRODUCTION_REVERSAL',
         transactionDate,
         itemId: delta.itemId,
         warehouseId: delta.warehouseId,

@@ -709,7 +709,7 @@ export const ItemStockLedgerModal: React.FC<ItemStockLedgerModalProps> = ({
           return (
             <Tooltip title="Recorded for rejection/scrap traceability only — does not deduct stock balance">
               <span style={{ color: isDark ? '#fbbf24' : '#b45309', fontWeight: 600, fontSize: 11.5, fontVariantNumeric: 'tabular-nums' }}>
-                Audit: {formatNumber(r.quantity || v || 0, 2)} (0 bal.)
+                Audit: {r.direction === 'IN' ? '−' : ''}{formatNumber(r.quantity || v || 0, 2)} (0 bal.)
               </span>
             </Tooltip>
           );

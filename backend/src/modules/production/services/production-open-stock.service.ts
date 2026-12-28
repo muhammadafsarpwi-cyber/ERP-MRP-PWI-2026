@@ -909,11 +909,13 @@ export class ProductionOpenStockService {
       const family = entry.transactionType === 'PRODUCTION_REVERSAL'
         ? (REVERSAL_ORIGIN_PATTERN.exec(String(entry.notes ?? ''))?.[1] ?? null)
         : entry.transactionType;
+      // Scrap is a record only: its undo stays a scrap row and leaves the balance alone.
+      const isScrap = entry.transactionType === 'PRODUCTION_SCRAP';
 
       const reversal = await this.stockLedgerService.create(
         {
           companyId,
-          transactionType: 'PRODUCTION_REVERSAL',
+          transactionType: isScrap ? 'PRODUCTION_SCRAP' : 'PRODUCTION_REVERSAL',
           transactionDate: new Date(),
           itemId: entry.itemId,
           warehouseId: entry.warehouseId,
@@ -935,7 +937,7 @@ export class ProductionOpenStockService {
         manager,
       );
 
-      const balance = await manager.findOne(InventoryBalance, {
+      const balance = isScrap ? null : await manager.findOne(InventoryBalance, {
         where: {
           companyId,
           itemId: entry.itemId,
@@ -986,7 +988,8 @@ export class ProductionOpenStockService {
     }
 
     return await this.dataSource.transaction(async (manager) => {
-      const balance = await manager.findOne(InventoryBalance, {
+      // A scrap row never moved the balance, so removing it must not either.
+      const balance = entry.transactionType === 'PRODUCTION_SCRAP' ? null : await manager.findOne(InventoryBalance, {
         where: {
           companyId,
           itemId: entry.itemId,
