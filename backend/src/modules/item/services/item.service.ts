@@ -4,7 +4,7 @@ import { Repository, Not, In, DataSource } from 'typeorm';
 import { populateAuditNames } from '../../organization/helpers/audit-names';
 import { randomUUID } from 'crypto';
 import { Item, ItemStatus, ItemType } from '../entities';
-import { ItemImportCategory, ItemOrigin } from '../entities/item.entity';
+import { ItemImportCategory, ItemOrigin, ItemPriorityTier } from '../entities/item.entity';
 import { CreateItemDto, UpdateItemDto, ItemFilterDto } from '../dto/item.dto';
 import { applyDivisionScopeFilter, assertDivisionInScope } from '../../../common/division-scope.util';
 import { Division, Section, Department } from '../../organization/entities';
@@ -119,6 +119,48 @@ export class ItemService implements OnModuleInit {
     } catch (err: any) {
       this.logger.warn(`Notice during items schema ensure: ${err?.message}`);
     }
+    await this.ensurePriorityTierColumn();
+  }
+
+  /**
+   * Adds `items.priority_tier` when it is missing (migration 1847 records the same change).
+   * The Item entity reads this column, so start-up must fail without it: the host then
+   * keeps the previous version live instead of serving a version whose item queries break.
+   */
+  private async ensurePriorityTierColumn(): Promise<void> {
+    const columnExists = async () => {
+      const rows = await this.dataSource.query(
+        `SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'items' AND column_name = 'priority_tier'`,
+      );
+      return rows.length > 0;
+    };
+
+    const attempts = 4;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (await columnExists()) return;
+        await this.dataSource.transaction(async (manager) => {
+          // SET LOCAL ends with this transaction, so it is safe behind the transaction-mode pooler.
+          await manager.query(`SET LOCAL lock_timeout = '5s'`);
+          await manager.query(`
+            ALTER TABLE public.items
+              ADD COLUMN IF NOT EXISTS priority_tier VARCHAR(24) NOT NULL DEFAULT 'GENERAL_STORE'
+              CONSTRAINT chk_items_priority_tier
+              CHECK (priority_tier IN ('HIGH_CRITICAL', 'MEDIUM_CONSUMABLE', 'GENERAL_STORE'))
+          `);
+        });
+        this.logger.log('Added items.priority_tier.');
+        return;
+      } catch (err: any) {
+        if (attempt >= attempts) {
+          this.logger.error(`Could not add items.priority_tier: ${err?.message}`);
+          throw err;
+        }
+        this.logger.warn(`Adding items.priority_tier failed (attempt ${attempt}): ${err?.message}`);
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
   }
 
   /**
@@ -165,6 +207,12 @@ export class ItemService implements OnModuleInit {
     } catch (err: any) {
       this.logger.warn(`Could not sync BOM recipe for item ${productId}: ${err?.message}`);
     }
+  }
+
+  /** Tier of a new item: the user's choice, else High-Priority Critical when imported. */
+  private initialPriorityTier(dto: Pick<CreateItemDto, 'priorityTier' | 'origin'>): ItemPriorityTier {
+    if (dto.priorityTier && Object.values(ItemPriorityTier).includes(dto.priorityTier)) return dto.priorityTier;
+    return dto.origin === ItemOrigin.IMPORTED ? ItemPriorityTier.HIGH_CRITICAL : ItemPriorityTier.GENERAL_STORE;
   }
 
   /**
@@ -619,6 +667,7 @@ export class ItemService implements OnModuleInit {
     const item = this.itemRepository.create({
       ...cleanDto,
       importCategory: dto.origin === ItemOrigin.IMPORTED ? dto.importCategory ?? ItemImportCategory.OTHER_IMPORTED : null,
+      priorityTier: this.initialPriorityTier(dto),
       id: newItemId,
       sku,
       barcode,
@@ -776,6 +825,7 @@ export class ItemService implements OnModuleInit {
           i.weight_per_meter AS "weightPerMeter",
           i.origin,
           i.import_category AS "importCategory",
+          i.priority_tier AS "priorityTier",
           i.grams_per_meter AS "gramsPerMeter",
           i.finished_weight_per_meter AS "finishedWeightPerMeter",
           i.length_per_piece AS "lengthPerPiece",
@@ -876,6 +926,7 @@ export class ItemService implements OnModuleInit {
       sortField = 'createdAt',
       sortOrder = 'DESC',
       view,
+      priorityTier,
     } = filter;
     const isDirectoryView = view === 'directory';
     const safePage = Math.max(Number(page) || 1, 1);
@@ -926,6 +977,7 @@ export class ItemService implements OnModuleInit {
           'item.weightPerMeter',
           'item.origin',
           'item.importCategory',
+          'item.priorityTier',
           'item.gramsPerMeter',
           'item.finishedWeightPerMeter',
           'item.packagingType',
@@ -1011,6 +1063,7 @@ export class ItemService implements OnModuleInit {
           'item.weightPerMeter',
           'item.origin',
           'item.importCategory',
+          'item.priorityTier',
           'item.gramsPerMeter',
           'item.finishedWeightPerMeter',
           'item.lengthPerPiece',
@@ -1149,6 +1202,7 @@ export class ItemService implements OnModuleInit {
       qb.andWhere('item.itemType IN (:...resolvedTypes)', { resolvedTypes });
     }
     if (itemTypeId) qb.andWhere('item.itemTypeId = :itemTypeId', { itemTypeId });
+    if (priorityTier) qb.andWhere('item.priorityTier = :priorityTier', { priorityTier });
     if (materialRoleUsage) qb.andWhere('item.materialRoleUsage ILIKE :materialRoleUsage', { materialRoleUsage: `%${materialRoleUsage}%` });
     if (categoryId) qb.andWhere('item.categoryId = :categoryId', { categoryId });
     if (companyId) qb.andWhere('item.companyId = :companyId', { companyId });
@@ -1557,6 +1611,16 @@ export class ItemService implements OnModuleInit {
     delete scalarUpdate.bomLines;
 
     await this.itemRepository.update(id, scalarUpdate);
+    if (dto.priorityTier !== undefined && dto.priorityTier !== item.priorityTier) {
+      await this.activityLogService.log({
+        actorUserId: userId,
+        action: 'ITEM_PRIORITY_TIER_CHANGED',
+        targetType: 'items',
+        targetId: id,
+        targetName: item.itemCode,
+        details: JSON.stringify({ from: item.priorityTier ?? null, to: dto.priorityTier }),
+      });
+    }
 
     this.invalidateLookupCache();
     // Fresh read from the database so the returned object reflects the new state.
@@ -3695,6 +3759,7 @@ export class ItemService implements OnModuleInit {
         divisionId: resolvedDivisionId,
         sectionId: resolvedSectionId,
         departmentId: resolvedDepartmentId,
+        priorityTier: this.initialPriorityTier(dto),
         status: (dto as any).status || ItemStatus.ACTIVE,
         createdBy: safeUserId,
         updatedBy: safeUserId,

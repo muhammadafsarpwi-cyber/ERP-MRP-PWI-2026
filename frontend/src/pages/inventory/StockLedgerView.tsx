@@ -48,7 +48,10 @@ import apiService from '../../services/api';
 import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import PageHeader from '../../components/shared/PageHeader';
 import { formatNumber } from '../../utils/numberFormat';
-import { ERPTable, DirectionTag, TableActions, ItemBadge } from '../../components/shared';
+import {
+  ERPTable, DirectionTag, TableActions, ItemBadge,
+  PriorityTierBadge, PriorityTierFilter, priorityTierLabel, type PriorityTier,
+} from '../../components/shared';
 
 const { Text } = Typography;
 dayjs.extend(utc);
@@ -98,7 +101,7 @@ function formatTxType(type: string): string {
 interface LedgerEntry {
   id: string;
   transactionDate: string;
-  item?: { id: string; name: string; itemCode: string; description?: string };
+  item?: { id: string; name: string; itemCode: string; description?: string; priorityTier?: PriorityTier };
   warehouse?: { id: string; name: string; warehouseCode?: string };
   location?: { id: string; name: string };
   transactionType: string;
@@ -126,6 +129,15 @@ const STORE_TRANSACTIONS = [
     .map(value => ({ value, label: formatTxType(value) })),
 ];
 
+interface AppliedFilters {
+  search: string;
+  warehouseId?: string;
+  transactionType?: string;
+  direction?: string;
+  priorityTier?: PriorityTier;
+  dateRange: [any, any] | null;
+}
+
 const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = false }) => {
   const { token } = theme.useToken();
   const title = storeLedger ? 'Store Stock Ledger' : 'Stock Ledger';
@@ -140,7 +152,7 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
-  // Filters
+  // Draft filters. The ledger is queried only with `applied`, set by Apply Filters.
   const [search, setSearch] = useState('');
   const [filterWarehouse, setFilterWarehouse] = useState<string | undefined>(undefined);
   const [filterTxType, setFilterTxType] = useState<string | undefined>(undefined);
@@ -150,6 +162,8 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
     inPakistan().subtract(6, 'day'),
     inPakistan(),
   ]);
+  const [filterTier, setFilterTier] = useState<PriorityTier | undefined>(undefined);
+  const [applied, setApplied] = useState<AppliedFilters>({ search: '', dateRange });
 
   // UI state
   const [filtersCollapsed, setFiltersCollapsed] = useState(false);
@@ -160,13 +174,14 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
-    if (search.trim()) count++;
-    if (filterWarehouse) count++;
-    if (filterTxType) count++;
-    if (filterDirection) count++;
-    if (dateRange && (dateRange[0] || dateRange[1])) count++;
+    if (applied.search) count++;
+    if (applied.warehouseId) count++;
+    if (applied.transactionType) count++;
+    if (applied.direction) count++;
+    if (applied.priorityTier) count++;
+    if (applied.dateRange && (applied.dateRange[0] || applied.dateRange[1])) count++;
     return count;
-  }, [search, filterWarehouse, filterTxType, filterDirection, dateRange]);
+  }, [applied]);
 
   const fetchWarehouses = async () => {
     try {
@@ -188,13 +203,15 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
     setLoading(true);
     try {
       const params: any = { page: pageNum, limit: curPageSize };
-      if (search) params.search = search.trim();
-      if (filterWarehouse) params.warehouseId = filterWarehouse;
+      if (applied.search) params.search = applied.search;
+      if (applied.warehouseId) params.warehouseId = applied.warehouseId;
       if (divisionParam) params.divisionId = divisionParam;
-      if (filterTxType) params.transactionType = filterTxType;
-      if (filterDirection) params.direction = filterDirection;
-      if (dateRange && dateRange[0]) params.dateFrom = `${dateRange[0].format('YYYY-MM-DD')}T00:00:00+05:00`;
-      if (dateRange && dateRange[1]) params.dateTo = `${dateRange[1].format('YYYY-MM-DD')}T23:59:59.999+05:00`;
+      if (applied.transactionType) params.transactionType = applied.transactionType;
+      if (applied.direction) params.direction = applied.direction;
+      if (applied.priorityTier) params.priorityTier = applied.priorityTier;
+      const range = applied.dateRange;
+      if (range && range[0]) params.dateFrom = `${range[0].format('YYYY-MM-DD')}T00:00:00+05:00`;
+      if (range && range[1]) params.dateTo = `${range[1].format('YYYY-MM-DD')}T23:59:59.999+05:00`;
       const response = await apiService.get<{ data: LedgerEntry[]; total: number }>(endpoint, params);
       if (id !== requestId.current) return;
       setEntries(response.data || []);
@@ -207,7 +224,7 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [search, filterWarehouse, divisionParam, filterTxType, filterDirection, dateRange, pageSize, endpoint, message]);
+  }, [applied, divisionParam, pageSize, endpoint, message]);
 
   useEffect(() => {
     fetchWarehouses();
@@ -218,9 +235,17 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
     fetchEntries(page, pageSize);
   }, [page, pageSize, fetchEntries, divisionReady]);
 
-  const handleSearch = () => {
+  // A new `applied` object always triggers one fetch, even when nothing changed.
+  const handleApplyFilters = () => {
+    setApplied({
+      search: search.trim(),
+      warehouseId: filterWarehouse,
+      transactionType: filterTxType,
+      direction: filterDirection,
+      priorityTier: filterTier,
+      dateRange,
+    });
     setPage(1);
-    void fetchEntries(1, pageSize);
   };
 
   const handleResetFilters = () => {
@@ -228,7 +253,9 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
     setFilterWarehouse(undefined);
     setFilterTxType(undefined);
     setFilterDirection(undefined);
+    setFilterTier(undefined);
     setDateRange(null);
+    setApplied({ search: '', dateRange: null });
     setPage(1);
   };
 
@@ -246,6 +273,7 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
       'Date & Time (PKT)',
       'Item Code',
       'Item Name',
+      'Priority Tier',
       'Warehouse',
       'Location',
       'Transaction Type',
@@ -262,6 +290,7 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
       e.transactionDate ? inPakistan(e.transactionDate).format('YYYY-MM-DD HH:mm:ss') : '',
       `"${(e.item?.itemCode || '').replace(/"/g, '""')}"`,
       `"${(e.item?.name || '').replace(/"/g, '""')}"`,
+      `"${e.item ? priorityTierLabel(e.item.priorityTier) : ''}"`,
       `"${(e.warehouse?.name || '').replace(/"/g, '""')}"`,
       `"${(e.location?.name || '').replace(/"/g, '""')}"`,
       `"${formatTxType(e.transactionType).replace(/"/g, '""')}"`,
@@ -305,13 +334,14 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
       doc.text(`Generated: ${dateStr} · Entries on this page: ${entries.length}`, 40, 50);
 
       const head = [
-        ['Date & Time', 'Item Code', 'Item Name', 'Warehouse', 'Location', 'Type', 'Dir', 'Quantity', 'Balance', 'UOM', 'Reference']
+        ['Date & Time', 'Item Code', 'Item Name', 'Priority Tier', 'Warehouse', 'Location', 'Type', 'Dir', 'Quantity', 'Balance', 'UOM', 'Reference']
       ];
 
       const body = entries.map((e) => [
         e.transactionDate ? inPakistan(e.transactionDate).format('YYYY-MM-DD HH:mm') : '—',
         e.item?.itemCode || '—',
         e.item?.name || '—',
+        e.item ? priorityTierLabel(e.item.priorityTier) : '—',
         e.warehouse?.name || '—',
         e.location?.name || '—',
         formatTxType(e.transactionType),
@@ -371,6 +401,7 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
       return `<tr>
         <td>${dateFormatted}</td>
         <td><strong>${itemCode.replace(/[<>&]/g, '')}</strong><br/><span style="color:${token.colorTextSecondary};font-size:10.5px;">${itemName.replace(/[<>&]/g, '')}</span></td>
+        <td>${e.item ? priorityTierLabel(e.item.priorityTier) : '—'}</td>
         <td>${whName.replace(/[<>&]/g, '')}</td>
         <td>${typeStr}</td>
         <td style="color:${dirColor}; font-weight:600;">${isDirIn ? '↑ IN' : '↓ OUT'}</td>
@@ -406,6 +437,7 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
           <tr>
             <th>Date & Time</th>
             <th>Item</th>
+            <th>Priority Tier</th>
             <th>Warehouse</th>
             <th>Transaction Type</th>
             <th>Direction</th>
@@ -489,6 +521,7 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
                 {itemCode}
               </div>
             )}
+            <PriorityTierBadge tier={r.item.priorityTier} style={{ marginTop: token.marginXXS }} />
           </div>
         );
       },
@@ -805,6 +838,7 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
           <Space size={8}>
             <DivisionFilterSelect filter={divisionFilter} onChange={() => {
               setFilterWarehouse(undefined);
+              setApplied((prev) => (prev.warehouseId ? { ...prev, warehouseId: undefined } : prev));
               setEntries([]);
               setTotal(0);
               setPage(1);
@@ -825,6 +859,9 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
 
         {!filtersCollapsed && (
           <div className="erp-collapsible-filters__body">
+            <div style={{ marginBottom: token.marginSM }}>
+              <PriorityTierFilter value={filterTier} onChange={setFilterTier} />
+            </div>
             <Row gutter={[10, 10]} align="middle">
               <Col xs={24} sm={12} md={6} lg={5}>
                 <Text type="secondary" style={{ display: 'block', fontSize: 11, marginBottom: 2 }}>
@@ -834,11 +871,8 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
                   placeholder="Search item, code, reference…"
                   prefix={<SearchOutlined style={{ color: token.colorTextSecondary }} />}
                   value={search}
-                  onChange={(e) => {
-                    setSearch(e.target.value);
-                    setPage(1);
-                  }}
-                  onPressEnter={handleSearch}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onPressEnter={handleApplyFilters}
                   allowClear
                 />
               </Col>
@@ -850,7 +884,7 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
                 <Select
                   placeholder="All Warehouses"
                   value={filterWarehouse}
-                  onChange={(v) => { setFilterWarehouse(v); setPage(1); }}
+                  onChange={setFilterWarehouse}
                   style={{ width: '100%' }}
                   allowClear
                   showSearch
@@ -866,7 +900,7 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
                 <Select
                   placeholder="All Types"
                   value={filterTxType}
-                  onChange={(v) => { setFilterTxType(v); setPage(1); }}
+                  onChange={setFilterTxType}
                   style={{ width: '100%' }}
                   allowClear
                   options={storeLedger ? STORE_TRANSACTIONS : TRANSACTION_TYPES}
@@ -880,7 +914,7 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
                 <Select
                   placeholder="All Directions"
                   value={filterDirection}
-                  onChange={(v) => { setFilterDirection(v); setPage(1); }}
+                  onChange={setFilterDirection}
                   style={{ width: '100%' }}
                   allowClear
                   options={DIRECTION_OPTIONS}
@@ -894,7 +928,7 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
                 <RangePicker
                   style={{ width: '100%' }}
                   value={dateRange}
-                  onChange={(dates) => { setDateRange(dates as [any, any]); setPage(1); }}
+                  onChange={(dates) => setDateRange(dates as [any, any])}
                 />
               </Col>
 
@@ -903,8 +937,8 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
                   Actions
                 </Text>
                 <Space size={6}>
-                  <Button type="primary" icon={<SearchOutlined />} onClick={handleSearch}>
-                    Search
+                  <Button type="primary" icon={<SearchOutlined />} onClick={handleApplyFilters}>
+                    Apply Filters
                   </Button>
                   <Tooltip title="Reset filters">
                     <Button icon={<ReloadOutlined />} onClick={handleResetFilters} />
@@ -967,6 +1001,9 @@ const StockLedgerView: React.FC<{ storeLedger?: boolean }> = ({ storeLedger = fa
             </Descriptions.Item>
             <Descriptions.Item label="Item Name">
               {selectedEntry.item?.name || '—'}
+            </Descriptions.Item>
+            <Descriptions.Item label="Priority Tier" span={2}>
+              {selectedEntry.item ? <PriorityTierBadge tier={selectedEntry.item.priorityTier} /> : '—'}
             </Descriptions.Item>
             <Descriptions.Item label="Transaction Type">
               <Tag color={txTypeColorMap[selectedEntry.transactionType] || 'default'}>

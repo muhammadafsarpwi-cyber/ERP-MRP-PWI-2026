@@ -7,7 +7,7 @@ import {
 import type { MenuProps } from 'antd';
 import {
   ApartmentOutlined, AppstoreOutlined, SubnodeOutlined, ShopOutlined, ArrowDownOutlined, ArrowUpOutlined, ClearOutlined, DeleteOutlined, DollarOutlined, DownloadOutlined, EditOutlined,
-  EyeOutlined, FileAddOutlined, FilterOutlined, ImportOutlined, InboxOutlined, MoreOutlined,
+  EyeOutlined, FileAddOutlined, FilterOutlined, FlagOutlined, ImportOutlined, InboxOutlined, MoreOutlined,
   PauseCircleOutlined, PlayCircleOutlined, PlusOutlined, PrinterOutlined, CloseCircleOutlined,
   ReloadOutlined, SearchOutlined, ScanOutlined, HistoryOutlined, DatabaseOutlined, ProjectOutlined, ArrowRightOutlined,
   BankOutlined, BuildOutlined, CheckCircleOutlined, CustomerServiceOutlined, FolderOutlined, SettingOutlined, ToolOutlined,
@@ -35,6 +35,7 @@ import {
   PageHeader, StatusBadge, EmptyState, ERPTable, TabKeepAlive, GlobalLoading,
   BarcodeScanner, BarcodePrint, DraggableResizableModal, HeaderCell,
   SaveResultDialog, DeleteConfirmModal, type SaveResultPhase, type SaveResultData,
+  PriorityTierBadge, PriorityTierFilter, PRIORITY_TIER_OPTIONS, priorityTierLabel, toPriorityTier, type PriorityTier,
 } from '../../components/shared';
 import JsBarcode from 'jsbarcode';
 import {
@@ -364,6 +365,7 @@ const DEFAULT_ITEM_VISIBLE_COLUMNS: Record<string, boolean> = {
   wireDiaLength: true,
   flatSpec: true,
   itemType: true,
+  priorityTier: true,
   materialRoleUsage: true,
   routeType: true,
   uom: true,
@@ -381,6 +383,7 @@ const ITEM_COLUMN_LABELS: Record<string, string> = {
   wireDiaLength: 'Wire / Dia · Length',
   flatSpec: 'Flat Spec (mm)',
   itemType: 'Item Type',
+  priorityTier: 'Priority Tier',
   materialRoleUsage: 'Material Role / Usage',
   routeType: 'Route Type',
   uom: 'UOM / Conversion',
@@ -699,6 +702,7 @@ const ItemManagement: React.FC = () => {
     fDivision?: string; fSection?: string; fDepartment?: string;
     fCategory?: string; fItemType?: string; fRoleUsage?: string;
     fRouteType?: string; fStatus?: string; fStoreItem?: string;
+    fPriorityTier?: PriorityTier;
     search: string; searchInput: string;
     page: number; pageSize: number;
     sortField: string; sortOrder: string;
@@ -815,6 +819,7 @@ const ItemManagement: React.FC = () => {
   const [fStatus, setFStatus] = useState<string | undefined>(savedFilters?.fStatus);
   // Store Department membership filter: STORE = is_store_item, NON_STORE = raw / WIP / finished goods.
   const [fStoreItem, setFStoreItem] = useState<string | undefined>(savedFilters?.fStoreItem);
+  const [fPriorityTier, setFPriorityTier] = useState<PriorityTier | undefined>(savedFilters?.fPriorityTier);
   const [activeTab, setActiveTab] = useState<string>(savedFilters?.activeTab ?? 'all');
 
   const [visibleCols, setVisibleCols] = useState<Record<string, boolean>>(() => {
@@ -1218,8 +1223,11 @@ const ItemManagement: React.FC = () => {
     if (fStoreItem) {
       result.push({ key: 'storeItem', label: 'Store', value: fStoreItem === 'STORE' ? 'Store Items' : 'Non-Store Items' });
     }
+    if (fPriorityTier) {
+      result.push({ key: 'priorityTier', label: 'Priority Tier', value: priorityTierLabel(fPriorityTier) });
+    }
     return result;
-  }, [fDivision, fCategory, fSection, fDepartment, fRouteType, fStatus, fRoleUsage, fStoreItem, divisions, flatCategories, sections, departments, routeTypes]);
+  }, [fDivision, fCategory, fSection, fDepartment, fRouteType, fStatus, fRoleUsage, fStoreItem, fPriorityTier, divisions, flatCategories, sections, departments, routeTypes]);
 
   const onRemoveChip = (key: string) => {
     if (key === 'division') {
@@ -1241,13 +1249,15 @@ const ItemManagement: React.FC = () => {
       setFRoleUsage(undefined);
     } else if (key === 'storeItem') {
       setFStoreItem(undefined);
+    } else if (key === 'priorityTier') {
+      setFPriorityTier(undefined);
     }
     setPage(1);
   };
 
   const activeFilterCount = useMemo(
-    () => [fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus, fStoreItem].filter(Boolean).length,
-    [fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus, fStoreItem],
+    () => [fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus, fStoreItem, fPriorityTier].filter(Boolean).length,
+    [fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus, fStoreItem, fPriorityTier],
   );
 
   const toUnique = useCallback(
@@ -1303,10 +1313,10 @@ const ItemManagement: React.FC = () => {
   const queryState = useMemo<ItemQueryState>(
     () => ({
       page, pageSize, sortField, sortOrder, search,
-      fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus,
+      fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus, fPriorityTier,
     }),
     [page, pageSize, sortField, sortOrder, search,
-      fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus],
+      fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus, fPriorityTier],
   );
 
   const buildParams = useCallback(
@@ -1669,6 +1679,7 @@ const ItemManagement: React.FC = () => {
       if (fCategory && itemCatId !== fCategory) continue;
       if (fRouteType && itemRtId !== fRouteType && r.routeType !== fRouteType) continue;
       if (fStatus && r.status !== fStatus) continue;
+      if (fPriorityTier && toPriorityTier(r.priorityTier) !== fPriorityTier) continue;
       if (fStoreItem) {
         const isStore = Boolean((r as any).isStoreItem ?? (r as any).is_store_item);
         if (fStoreItem === 'STORE' ? !isStore : isStore) continue;
@@ -1757,7 +1768,7 @@ const ItemManagement: React.FC = () => {
     };
   }, [
     allItems, serverTotal, hasFullDataset,
-    fDivision, fSection, fDepartment, fCategory, fRouteType, fStatus, fRoleUsage, fItemType, fStoreItem, search,
+    fDivision, fSection, fDepartment, fCategory, fRouteType, fStatus, fRoleUsage, fItemType, fStoreItem, fPriorityTier, search,
     sortField, sortOrder, page, pageSize, stats, pipelineStats, typeLabelMap,
   ]);
 
@@ -1845,6 +1856,7 @@ const ItemManagement: React.FC = () => {
     setFRouteType(undefined);
     setFStatus(undefined);
     setFStoreItem(undefined);
+    setFPriorityTier(undefined);
     setActiveTab('all');
     setPage(1);
     setSortField('itemCode');
@@ -2076,6 +2088,7 @@ const ItemManagement: React.FC = () => {
       weightPerMeter: record.weightPerMeter ?? undefined,
       origin: record.origin ?? 'LOCAL',
       importCategory: record.importCategory ?? undefined,
+      priorityTier: record.priorityTier,
       gramsPerMeter: record.gramsPerMeter == null ? undefined : Number(record.gramsPerMeter),
       finishedWeightPerMeter: (record as any).finishedWeightPerMeter ?? (record as any).finished_weight_per_meter ?? undefined,
       lengthPerPiece: record.lengthPerPiece ?? undefined,
@@ -2284,6 +2297,7 @@ const ItemManagement: React.FC = () => {
       weightPerMeter: record.weightPerMeter ?? undefined,
       origin: record.origin ?? 'LOCAL',
       importCategory: record.importCategory ?? undefined,
+      priorityTier: record.priorityTier,
       gramsPerMeter: record.gramsPerMeter == null ? undefined : Number(record.gramsPerMeter),
       finishedWeightPerMeter: (record as any).finishedWeightPerMeter ?? (record as any).finished_weight_per_meter ?? undefined,
       lengthPerPiece: record.lengthPerPiece ?? undefined,
@@ -2431,6 +2445,9 @@ const ItemManagement: React.FC = () => {
           payload.bomLines = validBomLines;
         }
       }
+
+      // Send the tier only when it was changed here, so saving a stale form cannot undo another change.
+      if (editing && payload.priorityTier === editing.priorityTier) delete payload.priorityTier;
 
       // When editing an existing item, any clearable field that is empty in the form
       // must be explicitly sent as null to persist the clearance in the database.
@@ -2915,7 +2932,7 @@ const ItemManagement: React.FC = () => {
   };
 
   const EXPORT_HEADERS = [
-    'Item Code', 'Name', 'SKU', 'Short Name', 'Item Type', 'Material Role / Usage', 'Category', 'Division', 'Section',
+    'Item Code', 'Name', 'SKU', 'Short Name', 'Item Type', 'Priority Tier', 'Material Role / Usage', 'Category', 'Division', 'Section',
     'Department', 'Wire Size (mm)', 'Diameter (mm)', 'Thickness (mm)', 'Width (mm)', 'Route Type',
     'Process 1', 'Process 2', 'Process 3', 'Process 4', 'Process 5', 'Process 6',
     'Final Product', 'Packing / Next Step', 'Base UOM', 'Weight per Piece (KG)',
@@ -2925,6 +2942,7 @@ const ItemManagement: React.FC = () => {
   const itemToExportRow = (r: Item): Array<string | number | null | undefined> => [
     r.itemCode, r.name, r.sku ?? '', r.shortName ?? '',
     typeName(r.itemType),
+    priorityTierLabel(r.priorityTier),
     r.materialRoleUsage || ((r.itemType === 'RAW_MATERIAL' || (r.itemType || '').toUpperCase().includes('RAW')) ? 'Process Component Materials' : ''),
     categoryName(r) ?? '',
     divisionName(r) ?? '',
@@ -3047,6 +3065,7 @@ const ItemManagement: React.FC = () => {
       if (rt) parts.push(`Route: ${rt.name?.trim() ? rt.name : rt.routeCode}`);
     }
     if (fStatus) parts.push(`Status: ${fStatus}`);
+    if (fPriorityTier) parts.push(`Priority Tier: ${priorityTierLabel(fPriorityTier)}`);
     return parts.length ? parts.join('   |   ') : 'All items';
   };
 
@@ -3069,6 +3088,7 @@ const ItemManagement: React.FC = () => {
             <td class="num">${formatDimension(r.thicknessMm)}</td>
             <td class="num">${formatDimension(r.widthMm)}</td>
             <td>${typeName(r.itemType)}</td>
+            <td>${priorityTierLabel(r.priorityTier)}</td>
             <td>${r.materialRoleUsage || ((r.itemType === 'RAW_MATERIAL' || (r.itemType || '').toUpperCase().includes('RAW')) ? 'Process Component Materials' : '')}</td>
             <td>${r.routeType ? routeTypeLabel({ routeType: r.routeType, routeTypeId: r.routeTypeId, routeTypeRef: r.routeTypeRef } as Item) : ''}</td>
             <td>${r.baseUomName ?? ''}</td><td class="status ${(r.status ? String(r.status).toLowerCase() : '')}">${r.status ?? ''}</td>
@@ -3095,8 +3115,8 @@ const ItemManagement: React.FC = () => {
   <div class="meta">Generated ${new Date().toLocaleString()} &nbsp;&middot;&nbsp; ${rows.length} items</div>
   <div class="filters"><b>Filters:</b> ${filterSummary()}</div>
   <table>
-    <thead><tr><th>Item Code</th><th>Name</th><th>Division</th><th>Section</th><th>Department</th><th class="num">Wire (mm)</th><th class="num">Thk (mm)</th><th class="num">Wid (mm)</th><th>Type</th><th>Role / Usage</th><th>Route</th><th>UOM</th><th>Status</th></tr></thead>
-    <tbody>${bodyRows || '<tr><td colspan="13" style="text-align:center;color:#999">No items found</td></tr>'}</tbody>
+    <thead><tr><th>Item Code</th><th>Name</th><th>Division</th><th>Section</th><th>Department</th><th class="num">Wire (mm)</th><th class="num">Thk (mm)</th><th class="num">Wid (mm)</th><th>Type</th><th>Priority Tier</th><th>Role / Usage</th><th>Route</th><th>UOM</th><th>Status</th></tr></thead>
+    <tbody>${bodyRows || '<tr><td colspan="14" style="text-align:center;color:#999">No items found</td></tr>'}</tbody>
   </table>
 <script>window.onload = function () { window.print(); };</script>
 </body></html>`);
@@ -3124,7 +3144,7 @@ const ItemManagement: React.FC = () => {
       doc.setTextColor(120);
       doc.text(`Generated ${new Date().toLocaleString()} \u00B7 ${rows.length} item(s)`, 40, 56);
       doc.text(`Filters: ${filterSummary()}`, 40, 70);
-      const head = [['Item Code', 'Item Name', 'Division', 'Section', 'Department', 'Wire (mm)', 'Thk (mm)', 'Wid (mm)', 'Item Type', 'Role / Usage', 'Route', 'UOM', 'Status']];
+      const head = [['Item Code', 'Item Name', 'Division', 'Section', 'Department', 'Wire (mm)', 'Thk (mm)', 'Wid (mm)', 'Item Type', 'Priority Tier', 'Role / Usage', 'Route', 'UOM', 'Status']];
       const body = rows.map((r) => [
         r.itemCode,
         r.name,
@@ -3135,6 +3155,7 @@ const ItemManagement: React.FC = () => {
         formatDimension(r.thicknessMm),
         formatDimension(r.widthMm),
         typeName(r.itemType),
+        priorityTierLabel(r.priorityTier),
         r.materialRoleUsage || ((r.itemType === 'RAW_MATERIAL' || (r.itemType || '').toUpperCase().includes('RAW')) ? 'Process Component Materials' : ''),
         routeTypeLabel(r),
         r.baseUomName ?? '',
@@ -3960,6 +3981,13 @@ const ItemManagement: React.FC = () => {
       },
     },
     {
+      title: <HeaderCell icon={<FlagOutlined />} first="Priority" second="Tier" />,
+      dataIndex: 'priorityTier',
+      key: 'priorityTier',
+      width: 175,
+      render: (tier: string | undefined) => <PriorityTierBadge tier={tier} />,
+    },
+    {
       title: <HeaderCell icon={<ShopOutlined />} first="Store" second="Item" />,
       key: 'isStoreItem',
       width: 92,
@@ -4415,7 +4443,7 @@ const ItemManagement: React.FC = () => {
     <TabKeepAlive
       tabId={MASTER_PRODUCTS_ITEMS_TAB_ID}
       load={async () => { }}
-      serialize={() => ({ items: allItems, total: serverTotal, stats: kpiStats, typeCounts, uoms, categories, divisions, sections, departments, routeTypes, masterItemTypes, filterState: { fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus, fStoreItem, search, searchInput, page, pageSize, sortField, sortOrder, activeTab, showFilters } })}
+      serialize={() => ({ items: allItems, total: serverTotal, stats: kpiStats, typeCounts, uoms, categories, divisions, sections, departments, routeTypes, masterItemTypes, filterState: { fDivision, fSection, fDepartment, fCategory, fItemType, fRoleUsage, fRouteType, fStatus, fStoreItem, fPriorityTier, search, searchInput, page, pageSize, sortField, sortOrder, activeTab, showFilters } })}
     >
       <div style={{ padding: '4px 6px', width: '100%' }}>
         <PageHeader
@@ -4495,6 +4523,16 @@ const ItemManagement: React.FC = () => {
               borderTop: '1px solid var(--theme-border, #f0f0f0)',
             }}
           >
+            <div style={{ marginBottom: token.marginSM }}>
+              <PriorityTierFilter
+                value={fPriorityTier}
+                onChange={(tier) => {
+                  setFPriorityTier(tier);
+                  setPage(1);
+                }}
+              />
+            </div>
+
             {/* Top Header Row: Filter Toggle & Active Chips on Left | Search & Columns on Right */}
             <div
               style={{
@@ -5089,6 +5127,7 @@ const ItemManagement: React.FC = () => {
                           { label: 'SKU', children: txt(detailItem.sku) },
                           { label: 'Short Name', children: txt(detailItem.shortName) },
                           { label: 'Item Type', children: txt(typeName(detailItem.itemType)) },
+                          { label: 'Priority Tier', children: <PriorityTierBadge tier={detailItem.priorityTier} /> },
                           {
                             label: 'Material Role / Usage',
                             children: (
@@ -6127,6 +6166,18 @@ const ItemManagement: React.FC = () => {
                                   notFoundContent={routeTypesState === 'error' ? 'Route types could not be loaded' : 'No active route types'}
                                   options={toUnique(routeTypes, (rt) => rt.name?.trim() ? rt.name : rt.routeCode)}
                                   placeholder="Select route type"
+                                />
+                              </Form.Item>
+                              <Form.Item
+                                name="priorityTier"
+                                label={<span style={{ fontWeight: 600 }}>Priority Tier</span>}
+                                extra={editing ? undefined : 'Left empty, imported items become High-Priority Critical and all others General Store.'}
+                              >
+                                <Select
+                                  size={screens.xs ? 'large' : 'middle'}
+                                  allowClear={!editing}
+                                  options={PRIORITY_TIER_OPTIONS}
+                                  placeholder="Set automatically"
                                 />
                               </Form.Item>
                               <Form.Item name="origin" label="Origin">

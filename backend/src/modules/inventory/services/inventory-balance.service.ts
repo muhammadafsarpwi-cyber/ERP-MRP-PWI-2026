@@ -75,6 +75,8 @@ export class InventoryBalanceService {
     consolidate?: boolean | string;
     /** Store Department views: only items marked as Store Items in the Item Master. */
     storeItemsOnly?: boolean;
+    /** Store priority tier of the item. */
+    priorityTier?: string;
   }): Promise<{ data: InventoryBalance[]; total: number }> {
     const { page = 1, limit = 20, companyId, itemId, warehouseId, divisionId, consolidate } = filter;
     const isConsolidated = consolidate === true || consolidate === 'true' || consolidate === '1';
@@ -88,7 +90,7 @@ export class InventoryBalanceService {
         'item.id', 'item.itemCode', 'item.name', 'item.shortName', 'item.itemType', 'item.categoryId', 'item.baseUomId',
         'item.divisionId', 'item.departmentId', 'item.status', 'item.isActive', 'item.isStoreItem', 'item.materialRoleUsage',
         'item.minimumStockLevel', 'item.maximumStockLevel', 'item.reorderLevel', 'item.safetyStockLevel',
-        'item.weightPerPiece', 'item.costPrice',
+        'item.weightPerPiece', 'item.costPrice', 'item.priorityTier',
       ])
       .leftJoin('balance.warehouse', 'warehouse')
       .addSelect(['warehouse.id', 'warehouse.warehouseCode', 'warehouse.name', 'warehouse.warehouseType', 'warehouse.divisionId', 'warehouse.status'])
@@ -104,6 +106,7 @@ export class InventoryBalanceService {
     if (warehouseId) qb.andWhere('balance.warehouseId = :warehouseId', { warehouseId });
     if (divisionId) qb.andWhere('warehouse.divisionId = :divisionId', { divisionId });
     if (filter.storeItemsOnly) qb.andWhere(storeItemCondition('item.isStoreItem', 'item.itemType'));
+    if (filter.priorityTier) qb.andWhere('item.priorityTier = :priorityTier', { priorityTier: filter.priorityTier });
 
     qb.orderBy('item.itemCode', 'ASC')
       .addOrderBy('balance.createdAt', 'DESC');

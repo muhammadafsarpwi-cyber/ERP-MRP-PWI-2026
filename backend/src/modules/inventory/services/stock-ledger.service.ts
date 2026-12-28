@@ -114,6 +114,8 @@ export class StockLedgerService {
     referenceId?: string;
     /** Store Department views: only items marked as Store Items in the Item Master. */
     storeItemsOnly?: boolean;
+    /** Store priority tier of the item. */
+    priorityTier?: string;
   }, allowedDivisionIds?: string[] | undefined): Promise<{ data: StockLedger[]; total: number }> {
     const {
       page = 1,
@@ -171,12 +173,16 @@ export class StockLedgerService {
         'ledger.id', 'ledger.transactionDate', 'ledger.transactionType', 'ledger.direction',
         'ledger.quantity', 'ledger.referenceType', 'ledger.referenceNumber', 'ledger.notes',
         'ledger.serialNumber', 'ledger.referenceId', 'location.id', 'location.name',
-        'item.id', 'item.itemCode', 'item.name', 'item.description',
+        'item.id', 'item.itemCode', 'item.name', 'item.description', 'item.priorityTier',
         'warehouse.id', 'warehouse.name', 'warehouse.warehouseCode', 'uom.id', 'uom.code', 'uom.name',
       ]);
     }
     if (filter.storeItemsOnly) {
       conditions.push(storeItemCondition('item.isStoreItem', 'item.itemType'));
+    }
+    if (filter.priorityTier) {
+      conditions.push('item.priorityTier = :priorityTier');
+      params.priorityTier = filter.priorityTier;
     }
     if (transactionType) {
       conditions.push('ledger.transactionType = :transactionType');

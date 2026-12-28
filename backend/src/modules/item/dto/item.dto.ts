@@ -15,7 +15,7 @@ import {
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ItemImportCategory, ItemOrigin, RouteType } from '../entities/item.entity';
+import { ItemImportCategory, ItemOrigin, ItemPriorityTier, RouteType } from '../entities/item.entity';
 import { IsUUID } from '../../../common/uuid-loose.validator';
 
 export const ROUTE_TYPES = Object.values(RouteType) as string[];
@@ -47,6 +47,11 @@ class ItemImportSettingsDto {
   @IsOptional()
   @IsIn(Object.values(ItemImportCategory))
   importCategory?: ItemImportCategory | null;
+
+  @ApiPropertyOptional({ enum: ItemPriorityTier, description: 'Store priority tier' })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(Object.values(ItemPriorityTier))
+  priorityTier?: ItemPriorityTier;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
@@ -1178,6 +1183,11 @@ export class ItemFilterDto {
   @IsUUID('loose')
   @IsOptional()
   itemTypeId?: string;
+
+  @ApiPropertyOptional({ enum: ItemPriorityTier, description: 'Filter by store priority tier' })
+  @IsIn(Object.values(ItemPriorityTier))
+  @IsOptional()
+  priorityTier?: string;
 
   @ApiPropertyOptional({ description: 'Filter by Material Role / Usage' })
   @IsString()

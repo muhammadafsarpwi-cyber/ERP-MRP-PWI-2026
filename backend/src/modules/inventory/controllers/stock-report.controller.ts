@@ -61,6 +61,7 @@ export class StockReportController {
   async storeLedger(@Req() req: any, @Query() query: {
     page?: string; limit?: string; search?: string; divisionId?: string; warehouseId?: string;
     direction?: string; transactionType?: string; dateFrom?: string; dateTo?: string;
+    priorityTier?: string;
   }) {
     const result = await this.stockLedgerService.findAll({
       companyId: this.resolveCompanyId(req),
@@ -72,6 +73,7 @@ export class StockReportController {
       search: query.search,
       transactionType: query.transactionType,
       direction: query.direction,
+      priorityTier: query.priorityTier,
       transactionDateFrom: query.dateFrom ? new Date(query.dateFrom) : undefined,
       transactionDateTo: query.dateTo ? new Date(query.dateTo) : undefined,
     }, divisionScopeFromRequest(req));
@@ -99,6 +101,7 @@ export class StockReportController {
   @ApiQuery({ name: 'sortField', required: false })
   @ApiQuery({ name: 'sortOrder', required: false })
   @ApiQuery({ name: 'storeItemsOnly', required: false, description: 'true = only items marked as Store Items' })
+  @ApiQuery({ name: 'priorityTier', required: false, description: 'HIGH_CRITICAL, MEDIUM_CONSUMABLE or GENERAL_STORE' })
   async getLedger(
     @Req() req: any,
     @Query('page') page?: number,
@@ -117,6 +120,7 @@ export class StockReportController {
     @Query('sortOrder') sortOrder?: string,
     @Query('divisionId') divisionId?: string,
     @Query('storeItemsOnly') storeItemsOnly?: string,
+    @Query('priorityTier') priorityTier?: string,
   ) {
     const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     const divisionFilter = explicitDivisionFilter(req, divisionId);
@@ -130,6 +134,7 @@ export class StockReportController {
       transactionDateFrom: dateFrom ? new Date(dateFrom) : undefined,
       transactionDateTo: dateTo ? new Date(dateTo) : undefined,
       storeItemsOnly: storeItemsOnly === 'true',
+      priorityTier,
     });
     return { success: true, ...result };
   }

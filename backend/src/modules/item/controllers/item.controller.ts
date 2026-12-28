@@ -3,7 +3,7 @@ import { ApiTags, ApiOperation, ApiParam, ApiQuery, ApiBearerAuth } from '@nestj
 import { ItemService } from '../services/item.service';
 import { ItemConversionService } from '../services/item-conversion.service';
 import { CreateItemDto, UpdateItemDto, ConvertUomDto, BulkCreateItemsDto } from '../dto/item.dto';
-import { ItemStatus } from '../entities';
+import { ItemPriorityTier, ItemStatus } from '../entities';
 import { SupabaseJwtGuard } from '../../auth/guards/supabase-jwt.guard';
 import { PermissionGuard, RequirePermission } from '../../auth/guards/permission.guard';
 import { OrgScopeGuard } from '../../auth/guards/org-scope.guard';
@@ -89,6 +89,7 @@ export class ItemController {
   @ApiQuery({ name: 'sortField', required: false })
   @ApiQuery({ name: 'sortOrder', required: false })
   @ApiQuery({ name: 'view', required: false, enum: ['directory', 'full'] })
+  @ApiQuery({ name: 'priorityTier', required: false, enum: ItemPriorityTier })
   async findAll(
     @Req() req: any,
     @Query('page') page?: number,
@@ -119,6 +120,7 @@ export class ItemController {
     @Query('sortField') sortField?: string,
     @Query('sortOrder') sortOrder?: string,
     @Query('view') view?: 'directory' | 'full',
+    @Query('priorityTier') priorityTier?: string,
   ) {
     const result = await this.itemService.findAll({
       page: Number(page) || 1, limit: Number(limit) || 20, search, status, itemType, itemTypes, itemTypeId, categoryId, companyId,
@@ -129,7 +131,7 @@ export class ItemController {
       active: active === 'true' ? true : active === 'false' ? false : undefined,
       isPurchasable, isSellable, isManufacturable, isStockItem, trackInventory,
       isStoreItem: isStoreItem === 'true' ? true : isStoreItem === 'false' ? false : undefined,
-      sortField, sortOrder, view,
+      sortField, sortOrder, view, priorityTier,
       allowedDivisionIds: this.divisions(req),
     });
     return { success: true, ...result };

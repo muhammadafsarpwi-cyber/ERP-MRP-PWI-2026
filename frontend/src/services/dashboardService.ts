@@ -1,5 +1,6 @@
 import { dominantUnit, normalizeQty } from '../utils/quantityUnits';
 import apiService from './api';
+import type { PriorityTier } from '../components/shared/PriorityTier';
 
 export interface DashboardFilters {
   divisionId?: string;
@@ -51,7 +52,13 @@ export interface ExecutiveKpis {
     shipments: number;
   };
   maintenance: { created: number; closed: number; open: number; completionPct: number };
-  lowStock: { items: number; outOfStock: number; bufferPercent: number };
+  lowStock: {
+    items: number;
+    outOfStock: number;
+    bufferPercent: number;
+    /** The same counts split by store priority tier. Missing from an older backend. */
+    byTier?: Record<PriorityTier, { items: number; outOfStock: number }>;
+  };
   purchaseOrders: { open: number; overdue: number; onTime: number; onTimePct: number };
 }
 
@@ -155,6 +162,8 @@ export interface InventorySummary {
     name: string;
     minimumStockLevel: number;
     onHand: number;
+    uom?: string | null;
+    priorityTier?: PriorityTier;
   }>;
   recentTransactions: Array<{
     id: string;

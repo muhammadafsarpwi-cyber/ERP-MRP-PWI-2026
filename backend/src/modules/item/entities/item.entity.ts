@@ -41,6 +41,16 @@ export enum ItemImportCategory {
   OTHER_IMPORTED = 'OTHER_IMPORTED',
 }
 
+/** Store priority class. Drives the tier filter, the tier badge and critical low-stock alerts. */
+export enum ItemPriorityTier {
+  /** Imported items and high-value core materials. */
+  HIGH_CRITICAL = 'HIGH_CRITICAL',
+  /** Packaging, process chemicals, lubricants and active machine spares. */
+  MEDIUM_CONSUMABLE = 'MEDIUM_CONSUMABLE',
+  /** General store, hardware and office consumables. */
+  GENERAL_STORE = 'GENERAL_STORE',
+}
+
 export enum RouteType {
   DIRECT_SPOKE = 'DIRECT_SPOKE',
   STANDARD_SPD = 'STANDARD_SPD',
@@ -59,6 +69,9 @@ export class Item extends BaseEntity {
 
   @Column({ name: 'import_category', type: 'varchar', length: 24, nullable: true })
   importCategory?: ItemImportCategory | null;
+
+  @Column({ name: 'priority_tier', type: 'varchar', length: 24, default: ItemPriorityTier.GENERAL_STORE })
+  priorityTier?: ItemPriorityTier;
 
   @Column({ name: 'grams_per_meter', type: 'numeric', precision: 15, scale: 6, nullable: true })
   gramsPerMeter?: number | null;

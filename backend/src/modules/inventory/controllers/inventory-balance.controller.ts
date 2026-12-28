@@ -49,11 +49,13 @@ export class InventoryBalanceController {
     @Query('sortField') sortField?: string,
     @Query('sortOrder') sortOrder?: string,
     @Query('storeItemsOnly') storeItemsOnly?: string,
+    @Query('priorityTier') priorityTier?: string,
   ) {
     const result = await this.inventoryBalanceService.findAll({
       page: Number(page) || 1, limit: Number(limit) || 20,
       companyId: this.resolveCompanyId(req, companyId), itemId, warehouseId, divisionId, consolidate,
       storeItemsOnly: storeItemsOnly === 'true',
+      priorityTier,
     });
     return { success: true, ...result };
   }

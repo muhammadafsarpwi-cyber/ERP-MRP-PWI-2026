@@ -12,6 +12,7 @@ import { STANDARD_ITEM_WEIGHTS } from '../production/ItemWiseProductionLedger';
 export interface InventoryBalanceExportRow {
   itemCode: string;
   itemName: string;
+  priorityTier: string;
   warehouseName: string;
   warehouseCode?: string;
   onHand: number;
@@ -175,6 +176,7 @@ export function exportInventoryBalancesReport(
       String(index + 1),
       r.itemCode,
       r.itemName,
+      r.priorityTier,
       r.warehouseName + (r.warehouseCode ? ` (${r.warehouseCode})` : ''),
       onHandStr,
       resStr,
@@ -191,6 +193,7 @@ export function exportInventoryBalancesReport(
       '#',
       'Item Code',
       'Item / Product Name',
+      'Priority Tier',
       'Warehouse',
       'On Hand Stock (PCs & KG)',
       'Reserved',
@@ -218,13 +221,14 @@ export function exportInventoryBalancesReport(
     columnStyles: {
       0: { halign: 'center', cellWidth: 24 },
       1: { fontStyle: 'bold', textColor: [2, 132, 199], cellWidth: 80 },
-      2: { cellWidth: 155 },
-      3: { cellWidth: 125, textColor: [71, 85, 105] },
-      4: { halign: 'right', fontStyle: 'bold', cellWidth: 105 },
-      5: { halign: 'right', cellWidth: 65, textColor: [217, 119, 6] },
-      6: { halign: 'right', fontStyle: 'bold', textColor: [22, 163, 74], cellWidth: 105 },
-      7: { halign: 'center', cellWidth: 35 },
-      8: { halign: 'right', cellWidth: 60, textColor: [100, 116, 139] },
+      2: { cellWidth: 130 },
+      3: { cellWidth: 72 },
+      4: { cellWidth: 105, textColor: [71, 85, 105] },
+      5: { halign: 'right', fontStyle: 'bold', cellWidth: 100 },
+      6: { halign: 'right', cellWidth: 60, textColor: [217, 119, 6] },
+      7: { halign: 'right', fontStyle: 'bold', textColor: [22, 163, 74], cellWidth: 100 },
+      8: { halign: 'center', cellWidth: 35 },
+      9: { halign: 'right', cellWidth: 55, textColor: [100, 116, 139] },
     },
     didDrawPage: (data) => {
       // Footer page numbering

@@ -29,6 +29,7 @@ export interface ItemQueryState {
   fRoleUsage?: string;
   fRouteType?: string;
   fStatus?: string;
+  fPriorityTier?: string;
 }
 
 /** Builds the `GET /master-data/items` query parameters for a table state. */
@@ -52,6 +53,7 @@ export function buildItemQueryParams(
   if (state.fRoleUsage) params.materialRoleUsage = state.fRoleUsage;
   if (state.fRouteType) params.routeTypeId = state.fRouteType;
   if (state.fStatus) params.status = state.fStatus;
+  if (state.fPriorityTier) params.priorityTier = state.fPriorityTier;
   return params;
 }
 

@@ -337,6 +337,7 @@ button.dh-row:hover { background: var(--dh-fill); }
 .dh-row__main { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
 .dh-row__main > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dh-row__side { display: flex; flex-direction: column; gap: 2px; max-width: 60%; font-size: var(--dh-xs); text-align: right; }
+.dh-row--critical { padding-inline: 12px; border-inline-start: 3px solid var(--dh-error); background: color-mix(in srgb, var(--dh-error) 6%, transparent); }
 .dh-row--stack { flex-direction: column; align-items: flex-start; gap: 2px; overflow-wrap: anywhere; }
 .dh-row--machine { display: grid; grid-template-columns: minmax(112px, 1fr) minmax(64px, 1fr) 56px minmax(160px, 1.4fr); }
 .dh-row--machine .dh-row__side { max-width: none; }
@@ -527,7 +528,7 @@ button.dh-row:hover { background: var(--dh-fill); }
 .dh-kpi-hover .dh-kpis { overflow: visible; }
 .dh-kpi-hover [role='listitem']:first-child .dh-kpi { border-radius: var(--dh-radius-lg) 0 0 var(--dh-radius-lg); }
 .dh-kpi-hover [role='listitem']:last-child .dh-kpi { border-radius: 0 var(--dh-radius-lg) var(--dh-radius-lg) 0; }
-.erp-dash-home .dh-kpi-hover button.dh-kpi {
+.erp-dash-home .dh-kpi-hover .dh-kpi {
   position: relative;
   transition: transform 220ms var(--dh-ease), box-shadow 220ms var(--dh-ease), background-color 180ms var(--dh-ease);
 }
@@ -544,7 +545,7 @@ button.dh-row:hover { background: var(--dh-fill); }
   }
 }
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  .dh-kpi-hover [role='listitem']:hover button.dh-kpi {
+  .dh-kpi-hover [role='listitem']:hover .dh-kpi {
     transform: perspective(900px) translateY(-5px) scale(1.01)
       rotateX(var(--kpi-pitch, 0deg)) rotateY(var(--kpi-yaw, 0deg));
     transition-duration: 110ms, 220ms, 180ms;
@@ -582,6 +583,14 @@ button.dh-row:hover { background: var(--dh-fill); }
 .dh-kpi .dh-split:has(+ .dh-kpi__footer) { margin-top: auto; }
 .dh-kpi .dh-split > span { border-radius: 0; }
 .dh-kpi .dh-mark--soft { background: var(--dh-track); }
+/* Low Stock: the button covers the card and the tier filter sits above it. */
+.erp-dash-home .dh-kpi { position: relative; }
+.dh-kpi__open { position: absolute; inset: 0; padding: 0; border: 0; border-radius: inherit; background: none; cursor: pointer; }
+.erp-dash-home .dh-kpi__open:focus-visible { outline-offset: -3px; }
+.dh-kpi__tier { position: relative; z-index: 1; display: flex; }
+.dh-kpi__tier .ant-select { flex: 1; min-width: 0; }
+.dh-kpi__critical { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 13px; }
+.dh-kpi__critical strong { color: var(--dh-error); font-weight: 700; }
 .dh-kpi__scope { display: flex; align-items: center; gap: 7px; line-height: 17px; }
 .dh-kpi__footer { display: flex; gap: 2px 6px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
 .dh-kpi__footer .dh-kpi__scope { order: -1; }

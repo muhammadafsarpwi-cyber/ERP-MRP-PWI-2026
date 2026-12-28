@@ -122,6 +122,7 @@ export interface Item {
   weightPerMeter?: number | null;
   origin?: 'LOCAL' | 'IMPORTED';
   importCategory?: 'PE_LINER' | 'TOOLING' | 'OTHER_IMPORTED' | null;
+  priorityTier?: 'HIGH_CRITICAL' | 'MEDIUM_CONSUMABLE' | 'GENERAL_STORE';
   gramsPerMeter?: number | null;
   lengthPerPiece?: number | null;
   isStockItem?: boolean;

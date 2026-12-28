@@ -1,9 +1,11 @@
 import React from 'react';
+import { Select } from 'antd';
 import { CalendarOutlined, ClockCircleOutlined, BarChartOutlined, InboxOutlined, ShoppingCartOutlined, ToolOutlined, TruckOutlined } from '@ant-design/icons';
 import { DATE_RANGE_PRESET_OPTIONS, type DateRangePreset } from './dashboardShared';
 import { fmtFigure, fmtInt, fmtPct, toneClass } from './dashboardHomeUi';
 import { CompletionRing, Sparkline, SplitBar, type MarkTone } from './kpiVisuals';
 import { percentOf, type ProductionUnit } from './productionUnits';
+import { PriorityTierBadge, PRIORITY_TIER_OPTIONS, type PriorityTier } from '../shared/PriorityTier';
 import type { DashboardSummary, ExecutiveKpis, ExecutiveUnitTotals, ProductionTrendDay } from '../../services/dashboardService';
 
 interface KpiStripProps {
@@ -67,7 +69,7 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${fmtInt(n
 /** The KPI figures say MTR where the daily series says M. Coils have no daily series. */
 const TREND_UNIT: Record<string, ProductionUnit> = { PCS: 'PCS', MTR: 'M', M: 'M', KG: 'KG' };
 
-const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, trend: ProductionTrendDay[]): KpiCard[] => {
+const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, trend: ProductionTrendDay[], tier?: PriorityTier): KpiCard[] => {
   const kind = k?.divisionKind ?? 'ALL';
 
   const production = k?.production;
@@ -89,8 +91,10 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, t
   const closed = k?.maintenance.closed ?? 0;
   const openCards = k?.maintenance.open ?? 0;
 
-  const lowItems = k?.lowStock.items ?? summary?.inventory.lowStockItems ?? 0;
-  const outOfStock = k?.lowStock.outOfStock ?? 0;
+  const lowStock = (tier && k?.lowStock.byTier?.[tier]) || k?.lowStock;
+  const lowItems = lowStock?.items ?? summary?.inventory.lowStockItems ?? 0;
+  const outOfStock = lowStock?.outOfStock ?? 0;
+  const criticalShown = !tier || tier === 'HIGH_CRITICAL' ? k?.lowStock.byTier?.HIGH_CRITICAL.items ?? 0 : 0;
 
   const openPos = k?.purchaseOrders.open ?? summary?.purchaseOrders.active ?? 0;
   const overduePos = k?.purchaseOrders.overdue ?? 0;
@@ -161,7 +165,7 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, t
       key: 'lowstock',
       label: 'Low Stock',
       icon: <InboxOutlined />,
-      accent: outOfStock > 0 ? 'error' : lowItems > 0 ? 'warning' : 'success',
+      accent: outOfStock > 0 || criticalShown > 0 ? 'error' : lowItems > 0 ? 'warning' : 'success',
       figures: [{ value: fmtInt(lowItems), unit: lowItems === 1 ? 'item' : 'items' }],
       visual: lowItems > 0 && (
         <SplitBar parts={[{ value: outOfStock, tone: 'error' }, { value: Math.max(0, lowItems - outOfStock), tone: 'warning' }]} />
@@ -205,7 +209,28 @@ const FactLine: React.FC<{ fact: Fact }> = ({ fact }) => (
   </span>
 );
 
+const lowCountOf = (k: ExecutiveKpis | null, tier: PriorityTier): number => k?.lowStock.byTier?.[tier].items ?? 0;
+
+/**
+ * The whole card opens its screen. Low Stock holds a filter, which cannot sit inside
+ * a button, so that card is a plain box with a button stretched behind the filter.
+ */
+const KpiShell: React.FC<{ card: KpiCard; nav: (path: string) => void; children: React.ReactNode }> = ({ card, nav, children }) => {
+  const className = `dh-kpi dh-accent--${card.accent}`;
+  const open = () => nav(card.nav);
+  if (card.key !== 'lowstock') {
+    return <button type="button" className={className} title={`Open ${card.navLabel}`} onClick={open}>{children}</button>;
+  }
+  return (
+    <div className={className}>
+      <button type="button" className="dh-kpi__open" title={`Open ${card.navLabel}`} aria-label={`${card.label}. Open ${card.navLabel}`} onClick={open} />
+      {children}
+    </div>
+  );
+};
+
 const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, trend = [], loading, dateRangePreset, divisionLabel, nav }) => {
+  const [lowStockTier, setLowStockTier] = React.useState<PriorityTier | undefined>();
   if (loading && !kpis) {
     return (
       <div className="dh-kpis" aria-hidden="true">
@@ -214,17 +239,30 @@ const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, trend = [], loading,
     );
   }
 
+  const criticalLow = kpis?.lowStock.byTier?.HIGH_CRITICAL.items ?? 0;
   const period = DATE_RANGE_PRESET_OPTIONS.find((o) => o.value === dateRangePreset)?.label ?? 'Selected Period';
 
   return (
     <div className="dh-kpis" role="list" aria-label={`Key figures, ${divisionLabel ?? 'All Divisions'}, ${period}`}>
-      {buildCards(kpis, summary, trend).map((card) => (
+      {buildCards(kpis, summary, trend, lowStockTier).map((card) => (
         <div key={card.key} role="listitem">
-          <button type="button" className={`dh-kpi dh-accent--${card.accent}`} title={`Open ${card.navLabel}`} onClick={() => nav(card.nav)}>
+          <KpiShell card={card} nav={nav}>
             <span className="dh-kpi__head">
               <span className="dh-capsule">{card.icon}</span>
               <span className="dh-label">{card.label}</span>
             </span>
+            {card.key === 'lowstock' && kpis?.lowStock.byTier && (
+              <span className="dh-kpi__tier">
+                <Select<PriorityTier | 'ALL'>
+                  size="small"
+                  aria-label="Priority Tier"
+                  value={lowStockTier ?? 'ALL'}
+                  options={[{ value: 'ALL', label: 'All Tiers' }, ...PRIORITY_TIER_OPTIONS]}
+                  onChange={(value) => setLowStockTier(value === 'ALL' ? undefined : value)}
+                  popupMatchSelectWidth={false}
+                />
+              </span>
+            )}
             {card.figures.map((f, i) => (
               <React.Fragment key={f.unit}>
                 <span className="dh-kpi__value">
@@ -246,6 +284,14 @@ const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, trend = [], loading,
                 {card.pills.map((p) => <span key={p.text}>{p.text}</span>)}
               </span>
             )}
+            {card.key === 'lowstock' && !lowStockTier && criticalLow > 0 && (
+              <span className="dh-kpi__critical">
+                <strong>{fmtInt(criticalLow)}</strong> <PriorityTierBadge tier="HIGH_CRITICAL" />
+              </span>
+            )}
+            {card.key === 'lowstock' && lowStockTier && lowCountOf(kpis, lowStockTier) > 0 && (
+              <span className="dh-kpi__critical"><PriorityTierBadge tier={lowStockTier} /></span>
+            )}
             {card.key === 'maintenance' && (
               <span className="dh-kpi__detail">{card.facts.map((fact) => <FactLine key={fact.text} fact={fact} />)}</span>
             )}
@@ -259,7 +305,7 @@ const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, trend = [], loading,
                   : <><CalendarOutlined /> Period</>} · Division
               </span>
             </span>
-          </button>
+          </KpiShell>
         </div>
       ))}
     </div>

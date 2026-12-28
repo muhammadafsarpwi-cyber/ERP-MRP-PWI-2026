@@ -1,7 +1,7 @@
 import { optionsForDivision } from './divisionOptions';
 import { DivisionFilterSelect, useDivisionFilter } from '../../hooks/useDivisionFilter';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Typography, Card, Row, Col, Statistic, Alert, Button, Empty, Select, Input, Space, Tag, Tooltip } from 'antd';
+import { Typography, Card, Row, Col, Statistic, Alert, Button, Empty, Select, Input, Space, Tag, Tooltip, theme } from 'antd';
 import {
   InboxOutlined, AlertOutlined, SwapOutlined, BarChartOutlined, ReloadOutlined,
   SearchOutlined, DatabaseOutlined, FilterOutlined, CheckCircleOutlined,
@@ -9,7 +9,10 @@ import {
 } from '@ant-design/icons';
 import apiService from '../../services/api';
 import { formatNumber } from '../../utils/numberFormat';
-import { ERPTable, ItemStockLedgerModal } from '../../components/shared';
+import {
+  ERPTable, ItemStockLedgerModal,
+  PriorityTierBadge, PriorityTierFilter, priorityTierLabel, type PriorityTier,
+} from '../../components/shared';
 import { useThemeStore } from '../../theme/themeStore';
 import { fetchAndExportItemLedger } from '../../utils/itemLedgerExport';
 import { calculateWeightKg, getItemWeightKg, exportInventoryBalancesReport, InventoryBalanceExportRow } from './inventoryBalancesPdf';
@@ -84,6 +87,7 @@ interface StockBalance {
     name: string;
     itemCode: string;
     itemType?: string;
+    priorityTier?: PriorityTier;
     weightPerPiece?: number | string | null;
     weightPerMeter?: number | string | null;
     uom?: { code: string };
@@ -105,12 +109,17 @@ interface WarehouseOption {
 }
 
 const Inventory: React.FC = () => {
+  const { token } = theme.useToken();
   const isDark = useThemeStore((state) => state.draft.mode === 'dark');
   const [summary, setSummary] = useState<StockBalance[]>([]);
   const divisionFilter = useDivisionFilter();
   const { divisionParam, ready } = divisionFilter;
   const [warehouses, setWarehouses] = useState<WarehouseOption[]>([]);
   const [selectedWarehouse, setSelectedWarehouse] = useState<string | undefined>(undefined);
+  const [selectedTier, setSelectedTier] = useState<PriorityTier | undefined>(undefined);
+  // Draft choices; Apply Filters copies them to the two values above, which query the server.
+  const [draftWarehouse, setDraftWarehouse] = useState<string | undefined>(undefined);
+  const [draftTier, setDraftTier] = useState<PriorityTier | undefined>(undefined);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -141,6 +150,7 @@ const Inventory: React.FC = () => {
       const params: Record<string, any> = { limit: 1000 };
       if (divisionParam) params.divisionId = divisionParam;
       if (warehouseId) params.warehouseId = warehouseId;
+      if (selectedTier) params.priorityTier = selectedTier;
       const res = await apiService.get<{ data: StockBalance[]; total: number }>('/inventory/balances', params);
       const records = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
       
@@ -190,11 +200,20 @@ const Inventory: React.FC = () => {
     } finally {
       if (id === latestSummary.current) setLoading(false);
     }
-  }, [divisionParam]);
+  }, [divisionParam, selectedTier]);
 
   useEffect(() => {
     if (ready) fetchSummary(selectedWarehouse);
   }, [ready, fetchSummary, selectedWarehouse]);
+
+  const applyFilters = () => {
+    if (draftWarehouse === selectedWarehouse && draftTier === selectedTier) {
+      fetchSummary(selectedWarehouse);
+      return;
+    }
+    setSelectedWarehouse(draftWarehouse);
+    setSelectedTier(draftTier);
+  };
 
   // Client-side text search filter with natural ascending sort
   const filteredBalances = useMemo(() => {
@@ -284,6 +303,7 @@ const Inventory: React.FC = () => {
       return {
         itemCode,
         itemName,
+        priorityTier: priorityTierLabel(b.item?.priorityTier),
         warehouseName: whName,
         warehouseCode: whCode,
         onHand: Number(b.onHand || 0),
@@ -484,18 +504,19 @@ const Inventory: React.FC = () => {
             ) : (
               <span>Showing all warehouses across division</span>
             )}
+            {selectedTier && <> · Priority Tier: <strong>{priorityTierLabel(selectedTier)}</strong></>}
             {' · '}{filteredBalances.length} items found
           </span>
         </div>
 
         <Space size={10} wrap align="center">
-          <DivisionFilterSelect filter={divisionFilter} onChange={() => { setSelectedWarehouse(undefined); setSummary([]); }} />
+          <DivisionFilterSelect filter={divisionFilter} onChange={() => { setDraftWarehouse(undefined); setSelectedWarehouse(undefined); setSummary([]); }} />
           <Select
             placeholder="Select Warehouse"
             allowClear
             style={{ width: 280 }}
-            value={selectedWarehouse}
-            onChange={(val) => setSelectedWarehouse(val)}
+            value={draftWarehouse}
+            onChange={(val) => setDraftWarehouse(val || undefined)}
             prefix={<DatabaseOutlined style={{ color: 'var(--theme-text-muted)' }} />}
             options={[
               { label: 'All Warehouses', value: '' },
@@ -515,11 +536,20 @@ const Inventory: React.FC = () => {
             onChange={(e) => setSearchQuery(e.target.value)}
           />
 
-          {(selectedWarehouse || searchQuery) && (
+          <PriorityTierFilter value={draftTier} onChange={setDraftTier} />
+
+          <Button type="primary" icon={<FilterOutlined />} onClick={applyFilters} loading={loading}>
+            Apply Filters
+          </Button>
+
+          {(selectedWarehouse || draftWarehouse || selectedTier || draftTier || searchQuery) && (
             <Button
               size="middle"
               onClick={() => {
+                setDraftWarehouse(undefined);
                 setSelectedWarehouse(undefined);
+                setDraftTier(undefined);
+                setSelectedTier(undefined);
                 setSearchQuery('');
               }}
             >
@@ -661,6 +691,7 @@ const Inventory: React.FC = () => {
                       {name}
                     </div>
                   )}
+                  <PriorityTierBadge tier={r.item?.priorityTier} style={{ marginTop: token.marginXXS }} />
                 </div>
               );
             },

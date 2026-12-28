@@ -51,6 +51,14 @@ export {
   type ShiftBadgeProps,
   type ItemBadgeProps,
 } from './CategoryBadge';
+export {
+  PriorityTierBadge,
+  PriorityTierFilter,
+  PRIORITY_TIER_OPTIONS,
+  priorityTierLabel,
+  toPriorityTier,
+  type PriorityTier,
+} from './PriorityTier';
 export { default as BarcodeScanner } from './BarcodeScanner';
 export { default as BarcodePrint } from './BarcodePrint';
 export { default as DraggableResizableModal, type DraggableResizableModalProps } from './DraggableResizableModal';

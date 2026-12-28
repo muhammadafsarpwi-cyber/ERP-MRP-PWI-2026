@@ -5,7 +5,7 @@ import { ProductionEntry } from '../../production/entities/production-entry.enti
 import { Machine } from '../../production/entities/machine.entity';
 import { Shift } from '../../production/entities/shift.entity';
 import { MachineTarget } from '../../machine-target/entities/machine-target.entity';
-import { Item, ItemStatus } from '../../item/entities/item.entity';
+import { Item, ItemPriorityTier, ItemStatus } from '../../item/entities/item.entity';
 import { StockLedger } from '../../inventory/entities/stock-ledger.entity';
 import { InventoryBalance } from '../../inventory/entities/inventory-balance.entity';
 import { PurchaseOrder } from '../../procurement/entities/purchase-order.entity';
@@ -99,7 +99,13 @@ export interface ExecutiveKpis {
     shipments: number;
   };
   maintenance: { created: number; closed: number; open: number; completionPct: number };
-  lowStock: { items: number; outOfStock: number; bufferPercent: number };
+  lowStock: {
+    items: number;
+    outOfStock: number;
+    bufferPercent: number;
+    /** The same counts split by the item's store priority tier. */
+    byTier: Record<ItemPriorityTier, { items: number; outOfStock: number }>;
+  };
   purchaseOrders: { open: number; overdue: number; onTime: number; onTimePct: number };
 }
 
@@ -469,7 +475,16 @@ export class DashboardService {
       production: { actual: 0, target: 0, achievementPct: 0, entries: 0, itemsProduced: 0, units: {} },
       dispatch: { dispatched: {}, cartons: 0, readyStock: {}, fulfillmentPct: 0, customers: 0, shipments: 0 },
       maintenance: { created: 0, closed: 0, open: 0, completionPct: 0 },
-      lowStock: { items: 0, outOfStock: 0, bufferPercent: 0 },
+      lowStock: {
+        items: 0,
+        outOfStock: 0,
+        bufferPercent: 0,
+        byTier: {
+          HIGH_CRITICAL: { items: 0, outOfStock: 0 },
+          MEDIUM_CONSUMABLE: { items: 0, outOfStock: 0 },
+          GENERAL_STORE: { items: 0, outOfStock: 0 },
+        },
+      },
       purchaseOrders: { open: 0, overdue: 0, onTime: 0, onTimePct: 100 },
     };
     if (Array.isArray(allowed) && allowed.length === 0) return empty;
@@ -553,6 +568,16 @@ export class DashboardService {
     if (divisionId) lowStockQb.andWhere('i."division_id" = :divisionId', { divisionId });
     applyDivisionScopeFilter(lowStockQb, 'i.divisionId', allowed);
 
+    lowStockQb
+      .select('COUNT(DISTINCT ib.item_id)', 'count')
+      .addSelect('COUNT(DISTINCT ib.item_id) FILTER (WHERE ib.on_hand <= 0)', 'outOfStock');
+    const priorityTiers = Object.values(ItemPriorityTier);
+    for (const tier of priorityTiers) {
+      lowStockQb
+        .addSelect(`COUNT(DISTINCT ib.item_id) FILTER (WHERE i.priority_tier = '${tier}')`, `${tier}_items`)
+        .addSelect(`COUNT(DISTINCT ib.item_id) FILTER (WHERE i.priority_tier = '${tier}' AND ib.on_hand <= 0)`, `${tier}_out`);
+    }
+
     type UomRow = { uom: string | null; actual?: string; target?: string; qty?: string };
     const [prodRows, prodTotals, dispRows, dispCounts, fgRows, mntRow, poRow, lowRow] = await Promise.all([
       manager.query(
@@ -618,10 +643,7 @@ export class DashboardService {
          WHERE ${poWhere}`,
         po.values,
       ) as Promise<Array<{ open: string; overdue: string }>>,
-      lowStockQb
-        .select('COUNT(DISTINCT ib.item_id)', 'count')
-        .addSelect('COUNT(DISTINCT ib.item_id) FILTER (WHERE ib.on_hand <= 0)', 'outOfStock')
-        .getRawOne<{ count: string; outOfStock: string }>(),
+      lowStockQb.getRawOne<Record<string, string>>(),
     ]);
 
     const addUnits = (target: ExecutiveUnitTotals, uom: string | null, qty: number) => {
@@ -689,6 +711,10 @@ export class DashboardService {
         items: num(lowRow?.count),
         outOfStock: num(lowRow?.outOfStock),
         bufferPercent: round2((lowStockFactor - 1) * 100),
+        byTier: Object.fromEntries(priorityTiers.map((tier) => [tier, {
+          items: num(lowRow?.[`${tier}_items`]),
+          outOfStock: num(lowRow?.[`${tier}_out`]),
+        }])) as ExecutiveKpis['lowStock']['byTier'],
       },
       purchaseOrders: {
         open: openPos,
@@ -2213,13 +2239,18 @@ export class DashboardService {
       .createQueryBuilder('ib')
       .innerJoin(Item, 'i', 'i.id = ib."item_id"')
       .leftJoin('ib.warehouse', 'warehouse')
+      .leftJoin(Uom, 'bu', 'bu.id = i.base_uom_id')
       .where('ib."company_id" = :companyId', { companyId })
       .andWhere('ib.status = :status', { status: 'ACTIVE' })
       .andWhere('i."minimum_stock_level" IS NOT NULL')
       .andWhere('ib.on_hand <= i."minimum_stock_level"')
       .select(['i.id', 'i.item_code', 'i.name', 'i.minimum_stock_level'])
+      .addSelect('i.priority_tier', 'priorityTier')
+      .addSelect('bu.code', 'uom')
       .addSelect('SUM(ib.on_hand)', 'onHand')
       .groupBy('i.id')
+      .addGroupBy('bu.code')
+      .addGroupBy('i.priority_tier')
       .addGroupBy('i.item_code')
       .addGroupBy('i.name')
       .addGroupBy('i."minimum_stock_level"');
@@ -2263,6 +2294,8 @@ export class DashboardService {
         name: ls.i_name ?? ls.name,
         minimumStockLevel: Number(ls.i_minimum_stock_level ?? ls.minimum_stock_level),
         onHand: Math.round(Number(ls.onHand) * 100) / 100,
+        uom: ls.uom ?? null,
+        priorityTier: ls.priorityTier ?? ItemPriorityTier.GENERAL_STORE,
       })),
       recentTransactions: recentTransactions.map(t => ({
         id: t.id,
@@ -2737,7 +2770,9 @@ export class DashboardService {
       .addSelect('i.name', 'itemName')
       .addSelect('SUM(ib.on_hand)', 'onHand')
       .addSelect('i."minimum_stock_level"', 'minStock')
+      .addSelect('i.priority_tier', 'priorityTier')
       .groupBy('i.id')
+      .addGroupBy('i.priority_tier')
       .addGroupBy('i.item_code')
       .addGroupBy('i.name')
       .addGroupBy('i."minimum_stock_level"');
@@ -2746,14 +2781,30 @@ export class DashboardService {
     applyDivisionScopeFilter(lowStockQb, 'i.divisionId', filters?.allowedDivisionIds);
     const lowStockItems = await lowStockQb.getRawMany();
 
-    if (lowStockItems.length > 0) {
+    const describeLowStock = (rows: any[]) => rows.slice(0, 3)
+      .map(ls => `${ls.itemCode}: ${Math.round(Number(ls.onHand) * 100) / 100} of ${Number(ls.minStock)} minimum`)
+      .join('; ');
+    // Critical items get their own alert, ahead of the rest, so the long tail cannot hide them.
+    const criticalLowStock = lowStockItems.filter(ls => ls.priorityTier === ItemPriorityTier.HIGH_CRITICAL);
+    const otherLowStock = lowStockItems.filter(ls => ls.priorityTier !== ItemPriorityTier.HIGH_CRITICAL);
+    if (criticalLowStock.length > 0) {
+      alerts.push({
+        type: 'LOW_STOCK_CRITICAL',
+        severity: 'error',
+        title: `${criticalLowStock.length} High-Priority Critical Item(s) Below Minimum Stock`,
+        description: describeLowStock(criticalLowStock),
+        link: '/inventory',
+        count: criticalLowStock.length,
+      });
+    }
+    if (otherLowStock.length > 0) {
       alerts.push({
         type: 'LOW_STOCK',
-        severity: lowStockItems.some(ls => Number(ls.onHand) === 0) ? 'error' : 'warning',
-        title: `${lowStockItems.length} Item(s) Below Minimum Stock`,
-        description: lowStockItems.slice(0, 3).map(ls => `${ls.itemCode}: ${Math.round(Number(ls.onHand) * 100) / 100} of ${Number(ls.minStock)} minimum`).join('; '),
+        severity: otherLowStock.some(ls => Number(ls.onHand) === 0) ? 'error' : 'warning',
+        title: `${otherLowStock.length} ${criticalLowStock.length > 0 ? 'Other ' : ''}Item(s) Below Minimum Stock`,
+        description: describeLowStock(otherLowStock),
         link: '/inventory',
-        count: lowStockItems.length,
+        count: otherLowStock.length,
       });
     }
 
