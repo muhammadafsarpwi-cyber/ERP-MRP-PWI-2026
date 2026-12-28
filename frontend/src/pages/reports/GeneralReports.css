@@ -1420,10 +1420,15 @@ button.report-bar-row:hover, button.report-bar-row:focus-visible {
 
 /* Shared workspace rhythm across register and daily views. */
 @media screen {
+  /* The workspace adds its own padding, including above the first card.
+     Only override it while Reports is the visible tab. */
+  .erp-app-content:has(.erp-tab-pane--active .reports-page-container) {
+    padding: 0 4px 4px !important;
+  }
   .reports-page-container {
-    --report-section-gap: 10px;
+    --report-section-gap: 8px;
     font-variant-numeric: tabular-nums;
-    padding: 0 4px;
+    padding: 0;
   }
   .reports-master-topbar {
     gap: var(--report-section-gap);
@@ -1439,13 +1444,15 @@ button.report-bar-row:hover, button.report-bar-row:focus-visible {
   .reports-topbar-left { flex: 1 1 360px; }
   .reports-topbar-right { margin-inline-start: auto; }
   .reports-topbar-breadcrumbs { margin-top: 5px; line-height: 1.45; }
+  .reports-topbar-left, .reports-topbar-right, .reports-filter-strip,
   .reports-layout-grid, .reports-main-workspace, .reports-exec-dashboard-wrap,
   .reports-kpi-grid, .reports-exec-kpi-grid, .reports-exec-row-middle,
   .reports-exec-row-bottom, .reports-exec-row-row4, .reports-exec-global-dept-bar {
     gap: var(--report-section-gap);
   }
   .reports-exec-dashboard-wrap { margin-block: 0; }
-  .reports-chart-header, .reports-table-header, .reports-exec-card-header {
+  .reports-chart-header, .reports-table-header, .reports-exec-card-header,
+  .report-trend-facts {
     margin-bottom: var(--report-section-gap);
   }
   .reports-master-topbar, .reports-filter-strip, .reports-exec-global-dept-bar,
