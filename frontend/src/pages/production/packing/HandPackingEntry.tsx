@@ -1611,6 +1611,16 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
     }
   }, [departments, selectedDivisionId, selectedPackingDeptId, form, pickDefaultPackingDept]);
 
+  // Packed goods are received only into the store linked to the packing department (warehouse master).
+  // The server refuses any other store.
+  const linkedFgStore = useMemo(
+    () => warehouses.find((w: any) => selectedPackingDeptId && w.departmentId === selectedPackingDeptId && (w.status ?? 'ACTIVE') === 'ACTIVE'),
+    [warehouses, selectedPackingDeptId],
+  );
+  useEffect(() => {
+    if (linkedFgStore && form.getFieldValue('warehouseId') !== linkedFgStore.id) form.setFieldValue('warehouseId', linkedFgStore.id);
+  }, [linkedFgStore, form]);
+
   // Daily packing target state (Cartons drives all conversions) - Authoritative default = 125 CTN
   const [targetCartons, setTargetCartons] = useState<number>(() => getSavedPackingTargetConfig().baseCartons);
   const [targetUnit, setTargetUnit] = useState<'CTN' | 'GRS' | 'PCS'>('CTN');
@@ -3735,8 +3745,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         const defaultDept = loadedDeps.find((d: any) => d.id === orgDefaults.departmentId);
         const defaultShift = loadedShifts[0];
 
-        // Default Warehouses
-        const fgWarehouse = loadedWhs.find((w: any) => w.warehouseCode === 'WH-001' || w.warehouseType === 'FINISHED_GOODS') || loadedWhs[0];
+        // Default Warehouses: the packing department's own store first
+        const fgWarehouse = loadedWhs.find((w: any) => defaultDept && w.departmentId === defaultDept.id) || loadedWhs.find((w: any) => w.warehouseCode === 'WH-001' || w.warehouseType === 'FINISHED_GOODS') || loadedWhs[0];
         const rmWarehouse = loadedWhs.find((w: any) => w.warehouseCode === 'SPI-PL-004' || w.warehouseType === 'WORK_IN_PROGRESS') || loadedWhs[1] || loadedWhs[0];
 
         setSelectedDivisionId(defaultDivision?.id || '');
@@ -5448,7 +5458,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
         overtimeHours: Number(overtimeHours || 0),
         downtimeHours: 0,
         postToInventory: true,
-        warehouseId: primaryItem.destinationWarehouseId || formValues.warehouseId || '2f6aabde-69c1-4068-a0ea-b0fe1b8fb0b5',
+        warehouseId: linkedFgStore?.id || primaryItem.destinationWarehouseId || formValues.warehouseId || '2f6aabde-69c1-4068-a0ea-b0fe1b8fb0b5',
         rawMaterialWarehouseId: formValues.rawMaterialWarehouseId || warehouses[1]?.id || warehouses[0]?.id,
         componentWarehouses: compWarehouseMap,
         componentRejections,
@@ -5703,8 +5713,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
       key: 'destStore',
       width: 200,
       render: (_: any, record: PackingMasterItemRow) => {
-        const currentWh = record.destinationWarehouseId || form.getFieldValue('warehouseId');
-        const whOptions = warehouses.map((w) => ({
+        const currentWh = linkedFgStore?.id || record.destinationWarehouseId || form.getFieldValue('warehouseId');
+        const whOptions = (linkedFgStore ? [linkedFgStore] : warehouses).map((w) => ({
           value: w.id,
           label: `${w.name} (${w.warehouseCode || 'FG'})`,
         }));
@@ -7680,7 +7690,7 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
   };
 
   if (layoutMode === 'executive') {
-    const destWhName = warehouses.find((w) => w.id === (primaryItem.destinationWarehouseId || form.getFieldValue('warehouseId')))?.name || 'SPI FG Dispatch Warehouse';
+    const destWhName = warehouses.find((w) => w.id === (linkedFgStore?.id || primaryItem.destinationWarehouseId || form.getFieldValue('warehouseId')))?.name || 'SPI FG Dispatch Warehouse';
     const primaryItemObj = fgItems.find((f) => f.id === primaryItem.itemId) || DEFAULT_SPOKE_FINISHED_GOODS.find((f) => f.id === primaryItem.itemId);
     const primaryFgFactors = getItemPackagingFactors(primaryItem.itemCode, primaryItem.itemName, primaryItemObj?.packagingSize);
 
@@ -11513,8 +11523,8 @@ const HandPackingEntry: React.FC<HandPackingEntryProps> = ({
                     >
                       <Select
                         placeholder="Finished Goods Store"
-                        options={warehouses
-                          .filter((w) => w.warehouseType === 'FINISHED_GOODS' || w.warehouseType === 'GENERAL' || w.warehouseCode === 'WH-001')
+                        options={(linkedFgStore ? [linkedFgStore] : warehouses)
+                          .filter((w) => w.id === linkedFgStore?.id || w.warehouseType === 'FINISHED_GOODS' || w.warehouseType === 'GENERAL' || w.warehouseCode === 'WH-001')
                           .map((w) => ({ value: w.id, label: `${w.name} (${w.warehouseCode || 'FG'})` }))}
                       />
                     </Form.Item>

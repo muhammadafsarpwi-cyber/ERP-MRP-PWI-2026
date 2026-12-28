@@ -632,9 +632,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
 
   // Destination Finished Goods / Receipt Warehouse ("OUT") strictly filtered to the output department's warehouse
   const destinationWarehouses = useMemo(() => {
-    if (!outputDepartmentId) {
-      return divisionWarehouses;
-    }
+    if (!outputDepartmentId) return [];
 
     // Direct match by warehouse.departmentId (set in DB and organization management)
     const deptWhs = divisionWarehouses.filter((w) => w.departmentId === outputDepartmentId);
@@ -691,36 +689,15 @@ const EntryForm: React.FC<EntryFormProps> = ({
     const deptText = label(department?.name, department?.departmentCode);
 
     // ── 1. Destination Finished Goods / Receipt Warehouse ("OUT") ──────────────────────
-    let matchedReceiptWh: WarehouseLk | undefined;
-    if (destinationWarehouses.length > 0) {
-      matchedReceiptWh = destinationWarehouses[0];
-    } else {
-      if (deptText.includes('straight') || deptText.includes('st') || deptText.includes('spd-dept001')) {
-        matchedReceiptWh = warehouses.find((w) => label(w.name, w.warehouseCode).includes('st') || w.warehouseCode === 'SPI-ST-001');
-      } else if (deptText.includes('spoke') && !deptText.includes('plat') && !deptText.includes('pack')) {
-        matchedReceiptWh = warehouses.find((w) => label(w.name, w.warehouseCode).includes('spk') || w.warehouseCode === 'SPI-SPK-003' || w.warehouseCode === 'SPI-SP-003');
-      } else if (deptText.includes('swag') || deptText.includes('sw') || deptText.includes('spd-dept002')) {
-        matchedReceiptWh = warehouses.find((w) => label(w.name, w.warehouseCode).includes('sw') || w.warehouseCode === 'SPI-SW-002');
-      } else if (deptText.includes('plat') || deptText.includes('pl') || deptText.includes('spd-dept006') || deptText.includes('spd-dept007')) {
-        matchedReceiptWh = warehouses.find((w) => label(w.name, w.warehouseCode).includes('pl') || w.warehouseCode === 'SPI-PL-004');
-      } else if (deptText.includes('flatten') || deptText.includes('ft') || deptText.includes('ccd-dept001')) {
-        matchedReceiptWh = warehouses.find((w) => label(w.name, w.warehouseCode).includes('ft') || w.warehouseCode === 'CCD-FT-001');
-      } else if (deptText.includes('spiral') || deptText.includes('sp') || deptText.includes('ccd-dept002')) {
-        matchedReceiptWh = warehouses.find((w) => label(w.name, w.warehouseCode).includes('sp') || w.warehouseCode === 'CCD-SP-002');
-      } else if (deptText.includes('pvc') || deptText.includes('ccd-dept003')) {
-        matchedReceiptWh = warehouses.find((w) => label(w.name, w.warehouseCode).includes('pvc') || w.warehouseCode === 'CCD-PVC-003');
-      } else if (deptText.includes('pack') || deptText.includes('disp')) {
-        matchedReceiptWh = isControlCable
-          ? warehouses.find((w) => w.warehouseType === 'FINISHED_GOODS' && label(w.name, w.warehouseCode).includes('ccd'))
-          : warehouses.find((w) => w.warehouseType === 'FINISHED_GOODS' && (label(w.name, w.warehouseCode).includes('dispatch') || label(w.name, w.warehouseCode).includes('spi')));
-      }
-    }
-
+    // Picked only when the department leaves one choice. The first store of a longer list is
+    // just the newest one, which is how Spiral output once landed in WRD General Store.
+    const matchedReceiptWh = destinationWarehouses.length === 1 ? destinationWarehouses[0] : undefined;
     const receiptCurrent = form.getFieldValue('warehouseId') as string | undefined;
     const receiptIsAuto = !receiptCurrent || receiptCurrent === autoWarehouseRef.current.receipt;
-    if (matchedReceiptWh && (receiptIsAuto || !destinationWarehouses.some((w) => w.id === receiptCurrent))) {
-      form.setFieldValue('warehouseId', matchedReceiptWh.id);
-      autoWarehouseRef.current.receipt = matchedReceiptWh.id;
+    const receiptAllowed = destinationWarehouses.some((w) => w.id === receiptCurrent);
+    if (matchedReceiptWh ? (receiptIsAuto || !receiptAllowed) : (receiptCurrent && !receiptAllowed)) {
+      form.setFieldValue('warehouseId', matchedReceiptWh?.id);
+      autoWarehouseRef.current.receipt = matchedReceiptWh?.id;
     }
 
     // ── 2. Source Raw Material Warehouse ("IN") ─────────────────────
@@ -790,7 +767,7 @@ const EntryForm: React.FC<EntryFormProps> = ({
       autoWarehouseRef.current.raw = matchedRawWh.id;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, divisionWarehouses, lookups.divisions, lookups.departments, lookups.items, ctxIds.divisionId, ctxIds.departmentId, itemId]);
+  }, [mode, divisionWarehouses, destinationWarehouses, lookups.divisions, lookups.departments, lookups.items, ctxIds.divisionId, ctxIds.departmentId, itemId]);
 
   // Prefill the locked context coming from the machine-selection step. This
   // only feeds display helpers; the submit payload uses ctxIds above because

@@ -2922,6 +2922,7 @@ addToDept(org, {
       postToInventory: dto.postToInventory ?? false,
       warehouseId: dto.warehouseId ?? null,
     }, { uomExempt: !!mt });
+    await this.assertReceiptStore(companyId, dto.warehouseId ?? null, dto.departmentId, dto.divisionId);
 
     if (this.isHandPackingRef(resolved.machineNo) || this.isHandPackingRef(dto.remarks)) {
       const batchCode = (dto.remarks?.match(/Batch:\s*([A-Za-z0-9-_]+)/i)?.[1]) || 'PKG';
@@ -3305,6 +3306,10 @@ addToDept(org, {
     }
 
     const resolved = await this.validateAndResolve(companyId, merged, { uomExempt: !!mt });
+    // Only when the edit moves the store or the department, so other edits of an older entry are never blocked.
+    if (merged.warehouseId !== (entry.warehouseId ?? null) || merged.departmentId !== entry.departmentId || merged.divisionId !== entry.divisionId) {
+      await this.assertReceiptStore(companyId, merged.warehouseId, merged.departmentId, merged.divisionId);
+    }
 
     const duplicateExcluding = await this.entryRepo
       .createQueryBuilder('pe')
@@ -4681,6 +4686,35 @@ addToDept(org, {
       );
     }
     return { machineNo, plannedHours: packingPlannedHours(machineNo, plannedHours), shouldPostInventory, warehouseId: v.warehouseId ?? null };
+  }
+
+  /**
+   * Output is received only into the store linked to the producing department in the
+   * warehouse master (Spiral into SP Spiral Department, Packing into FG Dispatch).
+   * A department without a linked store may use any store of its own division.
+   */
+  private async assertReceiptStore(
+    companyId: string,
+    warehouseId: string | null,
+    departmentId: string,
+    divisionId: string,
+  ): Promise<void> {
+    if (!warehouseId) return;
+    const linked = ((await this.warehouseRepo.find({
+      where: { companyId, departmentId, status: 'ACTIVE', isActive: true } as any,
+    })) ?? []).filter((w) => w.departmentId === departmentId);
+    if (linked.some((w) => w.id === warehouseId)) return;
+
+    const chosen = await this.warehouseRepo.findOne({ where: { id: warehouseId, companyId } });
+    if (linked.length) {
+      const department = await this.departmentRepo.findOne({ where: { id: departmentId } });
+      throw new BadRequestException(
+        `${department?.name ?? 'This department'} output must be received into ${linked.map((w) => w.name).join(' or ')}, not ${chosen?.name ?? 'the selected store'}. Change the destination store and save again.`,
+      );
+    }
+    if (chosen?.divisionId && chosen.divisionId !== divisionId) {
+      throw new BadRequestException(`${chosen.name} belongs to another division. Select a destination store of this entry's division.`);
+    }
   }
 
   private async validateDepartment(departmentId: string, divisionId?: string, sectionId?: string): Promise<Department> {
