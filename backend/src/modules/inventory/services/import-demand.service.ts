@@ -350,18 +350,22 @@ export class ImportDemandService {
              AND dn.delivery_date BETWEEN clock.today - ($5::int - 1) AND clock.today
              AND EXISTS (SELECT 1 FROM mappings m WHERE m.parent_id = p.id)
            GROUP BY p.id
-        ), finished AS (
-          SELECT p.id, SUM(GREATEST(COALESCE(b.available,b.on_hand - COALESCE(b.reserved,0)),0) *
+        ), finished_by_warehouse AS (
+          -- Dispatches post to an unbatched row that goes negative against the opening batch, so the
+          -- signed rows are netted per warehouse first and only that net is floored at zero.
+          SELECT p.id, SUM((COALESCE(b.on_hand,0) - COALESCE(b.reserved,0)) *
                  CASE WHEN UPPER(u.code) IN ('M','MTR','METER','METRE') THEN 1
                       WHEN UPPER(u.code) = 'KG' THEN 1 / NULLIF(p.kg_per_meter,0) END) AS qty,
-                 BOOL_OR(b.on_hand > 0 AND UPPER(u.code) NOT IN ('M','MTR','METER','METRE')
+                 BOOL_OR(b.on_hand <> 0 AND UPPER(u.code) NOT IN ('M','MTR','METER','METRE')
                     AND (UPPER(u.code) <> 'KG' OR p.kg_per_meter IS NULL)) AS invalid
             FROM products p JOIN inventory_balances b ON b.item_id = p.id AND b.company_id = $1
             JOIN warehouses w ON w.id = b.warehouse_id JOIN uoms u ON u.id = b.uom_id
            WHERE b.is_active AND b.status = 'ACTIVE' AND w.warehouse_type = 'FINISHED_GOODS'
              AND (w.division_id IS NULL OR w.division_id IN (SELECT id FROM ccd))
              AND EXISTS (SELECT 1 FROM mappings m WHERE m.parent_id = p.id)
-           GROUP BY p.id
+           GROUP BY p.id, b.warehouse_id
+        ), finished AS (
+          SELECT id, SUM(GREATEST(qty,0)) AS qty, BOOL_OR(invalid) AS invalid FROM finished_by_warehouse GROUP BY id
         ), without_liner_lots AS (
           SELECT DISTINCT sl.item_id, sl.batch_id
             FROM stock_ledger sl JOIN products p ON p.id = sl.item_id
