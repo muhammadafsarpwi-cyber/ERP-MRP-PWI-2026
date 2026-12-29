@@ -21,9 +21,37 @@ const rank = (row: StoreRow) => PRIORITY_TIER_OPTIONS.findIndex(option => option
 const coverage = (row: StoreRow) => row.minimumStockLevel && row.minimumStockLevel > 0 ? row.onHand / row.minimumStockLevel : 0;
 const pageSize = 10;
 
-type CartonMetadata = { id: string; packagingSize?: number | string | null; packagingUnit?: string | null };
+type PackingMetadata = {
+  id: string;
+  packagingSize?: number | string | null;
+  packagingUnit?: string | null;
+  coilLength?: number | string | null;
+  standardCoilLength?: number | string | null;
+  packSize?: number | string | null;
+};
 
-function spokePiecesPerCarton(row: WarehouseRow, warehouse?: string, packing?: CartonMetadata) {
+function isCableStock(row: WarehouseRow, warehouse?: string) {
+  return /^(M|MTR|METRES?|METERS?)$/i.test(row.uom?.trim() ?? '') &&
+    (/^CCD-FGR-/i.test(row.itemCode) || /^CCD FG Dispatch Warehouse$/i.test(warehouse?.trim() ?? ''));
+}
+
+function CableStock({ metres, packing }: { metres: number; packing?: PackingMetadata }) {
+  const { token } = theme.useToken();
+  // The item master stores metres per coil in packagingSize for metre-based items.
+  const coilLength = [packing?.coilLength, packing?.standardCoilLength, packing?.packSize, packing?.packagingSize]
+    .map(Number).find(size => Number.isFinite(size) && size > 0);
+  return (
+    <span className="dh-row__side" style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+      <strong style={{ color: token.colorPrimary }}>{quantity.format(metres)} M</strong>
+      {coilLength != null && <>
+        <strong style={{ color: token.colorSuccess }}>{quantity.format(metres / coilLength)} COILS</strong>
+        <span style={{ color: token.colorSuccess, fontSize: token.fontSizeSM }}>@ {quantity.format(coilLength)} M</span>
+      </>}
+    </span>
+  );
+}
+
+function spokePiecesPerCarton(row: WarehouseRow, warehouse?: string, packing?: PackingMetadata) {
   const unit = row.uom?.trim().toUpperCase();
   const spoke = /^SPI-FG-SPK-/i.test(row.itemCode);
   const dispatch = /^SPI FG Dispatch Warehouse$/i.test(warehouse?.trim() ?? '');
@@ -58,7 +86,7 @@ function StockList({ rows, warehouses, empty, packing }: {
   rows: (StoreRow | WarehouseRow)[];
   warehouses: Map<string, string>;
   empty: string;
-  packing?: Map<string, CartonMetadata>;
+  packing?: Map<string, PackingMetadata>;
 }) {
   const { token } = theme.useToken();
   const [page, setPage] = useState(1);
@@ -70,7 +98,9 @@ function StockList({ rows, warehouses, empty, packing }: {
         {rows.slice((current - 1) * pageSize, current * pageSize).map(row => {
           const warehouse = 'warehouseId' in row ? warehouses.get(row.warehouseId) : undefined;
           const unit = row.uom || '';
-          const pack = 'warehouseId' in row && spokePiecesPerCarton(row, warehouse, packing?.get(row.itemId));
+          const metadata = packing?.get(row.itemId);
+          const cable = 'warehouseId' in row && isCableStock(row, warehouse);
+          const pack = 'warehouseId' in row && spokePiecesPerCarton(row, warehouse, metadata);
           return (
             <li className="dh-row" key={['warehouseId' in row ? row.warehouseId : 'store', row.itemId, unit].join('/')}>
               <span className="dh-row__main">
@@ -86,7 +116,8 @@ function StockList({ rows, warehouses, empty, packing }: {
                   </Space>
                 )}
               </span>
-              {pack ? <SpokeStock onHand={row.onHand} unit={unit.trim().toUpperCase()} pack={pack} /> :
+              {cable ? <CableStock metres={row.onHand} packing={metadata} /> :
+              pack ? <SpokeStock onHand={row.onHand} unit={unit.trim().toUpperCase()} pack={pack} /> :
               <span className="dh-row__side">
                 <strong style={{ color: row.onHand <= 0 || ('belowMinimum' in row && row.belowMinimum) ? token.colorErrorText : token.colorText }}>
                   {quantity.format(row.onHand)}{'minimumStockLevel' in row && row.minimumStockLevel != null
@@ -131,17 +162,20 @@ export default function InventoryCards({ inventory, loading, nav, divisionId, di
       ?? dispatch?.[0]?.warehouseId ?? 'all';
   }, [inventory, divisionCode]);
   const warehouseId = selected && (selected === 'all' || warehouses.has(selected)) ? selected : defaultWarehouseId;
-  const [packing, setPacking] = useState(new Map<string, CartonMetadata>());
-  const needsPacking = inventory?.warehouseItems?.some(row => spokePiecesPerCarton(row, warehouses.get(row.warehouseId)) != null);
+  const [packing, setPacking] = useState(new Map<string, PackingMetadata>());
+  const needsPacking = inventory?.warehouseItems?.some(row => {
+    const warehouse = warehouses.get(row.warehouseId);
+    return isCableStock(row, warehouse) || spokePiecesPerCarton(row, warehouse) != null;
+  });
   React.useEffect(() => {
     if (!needsPacking) return;
     let cancelled = false;
-    apiService.get<{ data: CartonMetadata[] }>('/master-data/items/lookup',
+    apiService.get<{ data: PackingMetadata[] }>('/master-data/items/lookup',
       { itemType: 'FINISHED_GOOD', divisionId }, { silent: true })
       .then(({ data }) => {
         if (!cancelled && Array.isArray(data)) setPacking(new Map(data.map(item => [item.id, item])));
       })
-      .catch(() => { /* Use the standard packing rules when item lookup is unavailable. */ });
+      .catch(() => { /* Keep metres only for cables and standard packing for spokes. */ });
     return () => { cancelled = true; };
   }, [divisionId, needsPacking]);
   const storeRows = useMemo(() => (inventory?.lowStockItems ?? [])
