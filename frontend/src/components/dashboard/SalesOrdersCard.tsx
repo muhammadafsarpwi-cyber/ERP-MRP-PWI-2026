@@ -3,7 +3,7 @@ import { RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { Button, Input, Pagination, theme } from 'antd';
 import { diagonalExpandIcon } from '../../pages/sales/salesAnalyticsUi';
 import type { SalesOrderSummary, SalesOrderSummaryOrder } from '../../services/dashboardService';
-import { fmtFigure, fmtInt, PillTrack, ThinBar, titleCase } from './dashboardHomeUi';
+import { fmtFigure, fmtInt, PillTrack, titleCase } from './dashboardHomeUi';
 import {
   EmptyState,
   SectionCard,
@@ -22,6 +22,42 @@ type StatusFilter = 'ALL' | 'COMPLETED' | string;
 
 /** At most two decimals; `unit` is the order's or item's own unit. */
 const qty = (value: number, unit?: string) => <>{fmtFigure(value, 2)} <small>{unit ?? 'GRS'}</small></>;
+
+type DispatchRow = Pick<SalesOrderSummaryOrder, 'orderedGrs' | 'dispatchedGrs' | 'balanceGrs' | 'status'>;
+
+function DispatchProgress({ row }: { row: DispatchRow }) {
+  const { token } = theme.useToken();
+  const ordered = Number(row.orderedGrs);
+  const dispatched = Number(row.dispatchedGrs);
+  const balance = Number(row.balanceGrs);
+  const percent = ordered > 0 ? Math.min(100, Math.round((dispatched / ordered) * 100)) : 0;
+  const status = row.status?.trim().toUpperCase();
+  const draft = status === 'DRAFT';
+  const complete = ordered > 0 && balance === 0;
+  const processing = dispatched > 0 && balance > 0;
+  const label = draft ? 'Draft' : complete ? (status === 'DELIVERED' ? 'Delivered' : 'Completed')
+    : processing ? 'Processing' : titleCase(row.status);
+  const color = draft ? token.colorWarning : complete ? token.colorSuccess : token.colorPrimary;
+  const background = draft ? token.colorWarningBg : complete ? token.colorSuccessBg : token.colorPrimaryBg;
+  const text = draft ? token.colorWarningText : complete ? token.colorSuccessText : token.colorPrimaryText;
+
+  return (
+    <div style={{ minWidth: 96, fontVariantNumeric: 'tabular-nums' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: token.marginXS }}>
+        <span style={{ color: text, background, border: `1px solid ${color}`, borderRadius: token.borderRadiusLG,
+          paddingInline: token.paddingXS, fontSize: token.fontSizeSM, fontWeight: token.fontWeightStrong }}>
+          {label}
+        </span>
+        <span style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>{percent}%</span>
+      </div>
+      <div role="progressbar" aria-label="Dispatched" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}
+        style={{ height: 6, marginTop: token.marginXS, background: token.colorFillSecondary,
+          borderRadius: token.borderRadiusSM, overflow: 'hidden' }}>
+        <div style={{ width: `${percent}%`, height: '100%', background: color }} />
+      </div>
+    </div>
+  );
+}
 
 const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loading, onViewAll }) => {
   const { token } = theme.useToken();
@@ -44,7 +80,6 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loadi
           orderedGrs: Number(o.orderedGrs ?? 0),
           dispatchedGrs: Number(o.dispatchedGrs ?? 0),
           balanceGrs: Number(o.balanceGrs ?? 0),
-          completionPct: Number(o.completionPct ?? 0),
           isCompleted: Boolean(o.isCompleted),
         };
       }),
@@ -209,10 +244,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loadi
                           </td>
                           <td className="is-num">{qty(order.dispatchedGrs, order.unit)}</td>
                           <td className="is-num dh-strong">{qty(order.balanceGrs, order.unit)}</td>
-                          <td>
-                            {order.isCompleted ? 'Completed' : titleCase(order.status)}
-                            <ThinBar pct={order.completionPct} />
-                          </td>
+                          <td><DispatchProgress row={order} /></td>
                         </tr>
                         {isOpen && (
                           <tr className="dh-table__detail">
@@ -242,13 +274,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loadi
                                         <td className="is-num">{qty(item.orderedGrs, item.unit)}</td>
                                         <td className="is-num">{qty(item.dispatchedGrs, item.unit)}</td>
                                         <td className="is-num dh-strong">{qty(item.balanceGrs, item.unit)}</td>
-                                        <td>
-                                          {item.balanceGrs <= 0.01 && item.orderedGrs > 0
-                                            ? 'Completed'
-                                            : item.dispatchedGrs > 0
-                                              ? `Partial, ${fmtFigure(item.completionPct)}%`
-                                              : titleCase(item.status)}
-                                        </td>
+                                        <td><DispatchProgress row={item} /></td>
                                       </tr>
                                     ))}
                                   </tbody>
