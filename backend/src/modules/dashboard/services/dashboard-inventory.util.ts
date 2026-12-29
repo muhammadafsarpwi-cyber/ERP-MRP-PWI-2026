@@ -1,4 +1,4 @@
-import { Item, ItemPriorityTier } from '../../item/entities/item.entity';
+import { Item, ItemPriorityTier, ItemStatus } from '../../item/entities/item.entity';
 import type { InventoryBalance } from '../../inventory/entities/inventory-balance.entity';
 
 export function isMainStore(name: string): boolean {
@@ -47,6 +47,7 @@ export function inventoryCardRows(balances: InventoryBalance[]) {
 
     // The dashboard query already scopes warehouses by division. Include every
     // location in a main store, before combining quantities for the minimum check.
+    if (!item.isActive || item.status !== ItemStatus.ACTIVE) continue;
     if (item.minimumStockLevel == null || uomId !== item.baseUomId) continue;
     const priorityTier = storeTier(item);
     if (!priorityTier) continue;

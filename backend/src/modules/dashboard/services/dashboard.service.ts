@@ -382,6 +382,7 @@ export class DashboardService {
       .innerJoin(Item, 'i', 'i.id = ib.itemId')
       .where('ib."company_id" = :companyId', { companyId })
       .andWhere('ib.status = :status', { status: 'ACTIVE' })
+      .andWhere('i.is_active = true AND i.status = :itemStatus', { itemStatus: ItemStatus.ACTIVE })
       .andWhere('i."minimum_stock_level" IS NOT NULL')
       // Settings → Inventory & Store Options may add a buffer above minimum stock.
       .andWhere('ib.on_hand <= i."minimum_stock_level" * :lowStockFactor', {
@@ -564,6 +565,7 @@ export class DashboardService {
       .innerJoin(Item, 'i', 'i.id = ib.itemId')
       .where('ib."company_id" = :companyId', { companyId })
       .andWhere('ib.status = :status', { status: 'ACTIVE' })
+      .andWhere('i.is_active = true AND i.status = :itemStatus', { itemStatus: ItemStatus.ACTIVE })
       .andWhere('i."minimum_stock_level" IS NOT NULL')
       .andWhere('ib.on_hand <= i."minimum_stock_level" * :lowStockFactor', { lowStockFactor });
     if (divisionId) lowStockQb.andWhere('i."division_id" = :divisionId', { divisionId });
@@ -2730,6 +2732,7 @@ export class DashboardService {
       .innerJoin(Item, 'i', 'i.id = ib."item_id"')
       .where('ib."company_id" = :companyId', { companyId })
       .andWhere('ib.status = :status', { status: 'ACTIVE' })
+      .andWhere('i.is_active = true AND i.status = :itemStatus', { itemStatus: ItemStatus.ACTIVE })
       .andWhere('i."minimum_stock_level" IS NOT NULL')
       .andWhere('ib.on_hand <= i."minimum_stock_level"')
       .select('i.id', 'itemId')
