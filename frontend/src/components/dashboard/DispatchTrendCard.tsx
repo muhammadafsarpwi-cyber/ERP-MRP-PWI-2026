@@ -8,6 +8,7 @@ import { EmptyState, fmtCompact, SectionCard, SkeletonChart } from './dashboardS
 type Period = 'Daily' | 'Monthly' | 'Quarterly';
 type Trend = { asOf: string; days: { day: string; units: Record<string, number> }[] };
 const format = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const plotHeight = 195;
 
 function buildSeries(data: Trend, period: Period) {
   const today = dayjs(data.asOf);
@@ -74,13 +75,13 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
   return (
     <ConfigProvider card={{ styles: {
       header: { flexWrap: 'wrap', height: 'auto' },
-      body: { display: 'flex', flexDirection: 'column', flex: 1, gap: token.marginXS },
+      body: { display: 'flex', flexDirection: 'column', gap: token.marginXS },
     } }}>
       <SectionCard title="Dispatch Trend"
-        style={{ display: 'flex', flexDirection: 'column', flex: '1 0 auto', minWidth: 0, fontVariantNumeric: 'tabular-nums' }}
+        style={{ flex: '0 0 auto', minWidth: 0, fontVariantNumeric: 'tabular-nums' }}
         extra={<Segmented<Period> size="small" aria-label="Dispatch interval" value={period}
           options={['Daily', 'Monthly', 'Quarterly']} onChange={setPeriod} />}>
-        {loading || (!data && !failed) ? <SkeletonChart height={170} /> : failed ? (
+        {loading || (!data && !failed) ? <SkeletonChart height={plotHeight} /> : failed ? (
           <Button type="link" onClick={() => setRetry(n => n + 1)}>Retry loading dispatches</Button>
         ) : (
           <>
@@ -96,13 +97,13 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
               const vertical = (chartWidth - axisWidth - rightMargin) / points.length < labelWidth;
               const top = vertical ? labelWidth : token.fontSizeSM + 10;
               return (
-                <div key={unit} style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
+                <div key={unit} style={{ minWidth: 0 }}>
                   <strong style={{ fontSize: token.fontSizeSM }}>
                     {format.format(points.reduce((sum, p) => sum + p.value, 0))} {unit}
                   </strong>
-                  <div style={{ position: 'relative', flex: 1, overflowX: 'auto', minHeight: (series.length > 1 ? 112 : 160) + top }}>
-                    <div style={{ position: 'absolute', inset: 0, minWidth: axisWidth + rightMargin + points.length * minSlot }}>
-                      <ResponsiveContainer width="100%" height="100%" onResize={width => setChartWidth(width)}>
+                  <div style={{ overflowX: 'auto' }}>
+                    <div style={{ minWidth: axisWidth + rightMargin + points.length * minSlot }}>
+                      <ResponsiveContainer width="100%" height={plotHeight} onResize={width => setChartWidth(width)}>
                         <BarChart data={points} margin={{ top, right: rightMargin, bottom: 0, left: 0 }}>
                           <CartesianGrid vertical={false} stroke={token.colorSplit} strokeDasharray="3 3" />
                           <XAxis dataKey="label" interval="preserveStartEnd" minTickGap={12} tick={tick}

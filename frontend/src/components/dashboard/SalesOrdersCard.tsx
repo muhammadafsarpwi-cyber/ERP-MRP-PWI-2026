@@ -13,7 +13,7 @@ import {
 export interface SalesOrdersCardProps {
   data: SalesOrderSummary | null;
   quarter?: { label: string; dates: string; dispatch?: ExecutiveKpis['dispatch'] };
-  pageSize: number;
+  pageSize?: number;
   loading: boolean;
   onViewAll: () => void;
 }
@@ -68,7 +68,8 @@ function DispatchProgress({ row }: { row: DispatchRow }) {
   );
 }
 
-const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSize, loading, onViewAll }) => {
+const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSize: requestedPageSize, loading, onViewAll }) => {
+  const pageSize = Math.max(15, requestedPageSize ?? 15);
   const { token } = theme.useToken();
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
