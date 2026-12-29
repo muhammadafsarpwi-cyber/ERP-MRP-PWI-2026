@@ -952,7 +952,8 @@ const DashboardContent: React.FC = () => {
         </div>
       </div>
 
-      <InventoryCards inventory={inventory} loading={secondaryLoading} nav={navigate} />
+      <InventoryCards inventory={inventory} loading={secondaryLoading} nav={navigate}
+        divisionId={appliedFilters.divisionId} divisionCode={activeDivision?.divisionCode} />
       <div className="dh-pair">
         <QuickActions nav={navigate} />
       </div>

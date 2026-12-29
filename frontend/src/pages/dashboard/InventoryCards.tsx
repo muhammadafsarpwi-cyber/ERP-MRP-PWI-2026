@@ -53,17 +53,26 @@ function StockList({ rows, warehouses, empty }: {
   );
 }
 
-export default function InventoryCards({ inventory, loading, nav }: {
+export default function InventoryCards({ inventory, loading, nav, divisionId, divisionCode }: {
+  divisionId?: string;
+  divisionCode?: string;
   inventory: CardInventory | null;
   loading: boolean;
   nav: (path: string) => void;
 }) {
   const { token } = theme.useToken();
   const [tier, setTier] = useState<PriorityTier | 'all'>('all');
-  const [selected, setSelected] = useState('all');
+  const [selected, setSelected] = useState<string>();
+  React.useEffect(() => setSelected(undefined), [divisionId]);
   const warehouses = useMemo(() => new Map(inventory?.warehouses.map(w =>
     [w.warehouseId, w.warehouseName || w.warehouseCode] as const)), [inventory]);
-  const warehouseId = warehouses.has(selected) ? selected : 'all';
+  const defaultWarehouseId = useMemo(() => {
+    const preferred = divisionCode === 'DIV-002-CCD' ? 'CCD FG Dispatch Warehouse' : 'SPI FG Dispatch Warehouse';
+    const dispatch = inventory?.warehouses.filter(w => /\bFG Dispatch Warehouse$/i.test(w.warehouseName.trim()));
+    return dispatch?.find(w => w.warehouseName.trim().toLowerCase() === preferred.toLowerCase())?.warehouseId
+      ?? dispatch?.[0]?.warehouseId ?? 'all';
+  }, [inventory, divisionCode]);
+  const warehouseId = selected && (selected === 'all' || warehouses.has(selected)) ? selected : defaultWarehouseId;
   const storeRows = useMemo(() => (inventory?.lowStockItems ?? [])
     .filter(row => tier === 'all' || toPriorityTier(row.priorityTier) === tier)
     .sort((a, b) => rank(a) - rank(b) || coverage(a) - coverage(b) || a.itemCode.localeCompare(b.itemCode)), [inventory, tier]);
