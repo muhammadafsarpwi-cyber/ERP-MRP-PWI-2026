@@ -1,16 +1,23 @@
 import React, { useMemo, useState } from 'react';
-import { Button, Pagination, Select, Space, theme } from 'antd';
+import { Button, Pagination, Select, Space, Tag, theme } from 'antd';
 import { EmptyState, SectionCard, SkeletonRows } from '../../components/dashboard/dashboardShared';
 import { PRIORITY_TIER_OPTIONS, PriorityTierBadge, toPriorityTier, type PriorityTier } from '../../components/shared/PriorityTier';
 import type { InventorySummary } from '../../services/dashboardService';
 
-type StoreRow = InventorySummary['lowStockItems'][number];
+type StoreRow = Omit<InventorySummary['lowStockItems'][number], 'minimumStockLevel'> & {
+  minimumStockLevel: number | null;
+  reorderLevel?: number | null;
+  openPoQty?: number | null;
+  belowMinimum?: boolean;
+  nearExhaustion?: boolean;
+  raiseNewPo?: boolean;
+};
 type WarehouseRow = Pick<StoreRow, 'itemId' | 'itemCode' | 'name' | 'onHand' | 'uom' | 'priorityTier'> & { warehouseId: string };
-type CardInventory = InventorySummary & { warehouseItems?: WarehouseRow[] };
+type CardInventory = Omit<InventorySummary, 'lowStockItems'> & { lowStockItems: StoreRow[]; warehouseItems?: WarehouseRow[] };
 
 const quantity = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
 const rank = (row: StoreRow) => PRIORITY_TIER_OPTIONS.findIndex(option => option.value === toPriorityTier(row.priorityTier));
-const coverage = (row: StoreRow) => row.minimumStockLevel > 0 ? row.onHand / row.minimumStockLevel : 0;
+const coverage = (row: StoreRow) => row.minimumStockLevel && row.minimumStockLevel > 0 ? row.onHand / row.minimumStockLevel : 0;
 const pageSize = 7;
 
 function StockList({ rows, warehouses, empty }: {
@@ -34,14 +41,28 @@ function StockList({ rows, warehouses, empty }: {
                 <strong title={row.name}>{row.name || row.itemCode}</strong>
                 <span className="dh-muted">{row.itemCode}{warehouse && ' / ' + warehouse}</span>
                 <PriorityTierBadge tier={row.priorityTier} style={{ alignSelf: 'flex-start' }} />
+                {'minimumStockLevel' in row && (
+                  <Space wrap size={token.marginXXS} style={{ marginTop: token.marginXXS }}>
+                    {row.belowMinimum && <Tag style={{ color: token.colorErrorText, background: token.colorErrorBg,
+                      borderColor: token.colorErrorBorder, whiteSpace: 'normal' }}>Below Min · Push Delivery</Tag>}
+                    {row.raiseNewPo && <Tag style={{ color: token.colorInfoText, background: token.colorInfoBg,
+                      borderColor: token.colorInfoBorder, whiteSpace: 'normal' }}>Raise New PO</Tag>}
+                  </Space>
+                )}
               </span>
               <span className="dh-row__side">
-                <strong style={{ color: row.onHand <= 0 ? token.colorErrorText : token.colorText }}>
-                  {quantity.format(row.onHand)} {unit}
+                <strong style={{ color: row.onHand <= 0 || ('belowMinimum' in row && row.belowMinimum) ? token.colorErrorText : token.colorText }}>
+                  {quantity.format(row.onHand)}{'minimumStockLevel' in row && row.minimumStockLevel != null
+                    ? ' / ' + quantity.format(row.minimumStockLevel) : ''} {unit}
                 </strong>
                 <span className="dh-muted">
-                  {'minimumStockLevel' in row ? 'Minimum ' + quantity.format(row.minimumStockLevel) + ' ' + unit : 'On hand'}
+                  {'minimumStockLevel' in row && row.minimumStockLevel != null ? 'On hand / Minimum' : 'On hand'}
                 </span>
+                {'minimumStockLevel' in row && <>
+                  <strong>{row.openPoQty == null ? 'Open PO: Check units' : 'Open PO: ' + quantity.format(row.openPoQty) + ' ' + unit}</strong>
+                  {row.nearExhaustion && <span style={{ color: token.colorWarningText }}>10% or less remaining</span>}
+                  {row.reorderLevel != null && <span className="dh-muted">Reorder level: {quantity.format(row.reorderLevel)} {unit}</span>}
+                </>}
               </span>
             </li>
           );
@@ -94,9 +115,9 @@ export default function InventoryCards({ inventory, loading, nav, divisionId, di
         </Space>
         {pending ? <SkeletonRows rows={5} /> : <>
           <div className="dh-muted" style={{ marginTop: token.marginSM }}>
-            {storeRows.length} {storeRows.length === 1 ? 'item' : 'items'} at or below minimum
+            {storeRows.length} {storeRows.length === 1 ? 'item needs' : 'items need'} attention
           </div>
-          <StockList key={tier} rows={storeRows} warehouses={warehouses} empty="No store items at or below minimum" />
+          <StockList key={tier} rows={storeRows} warehouses={warehouses} empty="No store items need attention" />
         </>}
       </SectionCard>
       <SectionCard title="Other Warehouses Stock">

@@ -1,4 +1,4 @@
-import { inventoryCardRows, isMainStore } from './dashboard-inventory.util';
+import { inventoryCardRows, isMainStore, type OpenPoBalance } from './dashboard-inventory.util';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, IsNull, Not, ObjectLiteral, SelectQueryBuilder } from 'typeorm';
@@ -2253,7 +2253,45 @@ export class DashboardService {
       recentTransactionsQb.andWhere('(warehouse.division_id = :divisionId OR item.division_id = :divisionId)', { divisionId: filters.divisionId });
     }
     applyDivisionScopeFilter(recentTransactionsQb, 'warehouse.divisionId', filters?.allowedDivisionIds);
-    const recentTransactions = await recentTransactionsQb.getMany();
+    // Aggregate before combining with balances so batches never multiply a PO line.
+    const remaining = 'SUM(GREATEST(line.quantity - COALESCE(line.received_quantity, 0), 0))';
+    const openOrders = this.poLineRepo.createQueryBuilder('line')
+      .innerJoin('line.po', 'po')
+      .innerJoin('line.item', 'item')
+      .innerJoin('line.uom', 'orderedUnit')
+      .innerJoin('item.baseUom', 'stockUnit')
+      .where('po.company_id = :companyId', { companyId })
+      .andWhere('po.is_active = true AND line.is_active = true')
+      .andWhere('po.status IN (:...statuses)', { statuses: ['APPROVED', 'PARTIALLY_RECEIVED'] })
+      .select('line.item_id', 'itemId')
+      .addSelect('orderedUnit.code', 'orderedUnit')
+      .addSelect('stockUnit.code', 'stockUnit')
+      .addSelect('SUM(line.quantity)', 'ordered')
+      .addSelect(remaining, 'remaining')
+      .groupBy('po.id, line.item_id, orderedUnit.code, stockUnit.code')
+      .having(remaining + ' > 0');
+    if (filters?.divisionId) openOrders.andWhere('po.division_id = :divisionId', { divisionId: filters.divisionId });
+    applyDivisionScopeFilter(openOrders, 'po.divisionId', filters?.allowedDivisionIds);
+    const [recentTransactions, orderRows] = await Promise.all([
+      recentTransactionsQb.getMany(),
+      openOrders.getRawMany<{
+        itemId: string; orderedUnit: string; stockUnit: string; ordered: string; remaining: string;
+      }>(),
+    ]);
+    const orders = new Map<string, OpenPoBalance | null>();
+    for (const line of orderRows) {
+      const from = normalizeExecutiveUom(line.orderedUnit);
+      const to = normalizeExecutiveUom(line.stockUnit);
+      if (from.unit !== to.unit) {
+        orders.set(line.itemId, null);
+        continue;
+      }
+      if (orders.get(line.itemId) === null) continue;
+      const total = orders.get(line.itemId) ?? { ordered: 0, remaining: 0 };
+      total.ordered += Number(line.ordered) * from.factor / to.factor;
+      total.remaining += Number(line.remaining) * from.factor / to.factor;
+      orders.set(line.itemId, total);
+    }
 
     return {
       warehouses: [...warehousesMap.values()].filter(wh => !isMainStore(wh.warehouseName)).map(wh => ({
@@ -2265,7 +2303,7 @@ export class DashboardService {
           .filter((u) => u.quantity !== 0)
           .sort((a, b) => a.unit.localeCompare(b.unit)),
       })),
-      ...inventoryCardRows(warehouseStock),
+      ...inventoryCardRows(warehouseStock, orders),
       recentTransactions: recentTransactions.map(t => ({
         id: t.id,
         transactionType: t.transactionType,
