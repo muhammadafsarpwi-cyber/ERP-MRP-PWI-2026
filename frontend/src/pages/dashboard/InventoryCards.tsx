@@ -3,6 +3,7 @@ import { Button, Pagination, Select, Space, Tag, theme } from 'antd';
 import { EmptyState, SectionCard, SkeletonRows } from '../../components/dashboard/dashboardShared';
 import { PRIORITY_TIER_OPTIONS, PriorityTierBadge, toPriorityTier, type PriorityTier } from '../../components/shared/PriorityTier';
 import type { InventorySummary } from '../../services/dashboardService';
+import apiService from '../../services/api';
 
 type StoreRow = Omit<InventorySummary['lowStockItems'][number], 'minimumStockLevel'> & {
   minimumStockLevel: number | null;
@@ -18,12 +19,46 @@ type CardInventory = Omit<InventorySummary, 'lowStockItems'> & { lowStockItems: 
 const quantity = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
 const rank = (row: StoreRow) => PRIORITY_TIER_OPTIONS.findIndex(option => option.value === toPriorityTier(row.priorityTier));
 const coverage = (row: StoreRow) => row.minimumStockLevel && row.minimumStockLevel > 0 ? row.onHand / row.minimumStockLevel : 0;
-const pageSize = 7;
+const pageSize = 10;
 
-function StockList({ rows, warehouses, empty }: {
+type CartonMetadata = { id: string; packagingSize?: number | string | null; packagingUnit?: string | null };
+
+function spokePiecesPerCarton(row: WarehouseRow, warehouse?: string, packing?: CartonMetadata) {
+  const unit = row.uom?.trim().toUpperCase();
+  const spoke = /^SPI-FG-SPK-/i.test(row.itemCode);
+  const dispatch = /^SPI FG Dispatch Warehouse$/i.test(warehouse?.trim() ?? '');
+  if (!(spoke || (dispatch && unit === 'PCS')) || !unit || !['PCS', 'GRS', 'CTN'].includes(unit)) return null;
+
+  // The item master stores carton sizes in gross (10.556 GRS represents exactly 1,520 pieces).
+  const size = Number(packing?.packagingSize);
+  if (Number.isFinite(size) && size > 0) {
+    const pieces = Math.round(size * (/^(PCS|PIECES)$/i.test(packing?.packagingUnit ?? '') ? 1 : 144));
+    if (pieces > 0) return pieces;
+  }
+  return /(?:^|[^A-Z0-9])(?:CS|CD)(?=[^A-Z]|$)/i.test(row.itemCode + ' ' + row.name) ? 1520 : 1440;
+}
+
+function SpokeStock({ onHand, unit, pack }: { onHand: number; unit: string; pack: number }) {
+  const { token } = theme.useToken();
+  const pcs = onHand * (unit === 'GRS' ? 144 : unit === 'CTN' ? pack : 1);
+  const gross = Math.round((pcs / 144) * 100) / 100;
+  const cartons = Math.round((pcs / pack) * 100) / 100;
+  return (
+    <span className="dh-row__side" style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+      <strong style={{ color: token.colorPrimary }}>{quantity.format(pcs)} PCS</strong>
+      <strong style={{ color: token.colorWarning }}>{quantity.format(gross)} GRS</strong>
+      <strong style={{ color: token.colorSuccess }} title={quantity.format(pack) + ' PCS per carton'}>
+        {quantity.format(cartons)} CTN
+      </strong>
+    </span>
+  );
+}
+
+function StockList({ rows, warehouses, empty, packing }: {
   rows: (StoreRow | WarehouseRow)[];
   warehouses: Map<string, string>;
   empty: string;
+  packing?: Map<string, CartonMetadata>;
 }) {
   const { token } = theme.useToken();
   const [page, setPage] = useState(1);
@@ -35,6 +70,7 @@ function StockList({ rows, warehouses, empty }: {
         {rows.slice((current - 1) * pageSize, current * pageSize).map(row => {
           const warehouse = 'warehouseId' in row ? warehouses.get(row.warehouseId) : undefined;
           const unit = row.uom || '';
+          const pack = 'warehouseId' in row && spokePiecesPerCarton(row, warehouse, packing?.get(row.itemId));
           return (
             <li className="dh-row" key={['warehouseId' in row ? row.warehouseId : 'store', row.itemId, unit].join('/')}>
               <span className="dh-row__main">
@@ -50,6 +86,7 @@ function StockList({ rows, warehouses, empty }: {
                   </Space>
                 )}
               </span>
+              {pack ? <SpokeStock onHand={row.onHand} unit={unit.trim().toUpperCase()} pack={pack} /> :
               <span className="dh-row__side">
                 <strong style={{ color: row.onHand <= 0 || ('belowMinimum' in row && row.belowMinimum) ? token.colorErrorText : token.colorText }}>
                   {quantity.format(row.onHand)}{'minimumStockLevel' in row && row.minimumStockLevel != null
@@ -63,7 +100,7 @@ function StockList({ rows, warehouses, empty }: {
                   {row.nearExhaustion && <span style={{ color: token.colorWarningText }}>10% or less remaining</span>}
                   {row.reorderLevel != null && <span className="dh-muted">Reorder level: {quantity.format(row.reorderLevel)} {unit}</span>}
                 </>}
-              </span>
+              </span>}
             </li>
           );
         })}
@@ -94,6 +131,19 @@ export default function InventoryCards({ inventory, loading, nav, divisionId, di
       ?? dispatch?.[0]?.warehouseId ?? 'all';
   }, [inventory, divisionCode]);
   const warehouseId = selected && (selected === 'all' || warehouses.has(selected)) ? selected : defaultWarehouseId;
+  const [packing, setPacking] = useState(new Map<string, CartonMetadata>());
+  const needsPacking = inventory?.warehouseItems?.some(row => spokePiecesPerCarton(row, warehouses.get(row.warehouseId)) != null);
+  React.useEffect(() => {
+    if (!needsPacking) return;
+    let cancelled = false;
+    apiService.get<{ data: CartonMetadata[] }>('/master-data/items/lookup',
+      { itemType: 'FINISHED_GOOD', divisionId }, { silent: true })
+      .then(({ data }) => {
+        if (!cancelled && Array.isArray(data)) setPacking(new Map(data.map(item => [item.id, item])));
+      })
+      .catch(() => { /* Use the standard packing rules when item lookup is unavailable. */ });
+    return () => { cancelled = true; };
+  }, [divisionId, needsPacking]);
   const storeRows = useMemo(() => (inventory?.lowStockItems ?? [])
     .filter(row => tier === 'all' || toPriorityTier(row.priorityTier) === tier)
     .sort((a, b) => rank(a) - rank(b) || coverage(a) - coverage(b) || a.itemCode.localeCompare(b.itemCode)), [inventory, tier]);
@@ -126,7 +176,7 @@ export default function InventoryCards({ inventory, loading, nav, divisionId, di
           onChange={setSelected} style={{ width: '100%', marginTop: token.marginXXS }}
           options={[{ value: 'all', label: 'All Other Warehouses' }, ...Array.from(warehouses, ([value, label]) => ({ value, label }))]} />
         {pending ? <SkeletonRows rows={5} /> :
-          <StockList key={warehouseId} rows={stock} warehouses={warehouses} empty="No nonzero balances for this selection" />}
+          <StockList key={warehouseId} rows={stock} warehouses={warehouses} packing={packing} empty="No nonzero balances for this selection" />}
       </SectionCard>
     </div>
   );
