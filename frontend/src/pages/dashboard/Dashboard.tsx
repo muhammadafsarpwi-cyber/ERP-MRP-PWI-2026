@@ -7,7 +7,7 @@ import AlertCenter from '../../components/dashboard/AlertCenter';
 import DashboardFilters from '../../components/dashboard/DashboardFilters';
 import DashboardHeader, { SystemStatus } from '../../components/dashboard/DashboardHeader';
 import DepartmentPerformance from '../../components/dashboard/DepartmentPerformance';
-import InventoryHealth from '../../components/dashboard/InventoryHealth';
+import InventoryCards from './InventoryCards';
 import ItemOverview from '../../components/dashboard/ItemOverview';
 import MachinePerformance from '../../components/dashboard/MachinePerformance';
 import PurchaseOrdersCard from './DashboardPurchaseOrders';
@@ -952,8 +952,8 @@ const DashboardContent: React.FC = () => {
         </div>
       </div>
 
+      <InventoryCards inventory={inventory} loading={secondaryLoading} nav={navigate} />
       <div className="dh-pair">
-        <InventoryHealth inventory={inventory} loading={secondaryLoading} nav={navigate} />
         <QuickActions nav={navigate} />
       </div>
 

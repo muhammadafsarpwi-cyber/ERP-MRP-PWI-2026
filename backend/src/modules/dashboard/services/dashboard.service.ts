@@ -1,3 +1,4 @@
+import { inventoryCardRows } from './dashboard-inventory.util';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, IsNull, Not, ObjectLiteral, SelectQueryBuilder } from 'typeorm';
@@ -2200,10 +2201,11 @@ export class DashboardService {
 
     const warehouseStockQb = this.inventoryBalanceRepo
       .createQueryBuilder('ib')
-      .leftJoinAndSelect('ib.warehouse', 'warehouse')
-      .leftJoinAndSelect('ib.item', 'item')
-      .leftJoinAndSelect('ib.uom', 'uom')
+      .innerJoinAndSelect('ib.warehouse', 'warehouse')
+      .innerJoinAndSelect('ib.item', 'item')
+      .innerJoinAndSelect('ib.uom', 'uom')
       .where('ib."company_id" = :companyId', { companyId })
+      .andWhere('warehouse.is_active = true')
       .andWhere('ib.status = :status', { status: 'ACTIVE' });
 
     if (filters?.warehouseId) warehouseStockQb.andWhere('ib.warehouse_id = :warehouseId', { warehouseId: filters.warehouseId });
@@ -2235,33 +2237,6 @@ export class DashboardService {
       wh.totalAvailable += Number(bal.available);
     }
 
-    const lowStockQb = this.inventoryBalanceRepo
-      .createQueryBuilder('ib')
-      .innerJoin(Item, 'i', 'i.id = ib."item_id"')
-      .leftJoin('ib.warehouse', 'warehouse')
-      .leftJoin(Uom, 'bu', 'bu.id = i.base_uom_id')
-      .where('ib."company_id" = :companyId', { companyId })
-      .andWhere('ib.status = :status', { status: 'ACTIVE' })
-      .andWhere('i."minimum_stock_level" IS NOT NULL')
-      .andWhere('ib.on_hand <= i."minimum_stock_level"')
-      .select(['i.id', 'i.item_code', 'i.name', 'i.minimum_stock_level'])
-      .addSelect('i.priority_tier', 'priorityTier')
-      .addSelect('bu.code', 'uom')
-      .addSelect('SUM(ib.on_hand)', 'onHand')
-      .groupBy('i.id')
-      .addGroupBy('bu.code')
-      .addGroupBy('i.priority_tier')
-      .addGroupBy('i.item_code')
-      .addGroupBy('i.name')
-      .addGroupBy('i."minimum_stock_level"');
-
-    if (filters?.warehouseId) lowStockQb.andWhere('ib.warehouse_id = :warehouseId', { warehouseId: filters.warehouseId });
-    if (filters?.divisionId) {
-      lowStockQb.andWhere('(warehouse.division_id = :divisionId OR i.division_id = :divisionId)', { divisionId: filters.divisionId });
-    }
-    applyDivisionScopeFilter(lowStockQb, 'warehouse.divisionId', filters?.allowedDivisionIds);
-    const lowStockItems = await lowStockQb.getRawMany();
-
     const recentTransactionsQb = this.stockLedgerRepo
       .createQueryBuilder('sl')
       .leftJoinAndSelect('sl.item', 'item')
@@ -2288,15 +2263,7 @@ export class DashboardService {
           .filter((u) => u.quantity !== 0)
           .sort((a, b) => a.unit.localeCompare(b.unit)),
       })),
-      lowStockItems: lowStockItems.map(ls => ({
-        itemId: ls.i_id ?? ls.id,
-        itemCode: ls.i_item_code ?? ls.item_code,
-        name: ls.i_name ?? ls.name,
-        minimumStockLevel: Number(ls.i_minimum_stock_level ?? ls.minimum_stock_level),
-        onHand: Math.round(Number(ls.onHand) * 100) / 100,
-        uom: ls.uom ?? null,
-        priorityTier: ls.priorityTier ?? ItemPriorityTier.GENERAL_STORE,
-      })),
+      ...inventoryCardRows(warehouseStock),
       recentTransactions: recentTransactions.map(t => ({
         id: t.id,
         transactionType: t.transactionType,
