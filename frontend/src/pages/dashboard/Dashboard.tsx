@@ -7,7 +7,7 @@ import AlertCenter from '../../components/dashboard/AlertCenter';
 import DashboardFilters from '../../components/dashboard/DashboardFilters';
 import DashboardHeader, { SystemStatus } from '../../components/dashboard/DashboardHeader';
 import DepartmentPerformance from '../../components/dashboard/DepartmentPerformance';
-import InventoryCards from './InventoryCards';
+import { MainStoreCard, OtherWarehousesCard } from './InventoryCards';
 import ItemOverview from '../../components/dashboard/ItemOverview';
 import MachinePerformance from '../../components/dashboard/MachinePerformance';
 import PurchaseOrdersCard from './DashboardPurchaseOrders';
@@ -949,11 +949,12 @@ const DashboardContent: React.FC = () => {
         </div>
         <div className="erp-col erp-col--narrow">
           <MachinePerformance items={machinePerf} unitByDepartment={unitByDepartment} loading={secondaryLoading} nav={navigate} />
+          <OtherWarehousesCard inventory={inventory} loading={secondaryLoading}
+            divisionId={appliedFilters.divisionId} divisionCode={activeDivision?.divisionCode} />
         </div>
       </div>
 
-      <InventoryCards inventory={inventory} loading={secondaryLoading} nav={navigate}
-        divisionId={appliedFilters.divisionId} divisionCode={activeDivision?.divisionCode} />
+      <MainStoreCard inventory={inventory} loading={secondaryLoading} nav={navigate} />
       <div className="dh-pair">
         <QuickActions nav={navigate} />
       </div>

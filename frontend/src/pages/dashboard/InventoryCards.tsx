@@ -84,7 +84,7 @@ function SpokeStock({ onHand, unit, pack }: { onHand: number; unit: string; pack
 
 function StockList({ rows, warehouses, empty, packing }: {
   rows: (StoreRow | WarehouseRow)[];
-  warehouses: Map<string, string>;
+  warehouses?: Map<string, string>;
   empty: string;
   packing?: Map<string, PackingMetadata>;
 }) {
@@ -94,19 +94,24 @@ function StockList({ rows, warehouses, empty, packing }: {
   const current = Math.min(page, Math.ceil(rows.length / pageSize));
   return (
     <>
-      <ul className="dh-rows">
+      <ul className="dh-rows" style={warehouses ? undefined : {
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, max(30rem, 45%)), 1fr))',
+        columnGap: token.marginLG,
+      }}>
         {rows.slice((current - 1) * pageSize, current * pageSize).map(row => {
-          const warehouse = 'warehouseId' in row ? warehouses.get(row.warehouseId) : undefined;
+          const warehouse = 'warehouseId' in row ? warehouses?.get(row.warehouseId) : undefined;
           const unit = row.uom || '';
           const metadata = packing?.get(row.itemId);
           const cable = 'warehouseId' in row && isCableStock(row, warehouse);
           const pack = 'warehouseId' in row && spokePiecesPerCarton(row, warehouse, metadata);
           return (
-            <li className="dh-row" key={['warehouseId' in row ? row.warehouseId : 'store', row.itemId, unit].join('/')}>
+            <li className="dh-row" key={['warehouseId' in row ? row.warehouseId : 'store', row.itemId, unit].join('/')}
+              style={warehouses ? undefined : { borderTop: `1px solid ${token.colorSplit}`, paddingBlock: token.paddingSM }}>
               <span className="dh-row__main">
                 <strong title={row.name}>{row.name || row.itemCode}</strong>
                 <span className="dh-muted">{row.itemCode}{warehouse && ' / ' + warehouse}</span>
-                <PriorityTierBadge tier={row.priorityTier} style={{ alignSelf: 'flex-start' }} />
+                <PriorityTierBadge tier={row.priorityTier} style={{ alignSelf: 'flex-start', maxWidth: '100%', whiteSpace: 'normal' }} />
                 {'minimumStockLevel' in row && (
                   <Space wrap size={token.marginXXS} style={{ marginTop: token.marginXXS }}>
                     {row.belowMinimum && <Tag style={{ color: token.colorErrorText, background: token.colorErrorBg,
@@ -142,15 +147,46 @@ function StockList({ rows, warehouses, empty, packing }: {
   );
 }
 
-export default function InventoryCards({ inventory, loading, nav, divisionId, divisionCode }: {
-  divisionId?: string;
-  divisionCode?: string;
+type InventoryCardProps = {
   inventory: CardInventory | null;
   loading: boolean;
+};
+
+export function MainStoreCard({ inventory, loading, nav }: InventoryCardProps & {
   nav: (path: string) => void;
 }) {
   const { token } = theme.useToken();
   const [tier, setTier] = useState<PriorityTier | 'all'>('all');
+  const storeRows = useMemo(() => (inventory?.lowStockItems ?? [])
+    .filter(row => tier === 'all' || toPriorityTier(row.priorityTier) === tier)
+    .sort((a, b) => rank(a) - rank(b) || coverage(a) - coverage(b) || a.itemCode.localeCompare(b.itemCode)), [inventory, tier]);
+  const pending = loading && !inventory;
+  return (
+    <SectionCard title="Main Store"
+      extra={<Button type="link" size="small" onClick={() => nav('/inventory')}>View All</Button>}>
+      <Space wrap size={token.marginXS} role="group" aria-label="Store priority">
+        {[{ value: 'all' as const, label: 'Main Store' }, ...PRIORITY_TIER_OPTIONS].map(option => (
+          <Button key={option.value} shape="round" size="small" aria-pressed={tier === option.value}
+            type={tier === option.value ? 'primary' : 'default'} onClick={() => setTier(option.value)}>
+            {option.label}
+          </Button>
+        ))}
+      </Space>
+      {pending ? <SkeletonRows rows={5} /> : <>
+        <div className="dh-muted" style={{ marginTop: token.marginSM }}>
+          {storeRows.length} {storeRows.length === 1 ? 'item needs' : 'items need'} attention
+        </div>
+        <StockList key={tier} rows={storeRows} empty="No store items need attention" />
+      </>}
+    </SectionCard>
+  );
+}
+
+export function OtherWarehousesCard({ inventory, loading, divisionId, divisionCode }: InventoryCardProps & {
+  divisionId?: string;
+  divisionCode?: string;
+}) {
+  const { token } = theme.useToken();
   const [selected, setSelected] = useState<string>();
   React.useEffect(() => setSelected(undefined), [divisionId]);
   const warehouses = useMemo(() => new Map(inventory?.warehouses.map(w =>
@@ -178,40 +214,18 @@ export default function InventoryCards({ inventory, loading, nav, divisionId, di
       .catch(() => { /* Keep metres only for cables and standard packing for spokes. */ });
     return () => { cancelled = true; };
   }, [divisionId, needsPacking]);
-  const storeRows = useMemo(() => (inventory?.lowStockItems ?? [])
-    .filter(row => tier === 'all' || toPriorityTier(row.priorityTier) === tier)
-    .sort((a, b) => rank(a) - rank(b) || coverage(a) - coverage(b) || a.itemCode.localeCompare(b.itemCode)), [inventory, tier]);
   const stock = useMemo(() => (inventory?.warehouseItems ?? [])
     .filter(row => warehouseId === 'all' || row.warehouseId === warehouseId)
     .sort((a, b) => a.itemCode.localeCompare(b.itemCode) || a.warehouseId.localeCompare(b.warehouseId)), [inventory, warehouseId]);
   const pending = loading && !inventory;
   return (
-    <div className="dh-pair">
-      <SectionCard title="Main Store"
-        extra={<Button type="link" size="small" onClick={() => nav('/inventory')}>View All</Button>}>
-        <Space wrap size={token.marginXS} role="group" aria-label="Store priority">
-          {[{ value: 'all' as const, label: 'Main Store' }, ...PRIORITY_TIER_OPTIONS].map(option => (
-            <Button key={option.value} shape="round" size="small" aria-pressed={tier === option.value}
-              type={tier === option.value ? 'primary' : 'default'} onClick={() => setTier(option.value)}>
-              {option.label}
-            </Button>
-          ))}
-        </Space>
-        {pending ? <SkeletonRows rows={5} /> : <>
-          <div className="dh-muted" style={{ marginTop: token.marginSM }}>
-            {storeRows.length} {storeRows.length === 1 ? 'item needs' : 'items need'} attention
-          </div>
-          <StockList key={tier} rows={storeRows} warehouses={warehouses} empty="No store items need attention" />
-        </>}
-      </SectionCard>
-      <SectionCard title="Other Warehouses Stock">
-        <label htmlFor="dashboard-warehouse">Warehouse</label>
-        <Select id="dashboard-warehouse" showSearch optionFilterProp="label" value={warehouseId}
-          onChange={setSelected} style={{ width: '100%', marginTop: token.marginXXS }}
-          options={[{ value: 'all', label: 'All Other Warehouses' }, ...Array.from(warehouses, ([value, label]) => ({ value, label }))]} />
-        {pending ? <SkeletonRows rows={5} /> :
-          <StockList key={warehouseId} rows={stock} warehouses={warehouses} packing={packing} empty="No nonzero balances for this selection" />}
-      </SectionCard>
-    </div>
+    <SectionCard title="Other Warehouses Stock">
+      <label htmlFor="dashboard-warehouse">Warehouse</label>
+      <Select id="dashboard-warehouse" showSearch optionFilterProp="label" value={warehouseId}
+        onChange={setSelected} style={{ width: '100%', marginTop: token.marginXXS }}
+        options={[{ value: 'all', label: 'All Other Warehouses' }, ...Array.from(warehouses, ([value, label]) => ({ value, label }))]} />
+      {pending ? <SkeletonRows rows={5} /> :
+        <StockList key={warehouseId} rows={stock} warehouses={warehouses} packing={packing} empty="No nonzero balances for this selection" />}
+    </SectionCard>
   );
 }
