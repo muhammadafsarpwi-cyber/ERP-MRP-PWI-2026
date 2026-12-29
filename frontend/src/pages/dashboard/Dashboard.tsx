@@ -100,6 +100,24 @@ interface MainDashboardTabCache {
   customRange?: [string, string];
 }
 
+function dispatchExceedsMonthlyBookings(kpis: ExecutiveKpis | null, sales: SalesOrderSummary | null) {
+  const booked = sales?.summary;
+  if (!kpis || !booked) return false;
+  const month = dateRangePresetToFilters('thisMonth');
+  if (kpis.dateFrom !== month.dateFrom || kpis.dateTo !== month.dateTo) return false;
+
+  // Compare like units at the sales summary's two-decimal precision.
+  const bookings = booked.byUnit?.length ? booked.byUnit : [
+    { unit: booked.unit ?? 'GRS', thisMonth: booked.thisMonthGrs },
+  ];
+  return Object.entries(kpis.dispatch.dispatched).some(([key, quantity]) => {
+    const unit = key === 'PCS' ? 'GRS' : key === 'MTR' ? 'M' : key;
+    const shipped = key === 'PCS' ? quantity / 144 : quantity;
+    const orders = bookings.find(row => row.unit === unit);
+    return Math.round(shipped * 100) > Math.round((orders?.thisMonth ?? 0) * 100);
+  });
+}
+
 // Schedule amounts are supplied only as "order number · 1,234.56 PKR".
 // Sum the displayed minor units by currency, never a partial or mixed total.
 const dispatchValue = (orders: DashboardScheduleItem[]): string => {
@@ -489,16 +507,19 @@ const DashboardContent: React.FC = () => {
     setSecondaryLoading(true);
     setError(null);
     const effectiveFilters = f ?? appliedFilters;
-    if (effectiveFilters.divisionId !== appliedFiltersRef.current.divisionId) {
+    const divisionChanged = effectiveFilters.divisionId !== appliedFiltersRef.current.divisionId;
+    const cachedSales = divisionChanged ? null : soSummary;
+    if (divisionChanged) {
       setItemOverview([]);
       setInventory(null);
+      setSoSummary(null);
     }
 
     // Session cache writer — always persists the freshest slice we have.
     const persistCache = (slice: Partial<MainDashboardTabCache>) => {
       tabSessionCache.set<MainDashboardTabCache>(MAIN_DASHBOARD_TAB_ID, {
         summary, execKpis, prodSummary, trend, machinePerf, itemOverview, inventory,
-        alerts, activity, poSummary, soSummary,
+        alerts, activity, poSummary, soSummary: cachedSales,
         appliedFilters: effectiveFilters,
         ...appliedRangeRef.current,
         ...slice,
@@ -587,7 +608,7 @@ const DashboardContent: React.FC = () => {
           alerts: alertRes.status === 'fulfilled' && alertRes.value.success ? alertRes.value.data : alerts,
           activity: actRes.status === 'fulfilled' && actRes.value.success ? actRes.value.data : activity,
           poSummary: poRes.status === 'fulfilled' && poRes.value.success ? poRes.value.data : poSummary,
-          soSummary: soRes.status === 'fulfilled' && soRes.value.success ? soRes.value.data : soSummary,
+          soSummary: soRes.status === 'fulfilled' && soRes.value.success ? soRes.value.data : cachedSales,
           itemOverview: itemRes.status === 'fulfilled' && itemRes.value.success ? itemRes.value.data : itemOverview,
         });
       })();
@@ -806,6 +827,7 @@ const DashboardContent: React.FC = () => {
       <KpiHover>
         <AnimatedKpiStrip
           kpis={execKpis}
+          showDispatchBacklog={!secondaryLoading && dispatchExceedsMonthlyBookings(execKpis, soSummary)}
           summary={summary}
           trend={trend}
           loading={loading}

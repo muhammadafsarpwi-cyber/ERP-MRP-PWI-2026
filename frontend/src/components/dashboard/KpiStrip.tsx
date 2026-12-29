@@ -10,6 +10,7 @@ import type { DashboardSummary, ExecutiveKpis, ExecutiveUnitTotals, ProductionTr
 
 interface KpiStripProps {
   kpis: ExecutiveKpis | null;
+  showDispatchBacklog?: boolean;
   /** Fallback for Low Stock / Open POs when the executive endpoint is unavailable. */
   summary: DashboardSummary | null;
   /** Daily output already loaded for the charts. */
@@ -229,7 +230,7 @@ const KpiShell: React.FC<{ card: KpiCard; nav: (path: string) => void; children:
   );
 };
 
-const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, trend = [], loading, dateRangePreset, divisionLabel, nav }) => {
+const KpiStrip: React.FC<KpiStripProps> = ({ kpis, showDispatchBacklog, summary, trend = [], loading, dateRangePreset, divisionLabel, nav }) => {
   const [lowStockTier, setLowStockTier] = React.useState<PriorityTier | undefined>();
   if (loading && !kpis) {
     return (
@@ -299,6 +300,11 @@ const KpiStrip: React.FC<KpiStripProps> = ({ kpis, summary, trend = [], loading,
             {card.visual}
             <span className="dh-kpi__footer">
               {card.key !== 'maintenance' && card.facts.map((fact) => <FactLine key={fact.text} fact={fact} />)}
+              {card.key === 'dispatch' && showDispatchBacklog && (
+                <span className="dh-muted" style={{ width: '100%', whiteSpace: 'normal' }}>
+                  Actual shipments dispatched · includes prior-month order backlog
+                </span>
+              )}
               <span className="dh-muted dh-kpi__scope">
                 {card.key === 'lowstock' || card.key === 'po'
                   ? <><ClockCircleOutlined /> Current</>

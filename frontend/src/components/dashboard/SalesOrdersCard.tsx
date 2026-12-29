@@ -151,7 +151,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loadi
     { label: 'Ordered', key: 'ordered' as const },
     { label: 'Dispatched', key: 'dispatched' as const },
     { label: 'Balance', key: 'balance' as const },
-    { label: 'This Month', key: 'thisMonth' as const, count: summary?.thisMonthCount ?? 0 },
+    { label: 'Booked This Month', key: 'thisMonth' as const, count: summary?.thisMonthCount ?? 0 },
     { label: 'Last Month', key: 'lastMonth' as const, count: summary?.lastMonthCount ?? 0 },
   ];
 
@@ -175,7 +175,9 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loadi
               <div key={f.key}>
                 <dt className="dh-label">{f.label}</dt>
                 {units.map((u) => <dd key={u.unit}>{fmtInt(u[f.key])} <small>{u.unit}</small></dd>)}
-                {f.count !== undefined && <dd className="dh-muted">{fmtInt(f.count)} orders</dd>}
+                {f.count !== undefined && (
+                  <dd className="dh-muted">{fmtInt(f.count)} {f.key === 'thisMonth' ? 'new ' : ''}{f.count === 1 ? 'order' : 'orders'}</dd>
+                )}
               </div>
             ))}
           </dl>
