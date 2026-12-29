@@ -33,6 +33,10 @@ These rules apply to every change in this repository. When a request conflicts w
 - Use auto-fitted columns, at most 2 decimals and bold total rows.
 - Never mix different currencies in one total.
 
+### WhatsApp Formatting
+
+- Whenever you create or change a WhatsApp message format anywhere in the ERP, you MUST update both its saved/reusable template builder and its legacy template normalizer in the same commit so all paths produce the same format.
+
 ## 4. Repository safety
 
 - Never commit `scripts/.erp-dev-pids.json` or anything under `scripts/data-corrections/*`. Stage files by explicit path, never `git add -A` / `git add .`.
