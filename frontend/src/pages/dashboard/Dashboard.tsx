@@ -11,6 +11,7 @@ import { MainStoreCard, OtherWarehousesCard } from './InventoryCards';
 import ItemOverview from '../../components/dashboard/ItemOverview';
 import MachinePerformance from '../../components/dashboard/MachinePerformance';
 import PurchaseOrdersCard from './DashboardPurchaseOrders';
+import DispatchTrendCard from '../../components/dashboard/DispatchTrendCard';
 import SalesOrdersCard from '../../components/dashboard/SalesOrdersCard';
 import ProductionPerformance from '../../components/dashboard/ProductionPerformance';
 import QuickActions from '../../components/dashboard/QuickActions';
@@ -980,21 +981,20 @@ const DashboardContent: React.FC = () => {
             onOpen={openItemDetail}
             nav={() => navigate('/production/inventory-report')}
           />
-          <div style={{ flex: '1 0 auto', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' }}>
-            <SalesOrdersCard
-              key={isQuarter(dateRangePreset) ? dateRangePreset : 'standard'}
-              data={soSummary}
-              quarter={isQuarter(dateRangePreset) ? {
-                label: dateRangePreset === 'thisQuarter' ? 'This Quarter' : 'Last Quarter',
-                dates: displayPeriod,
-                dispatch: !loading && execKpis?.dateFrom === dateFrom && execKpis?.dateTo === dateTo
-                  ? execKpis?.dispatch : undefined,
-              } : undefined}
-              pageSize={10}
-              loading={secondaryLoading}
-              onViewAll={() => navigate('/sales/orders')}
-            />
-          </div>
+          <SalesOrdersCard
+            key={isQuarter(dateRangePreset) ? dateRangePreset : 'standard'}
+            data={soSummary}
+            quarter={isQuarter(dateRangePreset) ? {
+              label: dateRangePreset === 'thisQuarter' ? 'This Quarter' : 'Last Quarter',
+              dates: displayPeriod,
+              dispatch: !loading && execKpis?.dateFrom === dateFrom && execKpis?.dateTo === dateTo
+                ? execKpis?.dispatch : undefined,
+            } : undefined}
+            pageSize={10}
+            loading={secondaryLoading}
+            onViewAll={() => navigate('/sales/orders')}
+          />
+          <DispatchTrendCard divisionId={appliedFilters.divisionId} loading={loading} />
         </div>
         <div className="erp-col erp-col--narrow">
           <MachinePerformance items={machinePerf} unitByDepartment={unitByDepartment} loading={secondaryLoading} nav={navigate} />

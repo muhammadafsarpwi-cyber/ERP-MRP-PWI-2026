@@ -447,6 +447,52 @@ export class DashboardService {
     };
   }
 
+  private dispatchSource(companyId: string, filters: DashboardFilters) {
+    const { dateFrom, dateTo, divisionId, allowedDivisionIds: allowed } = filters;
+    const values: unknown[] = [companyId];
+    const add = (value: unknown) => `$${values.push(value)}`;
+    let dispWhere = `sd.company_id = $1 AND sd.deleted_at IS NULL
+      AND UPPER(COALESCE(sd.status, '')) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')`;
+    if (dateFrom) dispWhere += ` AND COALESCE(sd.delivery_date, sd.created_at::date) >= ${add(dateFrom)}`;
+    if (dateTo) dispWhere += ` AND COALESCE(sd.delivery_date, sd.created_at::date) <= ${add(dateTo)}`;
+    if (divisionId) dispWhere += ` AND COALESCE(hso.division_id, i.division_id) = ${add(divisionId)}`;
+    if (allowed) dispWhere += ` AND COALESCE(hso.division_id, i.division_id) = ANY(${add(allowed)}::uuid[])`;
+    const dispFrom = `
+      FROM erp_sales.sales_delivery_lines sdl
+      INNER JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
+      LEFT JOIN erp_sales.sales_orders hso ON hso.id = sd.sales_order_id AND hso.deleted_at IS NULL
+      LEFT JOIN items i ON i.id = sdl.item_id
+      LEFT JOIN uoms u ON u.id = sdl.uom_id
+      LEFT JOIN uoms su ON su.id = i.sales_uom_id
+      LEFT JOIN uoms bu ON bu.id = i.base_uom_id
+      WHERE ${dispWhere}`;
+    return { dispFrom, values };
+  }
+
+  async getDispatchTrend(companyId: string, filters: DashboardOrderFilters) {
+    const asOf = localToday();
+    if (filters.allowedDivisionIds?.length === 0) return { asOf, days: [] };
+    // Eight calendar quarters, including the current quarter through today.
+    const [year, month] = asOf.split('-').map(Number);
+    const dateFrom = new Date(Date.UTC(year, Math.floor((month - 1) / 3) * 3 - 21, 1)).toISOString().slice(0, 10);
+    const { dispFrom, values } = this.dispatchSource(companyId, { ...filters, dateFrom, dateTo: asOf });
+    const rows: { day: string; uom: string; quantity: string }[] = await this.salesOrderRepo.manager.query(
+      `SELECT TO_CHAR(COALESCE(sd.delivery_date, sd.created_at::date), 'YYYY-MM-DD') AS day,
+              UPPER(COALESCE(u.code, su.code, bu.code, 'GRS')) AS uom, SUM(sdl.quantity) AS quantity
+       ${dispFrom}
+       GROUP BY 1, 2 ORDER BY 1, 2`,
+      values,
+    );
+    const totals = new Map<string, ExecutiveUnitTotals>();
+    for (const row of rows) {
+      const { unit, factor } = normalizeExecutiveUom(row.uom);
+      const units = totals.get(row.day) ?? {};
+      units[unit] = (units[unit] ?? 0) + Number(row.quantity) * factor;
+      totals.set(row.day, units);
+    }
+    return { asOf, days: Array.from(totals, ([day, units]) => ({ day, units })) };
+  }
+
   /**
    * Executive KPI strip — five headline gauges for the Main Dashboard, scoped
    * by the top Division filter and the Date Range (`dateFrom` / `dateTo`):
@@ -512,22 +558,7 @@ export class DashboardService {
       WHERE ${prodWhere}`;
 
     // ── 2. Dispatch (period) and ready FG stock (now) ──
-    const disp = sqlParams();
-    let dispWhere = `sd.company_id = $1 AND sd.deleted_at IS NULL
-      AND UPPER(COALESCE(sd.status, '')) IN ('CONFIRMED', 'DELIVERED', 'SHIPPED', 'DISPATCHED')`;
-    if (dateFrom) dispWhere += ` AND COALESCE(sd.delivery_date, sd.created_at::date) >= ${disp.add(dateFrom)}`;
-    if (dateTo) dispWhere += ` AND COALESCE(sd.delivery_date, sd.created_at::date) <= ${disp.add(dateTo)}`;
-    if (divisionId) dispWhere += ` AND COALESCE(hso.division_id, i.division_id) = ${disp.add(divisionId)}`;
-    if (allowed) dispWhere += ` AND COALESCE(hso.division_id, i.division_id) = ANY(${disp.add(allowed)}::uuid[])`;
-    const dispFrom = `
-      FROM erp_sales.sales_delivery_lines sdl
-      INNER JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
-      LEFT JOIN erp_sales.sales_orders hso ON hso.id = sd.sales_order_id AND hso.deleted_at IS NULL
-      LEFT JOIN items i ON i.id = sdl.item_id
-      LEFT JOIN uoms u ON u.id = sdl.uom_id
-      LEFT JOIN uoms su ON su.id = i.sales_uom_id
-      LEFT JOIN uoms bu ON bu.id = i.base_uom_id
-      WHERE ${dispWhere}`;
+    const { dispFrom, values: dispatchParams } = this.dispatchSource(companyId, filters ?? {});
 
     const fg = sqlParams();
     let fgWhere = `ib.company_id = $1 AND ib.status = 'ACTIVE' AND ib.on_hand > 0
@@ -611,12 +642,12 @@ export class DashboardService {
                 i.packaging_size::float AS packaging_size, i.packaging_unit
          ${dispFrom}
          GROUP BY 1, i.packaging_size, i.packaging_unit`,
-        disp.values,
+        dispatchParams,
       ) as Promise<Array<UomRow & { packaging_size: number | null; packaging_unit: string | null }>>,
       manager.query(
         `SELECT COUNT(DISTINCT sd.customer_id) AS customers, COUNT(DISTINCT sd.id) AS shipments
          ${dispFrom}`,
-        disp.values,
+        dispatchParams,
       ) as Promise<Array<{ customers: string; shipments: string }>>,
       manager.query(
         `SELECT UPPER(COALESCE(u.code, bu.code, 'PCS')) AS uom, i.item_code AS "itemCode", i.name AS "itemName",

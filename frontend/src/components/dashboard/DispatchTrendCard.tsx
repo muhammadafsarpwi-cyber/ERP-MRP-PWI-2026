@@ -1,0 +1,115 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Button, ConfigProvider, Segmented, theme } from 'antd';
+import dayjs from 'dayjs';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import apiService from '../../services/api';
+import { EmptyState, fmtCompact, SectionCard, SkeletonChart } from './dashboardShared';
+
+type Period = 'Daily' | 'Monthly' | 'Quarterly';
+type Trend = { asOf: string; days: { day: string; units: Record<string, number> }[] };
+const format = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
+function buildSeries(data: Trend, period: Period) {
+  const today = dayjs(data.asOf);
+  const daily = period === 'Daily';
+  const quarterly = period === 'Quarterly';
+  const count = daily ? today.date() : quarterly ? 8 : 12;
+  const start = today.startOf('month').subtract(daily ? 0 : quarterly ? today.month() % 3 + 21 : 11, 'month');
+  const buckets = Array.from({ length: count }, (_, index) => {
+    const date = start.add(index * (quarterly ? 3 : 1), daily ? 'day' : 'month');
+    const label = quarterly ? `Q${Math.floor(date.month() / 3) + 1} ${date.year()}` :
+      date.locale('en').format(daily ? 'DD MMM' : 'MMM YYYY');
+    return { label, values: new Map<string, number>() };
+  });
+  const units = new Set<string>();
+  for (const { day, units: quantities } of data.days) {
+    if (day > data.asOf) continue;
+    const date = dayjs(day);
+    const index = daily ? date.diff(start, 'day') : Math.floor(date.startOf('month').diff(start, 'month') / (quarterly ? 3 : 1));
+    const bucket = buckets[index];
+    if (!bucket) continue;
+    for (const [code, amount] of Object.entries(quantities)) {
+      const unit = code === 'PCS' ? 'GRS' : code === 'MTR' ? 'M' : code;
+      const value = code === 'PCS' ? amount / 144 : amount;
+      units.add(unit);
+      bucket.values.set(unit, (bucket.values.get(unit) ?? 0) + value);
+    }
+  }
+  return Array.from(units).sort().map(unit => ({
+    unit,
+    points: buckets.map(({ label, values }) => ({ label, value: values.get(unit) ?? 0 })),
+  }));
+}
+
+export default function DispatchTrendCard({ divisionId, loading }: { divisionId?: string; loading: boolean }) {
+  const { token } = theme.useToken();
+  const [period, setPeriod] = useState<Period>('Daily');
+  const [data, setData] = useState<Trend>();
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (loading) return;
+    let current = true;
+    setData(undefined);
+    setFailed(false);
+    apiService.get<{ success: boolean; data: Trend }>('/dashboard/dispatch-trend',
+      divisionId ? { divisionId } : {}, { silent: true })
+      .then(response => {
+        if (!current) return;
+        if (response.success && response.data) setData(response.data);
+        else setFailed(true);
+      })
+      .catch(() => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, [divisionId, loading, retry]);
+
+  const series = useMemo(() => data ? buildSeries(data, period) : [], [data, period]);
+  const tick = { fill: token.colorTextSecondary, fontSize: token.fontSizeSM };
+  return (
+    <ConfigProvider card={{ styles: {
+      header: { flexWrap: 'wrap', height: 'auto' },
+      body: { display: 'flex', flexDirection: 'column', flex: 1, gap: token.marginXS },
+    } }}>
+      <SectionCard title="Dispatch Trend"
+        style={{ display: 'flex', flexDirection: 'column', flex: '1 0 auto', minWidth: 0, fontVariantNumeric: 'tabular-nums' }}
+        extra={<Segmented<Period> size="small" aria-label="Dispatch interval" value={period}
+          options={['Daily', 'Monthly', 'Quarterly']} onChange={setPeriod} />}>
+        {loading || (!data && !failed) ? <SkeletonChart height={170} /> : failed ? (
+          <Button type="link" onClick={() => setRetry(n => n + 1)}>Retry loading dispatches</Button>
+        ) : (
+          <>
+            <span className="dh-muted">
+              {period === 'Daily' ? 'Month to date' : period === 'Monthly' ? 'Last 12 months' : 'Last 8 calendar quarters'}
+              {' · Through '}{dayjs(data?.asOf).locale('en').format('DD MMM YYYY')}
+            </span>
+            {!series.length && <EmptyState title="No dispatches in this period" />}
+            {series.map(({ unit, points }, i) => (
+              <div key={unit} style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
+                <strong style={{ fontSize: token.fontSizeSM }}>
+                  {format.format(points.reduce((sum, p) => sum + p.value, 0))} {unit}
+                </strong>
+                <div style={{ position: 'relative', flex: 1, minHeight: series.length > 1 ? 120 : 168 }}>
+                  <div style={{ position: 'absolute', inset: 0 }}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                        <CartesianGrid vertical={false} stroke={token.colorSplit} strokeDasharray="3 3" />
+                        <XAxis dataKey="label" interval="preserveStartEnd" minTickGap={12} tick={tick}
+                          tickLine={false} axisLine={false} />
+                        <YAxis tick={tick} tickFormatter={fmtCompact} width={54} tickCount={4} tickLine={false} axisLine={false} />
+                        <Tooltip cursor={{ fill: token.colorFillAlter }} formatter={value => [format.format(Number(value)), unit]}
+                          contentStyle={{ background: token.colorBgElevated, color: token.colorText,
+                            borderColor: token.colorBorderSecondary, borderRadius: token.borderRadius, boxShadow: token.boxShadowSecondary }} />
+                        <Bar dataKey="value" fill={i % 2 ? token.colorSuccess : token.colorPrimary}
+                          maxBarSize={40} radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </>
+        )}
+      </SectionCard>
+    </ConfigProvider>
+  );
+}

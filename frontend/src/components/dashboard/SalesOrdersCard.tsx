@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { RightOutlined, SearchOutlined } from '@ant-design/icons';
-import { Button, ConfigProvider, Input, Pagination, theme } from 'antd';
+import { Button, Input, Pagination, theme } from 'antd';
 import { diagonalExpandIcon } from '../../pages/sales/salesAnalyticsUi';
 import type { ExecutiveKpis, SalesOrderSummary, SalesOrderSummaryOrder } from '../../services/dashboardService';
 import { fmtFigure, fmtInt, PillTrack, titleCase } from './dashboardHomeUi';
@@ -8,7 +8,6 @@ import {
   EmptyState,
   SectionCard,
   SkeletonRows,
-  toShortDate,
 } from './dashboardShared';
 
 export interface SalesOrdersCardProps {
@@ -17,6 +16,15 @@ export interface SalesOrdersCardProps {
   pageSize: number;
   loading: boolean;
   onViewAll: () => void;
+}
+
+const orderDate = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
+});
+
+function formatOrderDate(iso: string | null) {
+  const date = Date.parse(iso?.slice(0, 10) ?? '');
+  return Number.isFinite(date) ? orderDate.format(date) : 'Date unavailable';
 }
 
 type StatusFilter = 'ALL' | 'COMPLETED' | string;
@@ -160,10 +168,11 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
     ? `Latest ${fmtInt(orders.length)} of ${fmtInt(totalOrdersCount)} orders`
     : `${fmtInt(totalOrdersCount)} orders`;
   const dispatch = quarter?.dispatch;
-  const card = (
+  const cell = { paddingBlock: token.paddingXS, verticalAlign: 'middle' } as const;
+  return (
     <SectionCard
       title="Sales Orders"
-      style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', height: '100%', minWidth: 0 }}
+      style={{ minWidth: 0 }}
       subtitle={quarter ? `${quarter.dates} · ${orderCount}` : orderCount}
       extra={<Button type="link" size="small" className="dh-link" onClick={onViewAll}>View All <RightOutlined /></Button>}
     >
@@ -234,8 +243,8 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
               <button type="button" className="dh-text-btn" onClick={() => { setStatusFilter('ALL'); setSearch(''); }}>Clear filter</button>
             </div>
           ) : (
-            <div className="dh-table-wrap" style={{ flex: '1 0 auto' }}>
-              <table className="dh-table" style={{ height: visibleOrders.length === pageSize ? '100%' : undefined }}>
+            <div className="dh-table-wrap">
+              <table className="dh-table">
                 <thead>
                   <tr>
                     <th aria-label="Expand" />
@@ -253,23 +262,23 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
                     return (
                       <React.Fragment key={order.id}>
                         <tr className="is-clickable" onClick={() => toggleExpand(order)}>
-                          <td className="dh-expand">
+                          <td style={cell} className="dh-expand">
                             {diagonalExpandIcon({ expanded: isOpen, expandable: true, record: order, onExpand: toggleExpand })}
                           </td>
-                          <td>
+                          <td style={{ ...cell, minWidth: 176 }}>
                             <span className="dh-strong">{order.orderNumber}</span>
-                            <small className="dh-sub dh-clip" title={order.customerName || undefined}>
-                              {order.customerName || 'Customer not set'} · {toShortDate(order.orderDate)}
+                            <small className="dh-sub" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                              {order.customerName || 'Customer not set'} <span style={{ whiteSpace: 'nowrap' }}>· {formatOrderDate(order.orderDate)}</span>
                             </small>
                           </td>
-                          <td className="is-num">{order.partsCount}</td>
-                          <td className="is-num">
+                          <td style={cell} className="is-num">{order.partsCount}</td>
+                          <td style={cell} className="is-num">
                             {qty(order.orderedGrs, order.unit)}
                             {order.hasOtherUnits && <small className="dh-sub">+ other units</small>}
                           </td>
-                          <td className="is-num">{qty(order.dispatchedGrs, order.unit)}</td>
-                          <td className="is-num dh-strong">{qty(order.balanceGrs, order.unit)}</td>
-                          <td><DispatchProgress row={order} /></td>
+                          <td style={cell} className="is-num">{qty(order.dispatchedGrs, order.unit)}</td>
+                          <td style={cell} className="is-num dh-strong">{qty(order.balanceGrs, order.unit)}</td>
+                          <td style={cell}><DispatchProgress row={order} /></td>
                         </tr>
                         {isOpen && (
                           <tr className="dh-table__detail">
@@ -331,11 +340,6 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
     </SectionCard>
   );
 
-  return (
-    <ConfigProvider card={{ styles: { body: { display: 'flex', flexDirection: 'column', flex: '1 0 auto' } } }}>
-      {card}
-    </ConfigProvider>
-  );
 };
 
 export default SalesOrdersCard;

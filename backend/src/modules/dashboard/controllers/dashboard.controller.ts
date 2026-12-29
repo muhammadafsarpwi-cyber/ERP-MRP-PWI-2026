@@ -81,6 +81,20 @@ export class DashboardController {
     return { success: true, data };
   }
 
+  @Get('dispatch-trend')
+  @UseGuards(PermissionGuard)
+  @RequireOrgScope()
+  @RequirePermission('workspace.dashboard.view', 'manufacturing.dashboard.view')
+  @ApiQuery({ name: 'divisionId', required: false })
+  @ApiOperation({ summary: 'Daily shipment quantities by unit for the latest eight calendar quarters' })
+  async dispatchTrend(@Req() req: any, @Query('divisionId') divisionId?: string) {
+    if (divisionId && !UUID.test(divisionId)) throw new BadRequestException('Invalid division ID.');
+    const data = await this.dashboardService.getDispatchTrend(this.getCompanyId(req), {
+      divisionId, allowedDivisionIds: this.divisions(req),
+    });
+    return { success: true, data };
+  }
+
   @Get('last-entry-date')
   @UseGuards(PermissionGuard)
   @RequireOrgScope()
