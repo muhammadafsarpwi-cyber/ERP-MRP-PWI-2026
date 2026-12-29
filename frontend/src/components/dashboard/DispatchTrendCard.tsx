@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Button, ConfigProvider, Segmented, theme } from 'antd';
 import dayjs from 'dayjs';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import apiService from '../../services/api';
 import { EmptyState, fmtCompact, SectionCard, SkeletonChart } from './dashboardShared';
 
@@ -35,15 +35,18 @@ function buildSeries(data: Trend, period: Period) {
       bucket.values.set(unit, (bucket.values.get(unit) ?? 0) + value);
     }
   }
-  return Array.from(units).sort().map(unit => ({
-    unit,
-    points: buckets.map(({ label, values }) => ({ label, value: values.get(unit) ?? 0 })),
-  }));
+  return Array.from(units).sort().flatMap(unit => {
+    const first = daily ? 0 : buckets.findIndex(bucket => (bucket.values.get(unit) ?? 0) !== 0);
+    if (first < 0) return [];
+    const points = buckets.slice(first).map(({ label, values }) => ({ label, value: values.get(unit) ?? 0 }));
+    return [{ unit, points }];
+  });
 }
 
 export default function DispatchTrendCard({ divisionId, loading }: { divisionId?: string; loading: boolean }) {
   const { token } = theme.useToken();
   const [period, setPeriod] = useState<Period>('Daily');
+  const [chartWidth, setChartWidth] = useState(0);
   const [data, setData] = useState<Trend>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -65,6 +68,9 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
 
   const series = useMemo(() => data ? buildSeries(data, period) : [], [data, period]);
   const tick = { fill: token.colorTextSecondary, fontSize: token.fontSizeSM };
+  const axisWidth = 54;
+  const rightMargin = 8;
+  const minSlot = token.fontSizeSM + 5;
   return (
     <ConfigProvider card={{ styles: {
       header: { flexWrap: 'wrap', height: 'auto' },
@@ -79,34 +85,55 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
         ) : (
           <>
             <span className="dh-muted">
-              {period === 'Daily' ? 'Month to date' : period === 'Monthly' ? 'Last 12 months' : 'Last 8 calendar quarters'}
+              {period === 'Daily' ? 'Month to date' : period === 'Monthly' ? 'Monthly dispatches' : 'Quarterly dispatches'}
               {' · Through '}{dayjs(data?.asOf).locale('en').format('DD MMM YYYY')}
             </span>
             {!series.length && <EmptyState title="No dispatches in this period" />}
-            {series.map(({ unit, points }, i) => (
-              <div key={unit} style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
-                <strong style={{ fontSize: token.fontSizeSM }}>
-                  {format.format(points.reduce((sum, p) => sum + p.value, 0))} {unit}
-                </strong>
-                <div style={{ position: 'relative', flex: 1, minHeight: series.length > 1 ? 120 : 168 }}>
-                  <div style={{ position: 'absolute', inset: 0 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
-                        <CartesianGrid vertical={false} stroke={token.colorSplit} strokeDasharray="3 3" />
-                        <XAxis dataKey="label" interval="preserveStartEnd" minTickGap={12} tick={tick}
-                          tickLine={false} axisLine={false} />
-                        <YAxis tick={tick} tickFormatter={fmtCompact} width={54} tickCount={4} tickLine={false} axisLine={false} />
-                        <Tooltip cursor={{ fill: token.colorFillAlter }} formatter={value => [format.format(Number(value)), unit]}
-                          contentStyle={{ background: token.colorBgElevated, color: token.colorText,
-                            borderColor: token.colorBorderSecondary, borderRadius: token.borderRadius, boxShadow: token.boxShadowSecondary }} />
-                        <Bar dataKey="value" fill={i % 2 ? token.colorSuccess : token.colorPrimary}
-                          maxBarSize={40} radius={[3, 3, 0, 0]} isAnimationActive={false} />
-                      </BarChart>
-                    </ResponsiveContainer>
+            {series.map(({ unit, points }, i) => {
+              // Reserve room for the longest formatted value, including separators and decimals.
+              const characters = Math.max(...points.map(p => format.format(p.value).length));
+              const labelWidth = Math.ceil(characters * token.fontSizeSM * 0.7) + 8;
+              const vertical = (chartWidth - axisWidth - rightMargin) / points.length < labelWidth;
+              const top = vertical ? labelWidth : token.fontSizeSM + 10;
+              return (
+                <div key={unit} style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
+                  <strong style={{ fontSize: token.fontSizeSM }}>
+                    {format.format(points.reduce((sum, p) => sum + p.value, 0))} {unit}
+                  </strong>
+                  <div style={{ position: 'relative', flex: 1, overflowX: 'auto', minHeight: (series.length > 1 ? 112 : 160) + top }}>
+                    <div style={{ position: 'absolute', inset: 0, minWidth: axisWidth + rightMargin + points.length * minSlot }}>
+                      <ResponsiveContainer width="100%" height="100%" onResize={width => setChartWidth(width)}>
+                        <BarChart data={points} margin={{ top, right: rightMargin, bottom: 0, left: 0 }}>
+                          <CartesianGrid vertical={false} stroke={token.colorSplit} strokeDasharray="3 3" />
+                          <XAxis dataKey="label" interval="preserveStartEnd" minTickGap={12} tick={tick}
+                            tickLine={false} axisLine={false} />
+                          <YAxis tick={tick} tickFormatter={fmtCompact} width={axisWidth} tickCount={4} tickLine={false} axisLine={false} />
+                          <Tooltip cursor={{ fill: token.colorFillAlter }} formatter={value => [format.format(Number(value)), unit]}
+                            contentStyle={{ background: token.colorBgElevated, color: token.colorText,
+                              borderColor: token.colorBorderSecondary, borderRadius: token.borderRadius, boxShadow: token.boxShadowSecondary }} />
+                          <Bar dataKey="value" fill={i % 2 ? token.colorSuccess : token.colorPrimary}
+                            maxBarSize={40} radius={[3, 3, 0, 0]} isAnimationActive={false}>
+                            <LabelList dataKey="value" content={({ value, viewBox }) => {
+                              if (!Number(value) || !viewBox || !('x' in viewBox)) return null;
+                              const x = Number(viewBox.x) + Number(viewBox.width) / 2;
+                              const y = Number(viewBox.y) - 5;
+                              return (
+                                <text transform={`translate(${x},${y}) rotate(${vertical ? -90 : 0})`}
+                                  textAnchor={vertical ? 'start' : 'middle'} dominantBaseline={vertical ? 'central' : 'auto'}
+                                  fill={token.colorText} fontSize={token.fontSizeSM} fontWeight={token.fontWeightStrong}
+                                  style={{ fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' }}>
+                                  {format.format(Number(value))}
+                                </text>
+                              );
+                            }} />
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </>
         )}
       </SectionCard>
