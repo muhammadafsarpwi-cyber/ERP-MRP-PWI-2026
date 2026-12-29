@@ -73,10 +73,10 @@ export default function InventoryCards({ inventory, loading, nav }: {
   const pending = loading && !inventory;
   return (
     <div className="dh-pair">
-      <SectionCard title="Store Inventory Watch"
+      <SectionCard title="Main Store"
         extra={<Button type="link" size="small" onClick={() => nav('/inventory')}>View All</Button>}>
         <Space wrap size={token.marginXS} role="group" aria-label="Store priority">
-          {[{ value: 'all' as const, label: 'All Store' }, ...PRIORITY_TIER_OPTIONS].map(option => (
+          {[{ value: 'all' as const, label: 'Main Store' }, ...PRIORITY_TIER_OPTIONS].map(option => (
             <Button key={option.value} shape="round" size="small" aria-pressed={tier === option.value}
               type={tier === option.value ? 'primary' : 'default'} onClick={() => setTier(option.value)}>
               {option.label}

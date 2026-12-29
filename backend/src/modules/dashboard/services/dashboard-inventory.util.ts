@@ -4,7 +4,7 @@ import type { InventoryBalance } from '../../inventory/entities/inventory-balanc
 function storeTier(item: Item): ItemPriorityTier | null {
   const code = item.itemCode.trim().toUpperCase();
   const type = item.itemType.trim().toUpperCase();
-  if (/^(WIP-|FLAT-STRIP-|CCD-FGR-|FGR-)/.test(code) ||
+  if (/^(RM-WIRE-|WIP-|FLAT-STRIP-|CCD-FGR-|FGR-)/.test(code) ||
       ['WIP', 'WORK_IN_PROGRESS', 'SEMI_FINISHED', 'SERVICE', 'ASSET'].includes(type)) return null;
 
   // Imported nipple components carry the finished-good type in the item master.
@@ -12,7 +12,6 @@ function storeTier(item: Item): ItemPriorityTier | null {
   if (code.startsWith('FG-') || ['FINISHED_GOOD', 'FINISHED_GOODS', 'FGR'].includes(type)) return null;
 
   if (item.origin === 'IMPORTED' || item.importCategory === 'PE_LINER' || item.importCategory === 'TOOLING' ||
-      code.startsWith('RM-WIRE-') ||
       /\b(pe liner|pvc (granules?|dana|compound|black bedding)|zinc( ingots?)?$|wire rods?|high carbon (steel )?wire)\b/i.test(item.name) ||
       (/\b(import(ed)?|imp)\b/i.test(item.name) && /\b(dies?|tools?|tooling|jaws?|punch(es)?)\b/i.test(item.name))) {
     return ItemPriorityTier.HIGH_CRITICAL;
@@ -26,7 +25,7 @@ export function inventoryCardRows(balances: InventoryBalance[]) {
   const warehouse = new Map<string, Stock & { warehouseId: string }>();
   const store = new Map<string, Stock & { minimumStockLevel: number; priorityTier: ItemPriorityTier }>();
 
-  for (const { item, itemId, warehouseId, uom, uomId, onHand } of balances) {
+  for (const { item, itemId, warehouseId, warehouse: source, uom, uomId, onHand } of balances) {
     const key = itemId + '/' + uomId;
     const warehouseKey = warehouseId + '/' + key;
     const stock = { itemId, itemCode: item.itemCode, name: item.name, uom: uom.code };
@@ -36,6 +35,9 @@ export function inventoryCardRows(balances: InventoryBalance[]) {
     row.onHand += quantity;
     warehouse.set(warehouseKey, row);
 
+    // The dashboard query already scopes warehouses by division. Include every
+    // location in a main store, before combining quantities for the minimum check.
+    if (!/^(?:(?:SPI|CCD)\s+)?Main\s+(?:Warehouse|Store(?:\s+Warehouse)?)$/i.test(source.name.trim())) continue;
     if (item.minimumStockLevel == null || uomId !== item.baseUomId) continue;
     const priorityTier = storeTier(item);
     if (!priorityTier) continue;
