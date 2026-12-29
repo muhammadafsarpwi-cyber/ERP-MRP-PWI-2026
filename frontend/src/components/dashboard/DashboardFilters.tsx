@@ -6,11 +6,10 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import type { DashboardFilters as SystemFilters, FilterOption, MachinePerformanceItem } from '../../services/dashboardService';
-import { DATE_RANGE_PRESET_OPTIONS, DateRangePreset, DEFAULT_DATE_RANGE_PRESET } from './dashboardShared';
+import { DATE_RANGE_PRESET_OPTIONS, DateRangePreset, DEFAULT_DATE_RANGE_PRESET, dateRangePresetToFilters } from './dashboardShared';
+import { dashboardPeriod } from './dashboardHomeUi';
 import {
   getCurrentFiscalYearInfo,
-  getFiscalQuarterInfo,
-  getPreviousFiscalQuarterInfo,
   getPreviousFiscalYearInfo,
 } from '../../utils/fiscalYear';
 import CardSelectDropdown from './CardSelectDropdown';
@@ -141,16 +140,17 @@ const DashboardFilters: React.FC<DashboardFiltersProps> = ({
         <CardSelectDropdown compact={!!screens.lg}
           label="Date Range"
           title="Select Date Range"
-          subtitle="Fiscal year runs July to June"
+          subtitle="Calendar quarters · Fiscal years run July to June"
           allLabel="This Month"
           hideAllOption
           icon={<CalendarOutlined />}
           options={DATE_RANGE_PRESET_OPTIONS.filter((o) => o.value !== 'lastEntry').map((o) => {
             let subtext: string | undefined =
               o.value === DEFAULT_DATE_RANGE_PRESET ? 'Default view' : undefined;
-            if (o.value === 'thisQuarter') subtext = getFiscalQuarterInfo().fullLabel;
-            else if (o.value === 'lastQuarter') subtext = getPreviousFiscalQuarterInfo().fullLabel;
-            else if (o.value === 'thisYear') subtext = getCurrentFiscalYearInfo().fullLabel;
+            if (o.value === 'thisQuarter' || o.value === 'lastQuarter') {
+              const { dateFrom, dateTo } = dateRangePresetToFilters(o.value);
+              subtext = dashboardPeriod(dateFrom, dateTo);
+            } else if (o.value === 'thisYear') subtext = getCurrentFiscalYearInfo().fullLabel;
             else if (o.value === 'lastYear') subtext = getPreviousFiscalYearInfo().fullLabel;
             return {
               id: o.value,

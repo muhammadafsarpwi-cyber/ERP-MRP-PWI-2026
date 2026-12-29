@@ -100,6 +100,8 @@ interface MainDashboardTabCache {
   customRange?: [string, string];
 }
 
+const isQuarter = (preset: DateRangePreset) => preset === 'thisQuarter' || preset === 'lastQuarter';
+
 function dispatchExceedsMonthlyBookings(kpis: ExecutiveKpis | null, sales: SalesOrderSummary | null) {
   const booked = sales?.summary;
   if (!kpis || !booked) return false;
@@ -361,7 +363,7 @@ const DashboardContent: React.FC = () => {
   // ── Global Filters ──
   // `appliedFilters` + `dateRangePreset` + `customRange` drive every query, card
   // and pill. The `draft*` twins hold the filter bar's unsaved selections and
-  // reach the applied set only through Apply Filters.
+  // stay pending when a quarter shortcut applies just the period.
   // Requirement 4 — the dashboard always opens on "This Month" by default
   // on login/refresh/open, and Requirement 1 — the DIV-SPD Spoke Division
   // is the default active division instead of "All Divisions".
@@ -508,11 +510,14 @@ const DashboardContent: React.FC = () => {
     setError(null);
     const effectiveFilters = f ?? appliedFilters;
     const divisionChanged = effectiveFilters.divisionId !== appliedFiltersRef.current.divisionId;
-    const cachedSales = divisionChanged ? null : soSummary;
+    const quarterly = isQuarter(appliedRangeRef.current.dateRangePreset);
+    const salesChanged = divisionChanged || quarterly !== isQuarter(dateRangePreset) ||
+      (quarterly && effectiveFilters.dateFrom !== appliedFiltersRef.current.dateFrom);
+    const cachedSales = salesChanged ? null : soSummary;
+    if (salesChanged) setSoSummary(null);
     if (divisionChanged) {
       setItemOverview([]);
       setInventory(null);
-      setSoSummary(null);
     }
 
     // Session cache writer — always persists the freshest slice we have.
@@ -574,7 +579,13 @@ const DashboardContent: React.FC = () => {
           dashboardService.getAlerts(effectiveFilters),
           dashboardService.getActivity(15),
           dashboardService.getProcurement(effectiveFilters),
-          dashboardService.getSales(effectiveFilters),
+          quarterly
+            ? apiService.get<{ success: boolean; data: SalesOrderSummary }>('/dashboard/sales/summary', {
+                divisionId: effectiveFilters.divisionId,
+                dateFrom: effectiveFilters.dateFrom,
+                dateTo: effectiveFilters.dateTo,
+              }, { useEtag: true })
+            : dashboardService.getSales(effectiveFilters),
           dashboardService.getItemOverview(effectiveFilters),
           dashboardService.getSchedule(effectiveFilters.divisionId),
           dashboardService.getCalendarActivity(undefined, undefined, effectiveFilters.divisionId),
@@ -618,7 +629,7 @@ const DashboardContent: React.FC = () => {
       setLoading(false);
       setSecondaryLoading(false);
     }
-  }, [appliedFilters, lastEntryDate, summary, execKpis, prodSummary, trend, machinePerf, itemOverview, inventory, alerts, activity, poSummary, soSummary]);
+  }, [appliedFilters, dateRangePreset, lastEntryDate, summary, execKpis, prodSummary, trend, machinePerf, itemOverview, inventory, alerts, activity, poSummary, soSummary]);
 
   const loadAllRef = useRef(loadAll);
   loadAllRef.current = loadAll;
@@ -708,16 +719,22 @@ const DashboardContent: React.FC = () => {
     commitFilters(next, { preset: DEFAULT_DATE_RANGE_PRESET });
   }, [commitFilters]);
 
-  // Draft only. Choosing "Custom" starts from the range currently on screen.
+  // Quarter shortcuts apply immediately without committing pending non-date filters.
   const handleDateRangeChange = useCallback((preset: DateRangePreset, range?: [string, string]) => {
     setDraftPreset(preset);
+    if (isQuarter(preset)) {
+      const dates = dateRangePresetToFilters(preset);
+      setDraftFilters(prev => ({ ...prev, ...dates }));
+      commitFilters({ ...appliedFiltersRef.current, ...dates }, { preset });
+      return;
+    }
     if (range) {
       setDraftCustomRange(range);
     } else if (preset === 'custom') {
       const { dateFrom, dateTo } = appliedFiltersRef.current;
       setDraftCustomRange(prev => prev ?? (dateFrom && dateTo ? [dateFrom, dateTo] : undefined));
     }
-  }, []);
+  }, [commitFilters]);
 
   // Closing an active pill removes that applied filter (and what depends on it)
   // without pulling in other selections that are still pending.
@@ -827,7 +844,7 @@ const DashboardContent: React.FC = () => {
       <KpiHover>
         <AnimatedKpiStrip
           kpis={execKpis}
-          showDispatchBacklog={!secondaryLoading && dispatchExceedsMonthlyBookings(execKpis, soSummary)}
+          showDispatchBacklog={!secondaryLoading && !isQuarter(dateRangePreset) && dispatchExceedsMonthlyBookings(execKpis, soSummary)}
           summary={summary}
           trend={trend}
           loading={loading}
@@ -965,7 +982,14 @@ const DashboardContent: React.FC = () => {
           />
           <div style={{ flex: '1 0 auto', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' }}>
             <SalesOrdersCard
+              key={isQuarter(dateRangePreset) ? dateRangePreset : 'standard'}
               data={soSummary}
+              quarter={isQuarter(dateRangePreset) ? {
+                label: dateRangePreset === 'thisQuarter' ? 'This Quarter' : 'Last Quarter',
+                dates: displayPeriod,
+                dispatch: !loading && execKpis?.dateFrom === dateFrom && execKpis?.dateTo === dateTo
+                  ? execKpis?.dispatch : undefined,
+              } : undefined}
               pageSize={10}
               loading={secondaryLoading}
               onViewAll={() => navigate('/sales/orders')}

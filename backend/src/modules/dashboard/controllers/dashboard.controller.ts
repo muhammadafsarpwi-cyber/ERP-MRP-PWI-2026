@@ -345,10 +345,24 @@ export class DashboardController {
   @RequireOrgScope()
   @RequirePermission('workspace.dashboard.view', 'sales.analytics.view', 'sales.orders.view')
   @ApiOperation({ summary: 'Sales order summary — recent SOs and status breakdown' })
-  async salesSummary(@Req() req: any, @Query('divisionId') divisionId?: string) {
+  @ApiQuery({ name: 'dateFrom', required: false })
+  @ApiQuery({ name: 'dateTo', required: false })
+  async salesSummary(
+    @Req() req: any,
+    @Query('divisionId') divisionId?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+  ) {
+    if (dateFrom !== undefined || dateTo !== undefined) {
+      const valid = (date: string) => typeof date === 'string' && ISO_DATE.test(date) &&
+        Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
+      if (!dateFrom || !dateTo || !valid(dateFrom) || !valid(dateTo) || dateFrom > dateTo) {
+        throw new BadRequestException('Provide a valid start and end date in YYYY-MM-DD order.');
+      }
+    }
     const companyId = this.getCompanyId(req);
     const data = await this.dashboardService.getSalesOrderSummary(companyId, {
-      divisionId,
+      divisionId, dateFrom, dateTo,
       allowedDivisionIds: this.divisions(req),
     });
     return { success: true, data };

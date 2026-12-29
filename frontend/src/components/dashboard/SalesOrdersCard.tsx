@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { Button, ConfigProvider, Input, Pagination, theme } from 'antd';
 import { diagonalExpandIcon } from '../../pages/sales/salesAnalyticsUi';
-import type { SalesOrderSummary, SalesOrderSummaryOrder } from '../../services/dashboardService';
+import type { ExecutiveKpis, SalesOrderSummary, SalesOrderSummaryOrder } from '../../services/dashboardService';
 import { fmtFigure, fmtInt, PillTrack, titleCase } from './dashboardHomeUi';
 import {
   EmptyState,
@@ -13,6 +13,7 @@ import {
 
 export interface SalesOrdersCardProps {
   data: SalesOrderSummary | null;
+  quarter?: { label: string; dates: string; dispatch?: ExecutiveKpis['dispatch'] };
   pageSize: number;
   loading: boolean;
   onViewAll: () => void;
@@ -59,7 +60,7 @@ function DispatchProgress({ row }: { row: DispatchRow }) {
   );
 }
 
-const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loading, onViewAll }) => {
+const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSize, loading, onViewAll }) => {
   const { token } = theme.useToken();
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
@@ -155,22 +156,44 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loadi
     { label: 'Last Month', key: 'lastMonth' as const, count: summary?.lastMonthCount ?? 0 },
   ];
 
+  const orderCount = orders.length < totalOrdersCount
+    ? `Latest ${fmtInt(orders.length)} of ${fmtInt(totalOrdersCount)} orders`
+    : `${fmtInt(totalOrdersCount)} orders`;
+  const dispatch = quarter?.dispatch;
   const card = (
     <SectionCard
       title="Sales Orders"
       style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', height: '100%', minWidth: 0 }}
-      subtitle={orders.length < totalOrdersCount
-        ? `Latest ${fmtInt(orders.length)} of ${fmtInt(totalOrdersCount)} orders`
-        : `${fmtInt(totalOrdersCount)} orders`}
+      subtitle={quarter ? `${quarter.dates} · ${orderCount}` : orderCount}
       extra={<Button type="link" size="small" className="dh-link" onClick={onViewAll}>View All <RightOutlined /></Button>}
     >
+      {quarter && (
+        <dl className="dh-figures">
+          <div>
+            <dt className="dh-label">Booked {quarter.label}</dt>
+            {summary && totalOrdersCount > 0 && units.map(u => <dd key={u.unit}>{qty(u.ordered, u.unit)}</dd>)}
+            <dd className="dh-muted">{summary
+              ? `${fmtInt(totalOrdersCount)} new ${totalOrdersCount === 1 ? 'order' : 'orders'}`
+              : loading ? 'Loading bookings' : 'Bookings unavailable'}</dd>
+          </div>
+          <div>
+            <dt className="dh-label">Dispatched {quarter.label}</dt>
+            {dispatch && Object.entries(dispatch.dispatched).map(([unit, amount]) => (
+              <dd key={unit}>{unit === 'PCS' ? qty(amount / 144, 'GRS') : qty(amount, unit === 'MTR' ? 'M' : unit)}</dd>
+            ))}
+            <dd className="dh-muted">{dispatch
+              ? `${fmtInt(dispatch.shipments)} ${dispatch.shipments === 1 ? 'shipment' : 'shipments'} across all order dates`
+              : loading ? 'Loading shipments' : 'Shipments unavailable'}</dd>
+          </div>
+        </dl>
+      )}
       {loading && orders.length === 0 ? (
         <SkeletonRows rows={5} />
       ) : orders.length === 0 ? (
         <EmptyState title="No sales orders for this selection" />
       ) : (
         <>
-          <dl className="dh-figures">
+          {!quarter && <dl className="dh-figures">
             {figures.map((f) => (
               <div key={f.key}>
                 <dt className="dh-label">{f.label}</dt>
@@ -180,7 +203,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loadi
                 )}
               </div>
             ))}
-          </dl>
+          </dl>}
 
           <div className="dh-toolbar">
             <PillTrack<StatusFilter>

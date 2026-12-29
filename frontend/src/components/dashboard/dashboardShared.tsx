@@ -3,8 +3,6 @@ import { Card } from 'antd';
 import type { DashboardFilters as DashboardFiltersType } from '../../services/dashboardService';
 import {
   getCurrentFiscalYearInfo,
-  getFiscalQuarterInfo,
-  getPreviousFiscalQuarterInfo,
   getPreviousFiscalYearInfo,
 } from '../../utils/fiscalYear';
 
@@ -145,13 +143,14 @@ export const dateRangePresetToFilters = (
       const prevMonthEnd = new Date(today.getFullYear(), today.getMonth(), 0);
       return { dateFrom: isoLocalDate(prevMonthStart), dateTo: isoLocalDate(prevMonthEnd) };
     }
-    case 'thisQuarter': {
-      const q = getFiscalQuarterInfo(today);
-      return { dateFrom: q.startDate, dateTo: q.endDate };
-    }
+    case 'thisQuarter':
     case 'lastQuarter': {
-      const prevQ = getPreviousFiscalQuarterInfo(today);
-      return { dateFrom: prevQ.startDate, dateTo: prevQ.endDate };
+      const startMonth = Math.floor(today.getMonth() / 3) * 3;
+      const previous = preset === 'lastQuarter';
+      return {
+        dateFrom: isoLocalDate(new Date(today.getFullYear(), startMonth - (previous ? 3 : 0), 1)),
+        dateTo: isoLocalDate(previous ? new Date(today.getFullYear(), startMonth, 0) : today),
+      };
     }
     case 'thisYear': {
       const fy = getCurrentFiscalYearInfo(today);

@@ -2405,7 +2405,11 @@ export class DashboardService {
     };
   }
 
-  async getSalesOrderSummary(companyId: string, filters?: DashboardOrderFilters) {
+  async getSalesOrderSummary(companyId: string, filters?: DashboardOrderFilters & Pick<DashboardFilters, 'dateFrom' | 'dateTo'>) {
+    const period = filters?.dateFrom && filters.dateTo
+      ? { dateFrom: filters.dateFrom, dateTo: filters.dateTo } : null;
+    const bookedInPeriod = `COALESCE(so.order_date, so.created_at::date) BETWEEN :dateFrom AND :dateTo
+      AND UPPER(COALESCE(so.status, '')) <> 'CANCELLED'`;
     const ordersQb = this.salesOrderRepo
       .createQueryBuilder('so')
       .leftJoinAndSelect('so.customer', 'customer')
@@ -2413,6 +2417,7 @@ export class DashboardService {
       .leftJoinAndSelect('items.item', 'item')
       .leftJoinAndSelect('items.uom', 'uom')
       .where('so."company_id" = :companyId', { companyId });
+    if (period) ordersQb.andWhere(bookedInPeriod, period);
     if (filters?.divisionId) ordersQb.andWhere('so.division_id = :divisionId', { divisionId: filters.divisionId });
     applyDivisionScopeFilter(ordersQb, 'so.divisionId', filters?.allowedDivisionIds);
     const orders = await ordersQb
@@ -2428,6 +2433,7 @@ export class DashboardService {
       .addSelect('COUNT(*)', 'count')
       .addSelect('SUM(so.total_amount)', 'totalValue')
       .where('so."company_id" = :companyId', { companyId });
+    if (period) soStatusQb.andWhere(bookedInPeriod, period);
     if (filters?.divisionId) soStatusQb.andWhere('so.division_id = :divisionId', { divisionId: filters.divisionId });
     applyDivisionScopeFilter(soStatusQb, 'so.divisionId', filters?.allowedDivisionIds);
     const statusCounts = await soStatusQb.groupBy('so.status').getRawMany();
@@ -2487,9 +2493,12 @@ export class DashboardService {
       WHERE so.company_id = $1 AND so.deleted_at IS NULL
         AND ($5::uuid IS NULL OR so.division_id = $5::uuid)
         AND ($6::uuid[] IS NULL OR so.division_id = ANY($6::uuid[]))
+        AND ($7::date IS NULL OR (COALESCE(so.order_date, so.created_at::date) BETWEEN $7::date AND $8::date
+          AND UPPER(COALESCE(so.status, '')) <> 'CANCELLED'))
       GROUP BY GROUPING SETS ((unit_row.unit), ())
       `,
-      [companyId, thisMonthStart, nextMonthStart, lastMonthStart, filters?.divisionId || null, scopeIds],
+      [companyId, thisMonthStart, nextMonthStart, lastMonthStart, filters?.divisionId || null, scopeIds,
+        period?.dateFrom ?? null, period?.dateTo ?? null],
     );
 
     const round2 = (v: unknown) => Math.round(Number(v || 0) * 100) / 100;

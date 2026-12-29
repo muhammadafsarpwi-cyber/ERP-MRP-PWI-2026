@@ -4,7 +4,7 @@ import { RightOutlined, TrophyOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { matchesTabRefresh, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { DateRangePreset, dateRangePresetToFilters } from './dashboardShared';
-import { getFiscalQuarterFromIso, getFiscalYearFromIso } from '../../utils/fiscalYear';
+import { getFiscalYearFromIso } from '../../utils/fiscalYear';
 import { fmtFigure, fmtInt } from './dashboardHomeUi';
 import { SplitBar } from './kpiVisuals';
 import { joinQuantities } from '../../utils/quantityUnits';
@@ -83,11 +83,6 @@ function formatMonthYear(iso?: string | null, short = false): string {
   return monthLabel ? `${monthLabel} ${parts.year}` : String(parts.year);
 }
 
-function formatQuarterLabel(iso?: string | null): string {
-  const q = getFiscalQuarterFromIso(iso);
-  return q ? `${q.quarterLabel} · ${q.shortRange}` : '';
-}
-
 function formatFiscalYearRangeLabel(iso?: string | null): string {
   const fy = getFiscalYearFromIso(iso);
   return fy ? fy.fullLabel : '';
@@ -150,11 +145,11 @@ export function getTopCustomersPresetBadge(
       return label ? `Last Month Sales & Orders (${label})` : 'Last Month Sales & Orders';
     }
     case 'thisQuarter': {
-      const q = formatQuarterLabel(dateFrom || dateTo);
+      const q = formatCustomRange(dateFrom, dateTo);
       return q ? `This Quarter Sales & Orders (${q})` : 'This Quarter Sales & Orders';
     }
     case 'lastQuarter': {
-      const q = formatQuarterLabel(dateFrom || dateTo);
+      const q = formatCustomRange(dateFrom, dateTo);
       return q ? `Last Quarter Sales & Orders (${q})` : 'Last Quarter Sales & Orders';
     }
     case 'thisYear': {
