@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { Button, Input, Pagination, theme } from 'antd';
+import { FastColor } from '@ant-design/fast-color';
+import { contrastRatio, ensureMinContrast } from '../../theme/colorUtils';
 import { diagonalExpandIcon } from '../../pages/sales/salesAnalyticsUi';
 import type { ExecutiveKpis, SalesOrderSummary, SalesOrderSummaryOrder } from '../../services/dashboardService';
 import { fmtFigure, fmtInt, PillTrack, titleCase } from './dashboardHomeUi';
@@ -28,6 +30,36 @@ function formatOrderDate(iso: string | null) {
 }
 
 type StatusFilter = 'ALL' | 'COMPLETED' | string;
+
+/** Shared by the sales and inventory rows so both follow the active dashboard theme. */
+export function useDashboardRowStyles() {
+  const { token } = theme.useToken();
+  return useMemo(() => {
+    const surface = new FastColor(token.colorBgContainer).onBackground(token.colorBgLayout);
+    const detail = new FastColor(token.colorFillAlter).onBackground(surface);
+    const rowSurfaces = [surface, detail].flatMap(bg => [bg, bg.mix(token.colorPrimary, 5)]);
+    const readable = (first: string, percent = 100, second = token.colorText, pill = false) => {
+      const mix = new FastColor(first).mix(second, 100 - percent).onBackground(surface);
+      const backgrounds = rowSurfaces.map(bg => (pill ? bg.mix(token.colorPrimary, 9) : bg).toHexString());
+      const base = mix.toHexString();
+      const adjusted = backgrounds.reduce((color, bg) => ensureMinContrast(color, bg), base);
+      if (backgrounds.some(bg => contrastRatio(adjusted, bg) < 4.5)) return token.colorText;
+      if (adjusted !== base) return adjusted;
+      return percent === 100 ? first : `color-mix(in srgb, ${first} ${percent}%, ${second})`;
+    };
+    const code = { color: readable(token.colorInfo, 85, token.colorPrimary), fontWeight: token.fontWeightStrong,
+      fontVariantNumeric: 'tabular-nums' } as const;
+    const name = { color: readable(token.colorWarning, 58), fontWeight: token.fontWeightStrong };
+    const pill = {
+      display: 'inline-block', color: readable(token.colorPrimary, 72, token.colorText, true),
+      background: `color-mix(in srgb, ${token.colorPrimary} 9%, transparent)`,
+      border: `1px solid color-mix(in srgb, ${token.colorPrimary} 32%, transparent)`,
+      borderRadius: token.borderRadiusLG, paddingInline: token.paddingXXS, fontSize: token.fontSizeSM,
+      fontVariantNumeric: 'tabular-nums', lineHeight: token.lineHeightSM,
+    } as const;
+    return { code, name, pill, hover: `color-mix(in srgb, ${token.colorPrimary} 5%, transparent)` };
+  }, [token]);
+}
 
 /** At most two decimals; `unit` is the order's or item's own unit. */
 const qty = (value: number, unit?: string) => <>{fmtFigure(value, 2)} <small>{unit ?? 'GRS'}</small></>;
@@ -170,13 +202,23 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
     : `${fmtInt(totalOrdersCount)} orders`;
   const dispatch = quarter?.dispatch;
   const cell = { paddingBlock: token.paddingXS, verticalAlign: 'middle' } as const;
+  const rowStyles = useDashboardRowStyles();
+  const quantityColor = (key: string, value: number) => key === 'dispatched' ? token.colorSuccess
+    : key === 'balance' ? (value > 0 ? token.colorWarning : token.colorTextSecondary) : token.colorText;
   return (
     <SectionCard
       title="Sales Orders"
-      style={{ minWidth: 0 }}
+      className="dh-sales-orders"
+      style={{ minWidth: 0, fontVariantNumeric: 'tabular-nums' }}
       subtitle={quarter ? `${quarter.dates} · ${orderCount}` : orderCount}
       extra={<Button type="link" size="small" className="dh-link" onClick={onViewAll}>View All <RightOutlined /></Button>}
     >
+      <style>{`
+        .dh-sales-orders .dh-table tbody > tr:not(.dh-table__detail):hover > td {
+          background: ${rowStyles.hover};
+        }
+        .dh-sales-orders .is-num > small:not(.dh-sub), .dh-sales-orders .dh-figures dd > small { color: inherit; }
+      `}</style>
       {quarter && (
         <dl className="dh-figures">
           <div>
@@ -189,7 +231,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
           <div>
             <dt className="dh-label">Dispatched {quarter.label}</dt>
             {dispatch && Object.entries(dispatch.dispatched).map(([unit, amount]) => (
-              <dd key={unit}>{unit === 'PCS' ? qty(amount / 144, 'GRS') : qty(amount, unit === 'MTR' ? 'M' : unit)}</dd>
+              <dd key={unit} style={{ color: token.colorSuccess }}>{unit === 'PCS' ? qty(amount / 144, 'GRS') : qty(amount, unit === 'MTR' ? 'M' : unit)}</dd>
             ))}
             <dd className="dh-muted">{dispatch
               ? `${fmtInt(dispatch.shipments)} ${dispatch.shipments === 1 ? 'shipment' : 'shipments'} across all order dates`
@@ -207,7 +249,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
             {figures.map((f) => (
               <div key={f.key}>
                 <dt className="dh-label">{f.label}</dt>
-                {units.map((u) => <dd key={u.unit}>{fmtInt(u[f.key])} <small>{u.unit}</small></dd>)}
+                {units.map((u) => <dd key={u.unit} style={{ color: quantityColor(f.key, u[f.key]) }}>{fmtInt(u[f.key])} <small>{u.unit}</small></dd>)}
                 {f.count !== undefined && (
                   <dd className="dh-muted">{fmtInt(f.count)} {f.key === 'thisMonth' ? 'new ' : ''}{f.count === 1 ? 'order' : 'orders'}</dd>
                 )}
@@ -267,9 +309,10 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
                             {diagonalExpandIcon({ expanded: isOpen, expandable: true, record: order, onExpand: toggleExpand })}
                           </td>
                           <td style={{ ...cell, minWidth: 176 }}>
-                            <span className="dh-strong">{order.orderNumber}</span>
-                            <small className="dh-sub" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-                              {order.customerName || 'Customer not set'} <span style={{ whiteSpace: 'nowrap' }}>· {formatOrderDate(order.orderDate)}</span>
+                            <span className="dh-strong" style={rowStyles.code}>{order.orderNumber}</span>
+                            <small className="dh-sub" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: token.marginXXS }}>
+                              <span style={{ ...rowStyles.name, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{order.customerName || 'Customer not set'}</span>
+                              <span style={{ ...rowStyles.pill, whiteSpace: 'nowrap' }}>{formatOrderDate(order.orderDate)}</span>
                             </small>
                           </td>
                           <td style={cell} className="is-num">{order.partsCount}</td>
@@ -277,8 +320,8 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
                             {qty(order.orderedGrs, order.unit)}
                             {order.hasOtherUnits && <small className="dh-sub">+ other units</small>}
                           </td>
-                          <td style={cell} className="is-num">{qty(order.dispatchedGrs, order.unit)}</td>
-                          <td style={cell} className="is-num dh-strong">{qty(order.balanceGrs, order.unit)}</td>
+                          <td style={{ ...cell, color: token.colorSuccess }} className="is-num">{qty(order.dispatchedGrs, order.unit)}</td>
+                          <td style={{ ...cell, color: quantityColor('balance', order.balanceGrs) }} className="is-num dh-strong">{qty(order.balanceGrs, order.unit)}</td>
                           <td style={cell}><DispatchProgress row={order} /></td>
                         </tr>
                         {isOpen && (
@@ -303,12 +346,12 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
                                       <tr key={item.id}>
                                         <td>{item.lineNumber || idx + 1}</td>
                                         <td>
-                                          <span className="dh-strong">{item.itemCode}</span>
-                                          <small className="dh-sub">{item.itemName}</small>
+                                          <span className="dh-strong" style={rowStyles.code}>{item.itemCode}</span>
+                                          <small className="dh-sub" style={rowStyles.name}>{item.itemName}</small>
                                         </td>
                                         <td className="is-num">{qty(item.orderedGrs, item.unit)}</td>
-                                        <td className="is-num">{qty(item.dispatchedGrs, item.unit)}</td>
-                                        <td className="is-num dh-strong">{qty(item.balanceGrs, item.unit)}</td>
+                                        <td className="is-num" style={{ color: token.colorSuccess }}>{qty(item.dispatchedGrs, item.unit)}</td>
+                                        <td className="is-num dh-strong" style={{ color: quantityColor('balance', item.balanceGrs) }}>{qty(item.balanceGrs, item.unit)}</td>
                                         <td><DispatchProgress row={item} /></td>
                                       </tr>
                                     ))}

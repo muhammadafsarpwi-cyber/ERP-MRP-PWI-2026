@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Button, Pagination, Select, Space, Tag, theme } from 'antd';
 import { EmptyState, SectionCard, SkeletonRows } from '../../components/dashboard/dashboardShared';
+import { useDashboardRowStyles } from '../../components/dashboard/SalesOrdersCard';
 import { PRIORITY_TIER_OPTIONS, PriorityTierBadge, toPriorityTier, type PriorityTier } from '../../components/shared/PriorityTier';
 import type { InventorySummary } from '../../services/dashboardService';
 import apiService from '../../services/api';
@@ -103,12 +104,14 @@ function StockList({ rows, warehouses, empty, packing }: {
   packing?: Map<string, PackingMetadata>;
 }) {
   const { token } = theme.useToken();
+  const rowStyles = useDashboardRowStyles();
   const [page, setPage] = useState(1);
   if (!rows.length) return <EmptyState title={empty} />;
   const current = Math.min(page, Math.ceil(rows.length / pageSize));
   return (
     <>
-      <ul className="dh-rows" style={warehouses ? undefined : {
+      <style>{`.dh-inventory-rows > .dh-row:hover { background: ${rowStyles.hover}; }`}</style>
+      <ul className="dh-rows dh-inventory-rows" style={warehouses ? undefined : {
         display: 'grid',
         gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, max(30rem, 45%)), 1fr))',
         columnGap: token.marginLG,
@@ -124,8 +127,11 @@ function StockList({ rows, warehouses, empty, packing }: {
             <li className="dh-row" key={['warehouseId' in row ? row.warehouseId : 'store', row.itemId, unit].join('/')}
               style={warehouses ? undefined : { borderTop: `1px solid ${token.colorSplit}`, paddingBlock: token.paddingSM }}>
               <span className="dh-row__main">
-                <strong title={row.name}>{row.name || row.itemCode}</strong>
-                <span className="dh-muted">{row.itemCode}{warehouse && ' / ' + warehouse}</span>
+                {row.name && <strong style={rowStyles.name} title={row.name}>{row.name}</strong>}
+                <span style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: token.marginXXS }}>
+                  <span style={rowStyles.code}>{row.itemCode}</span>
+                  {warehouse && <span style={{ ...rowStyles.pill, whiteSpace: 'normal' }}>{warehouse}</span>}
+                </span>
                 {badge ? (
                   <Tag style={{
                     alignSelf: 'flex-start', borderRadius: token.borderRadiusLG, fontWeight: token.fontWeightStrong,
@@ -147,7 +153,7 @@ function StockList({ rows, warehouses, empty, packing }: {
               </span>
               {cable ? <CableStock metres={row.onHand} packing={metadata} /> :
               pack ? <SpokeStock onHand={row.onHand} unit={unit.trim().toUpperCase()} pack={pack} /> :
-              <span className="dh-row__side">
+              <span className="dh-row__side" style={{ fontVariantNumeric: 'tabular-nums' }}>
                 <strong style={{ color: row.onHand <= 0 || ('belowMinimum' in row && row.belowMinimum) ? token.colorErrorText : token.colorText }}>
                   {quantity.format(row.onHand)}{'minimumStockLevel' in row && row.minimumStockLevel != null
                     ? ' / ' + quantity.format(row.minimumStockLevel) : ''} {unit}
