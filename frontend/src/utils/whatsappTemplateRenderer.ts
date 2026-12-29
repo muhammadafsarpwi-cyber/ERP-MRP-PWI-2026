@@ -1923,7 +1923,11 @@ export function resolveWhatsAppTemplate(
     (def ? settings.templates?.[def.code] : undefined);
   if (typeof saved === 'string' && saved.trim().length > 0) {
     if (canonicalKey === 'qmsInspection' || canonicalKey === 'qmsBatchSummary') {
-      return cleanQcHeader(saved.trim(), true);
+      // Convert legacy sample lists before interpolation so remarks stay untouched.
+      return cleanQcHeader(saved.trim(), true).replace(
+        /^([ \t]*)•[ \t]*\d+[ \t]+Samples?:[ \t]*\[([\d.,+\- \t]+)\][ \t]*$/gim,
+        (_, indent, values: string) => formatQcSampleLines(values.split(','), indent).join('\n'),
+      );
     }
     return saved.trim();
   }
@@ -1931,6 +1935,19 @@ export function resolveWhatsAppTemplate(
     return defaultTemplate;
   }
   return def ? def.defaultTemplate : '';
+}
+
+export function formatQcSampleLines(
+  values: readonly (number | string | null | undefined)[],
+  indent = '   ',
+): string[] {
+  // Keep the original sample positions when a reading is missing.
+  const readings = values.flatMap((value, index) => {
+    const reading = String(value ?? '').trim();
+    return reading ? [`${indent}  - ${index + 1}) ${reading}`] : [];
+  });
+  if (!readings.length) return [];
+  return [`${indent}• ${readings.length} ${readings.length === 1 ? 'Sample' : 'Samples'}:`, ...readings];
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────

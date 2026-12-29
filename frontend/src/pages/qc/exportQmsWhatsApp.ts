@@ -2,6 +2,7 @@ import { QmsInProcessInspection } from './types';
 import { getFixedQmsDocRef } from './qcSpecsStore';
 import {
   getCompanyName,
+  formatQcSampleLines,
   DEFAULT_QMS_BATCH_WHATSAPP_TEMPLATE,
   DEFAULT_QMS_INSPECTION_WHATSAPP_TEMPLATE,
   resolveWhatsAppTemplate,
@@ -25,14 +26,7 @@ function sampleSection(insp: QmsInProcessInspection): string[] {
       const tolStr = `(±${s.tolPlus}${s.unit})`;
       sampleLines.push(`*${idx + 1}. ${s.charName}*`);
       sampleLines.push(`   • Dimension Req: ${s.nominal} ${tolStr}`);
-      // Number before filtering so a blank reading never shifts later sample positions.
-      const readings = [s.s1, s.s2, s.s3, s.s4, s.s5].flatMap((value, index) => {
-        const reading = String(value ?? '').trim();
-        return reading ? [`     - ${index + 1}) ${reading}`] : [];
-      });
-      if (readings.length) {
-        sampleLines.push(`   • ${readings.length} ${readings.length === 1 ? 'Sample' : 'Samples'}:`, ...readings);
-      }
+      sampleLines.push(...formatQcSampleLines([s.s1, s.s2, s.s3, s.s4, s.s5]));
       const avg = Number(s.average || 0).toFixed(2);
       const isPass =
         s.status === 'PASS' ||
