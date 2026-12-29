@@ -941,11 +941,14 @@ const DashboardContent: React.FC = () => {
             onOpen={openItemDetail}
             nav={() => navigate('/production/inventory-report')}
           />
-          <SalesOrdersCard
-            data={soSummary}
-            loading={secondaryLoading}
-            onViewAll={() => navigate('/sales/orders')}
-          />
+          <div style={{ flex: '1 0 auto', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' }}>
+            <SalesOrdersCard
+              data={soSummary}
+              pageSize={10}
+              loading={secondaryLoading}
+              onViewAll={() => navigate('/sales/orders')}
+            />
+          </div>
         </div>
         <div className="erp-col erp-col--narrow">
           <MachinePerformance items={machinePerf} unitByDepartment={unitByDepartment} loading={secondaryLoading} nav={navigate} />

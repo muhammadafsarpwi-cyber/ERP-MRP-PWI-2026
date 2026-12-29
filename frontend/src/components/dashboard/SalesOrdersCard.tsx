@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { RightOutlined, SearchOutlined } from '@ant-design/icons';
-import { Button, Input } from 'antd';
+import { Button, Input, Pagination, theme } from 'antd';
 import { diagonalExpandIcon } from '../../pages/sales/salesAnalyticsUi';
 import type { SalesOrderSummary, SalesOrderSummaryOrder } from '../../services/dashboardService';
 import { fmtFigure, fmtInt, PillTrack, ThinBar, titleCase } from './dashboardHomeUi';
@@ -13,6 +13,7 @@ import {
 
 export interface SalesOrdersCardProps {
   data: SalesOrderSummary | null;
+  pageSize: number;
   loading: boolean;
   onViewAll: () => void;
 }
@@ -22,7 +23,9 @@ type StatusFilter = 'ALL' | 'COMPLETED' | string;
 /** At most two decimals; `unit` is the order's or item's own unit. */
 const qty = (value: number, unit?: string) => <>{fmtFigure(value, 2)} <small>{unit ?? 'GRS'}</small></>;
 
-const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, loading, onViewAll }) => {
+const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loading, onViewAll }) => {
+  const { token } = theme.useToken();
+  const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [search, setSearch] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -94,6 +97,9 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, loading, onView
     });
   }, [orders, statusFilter, search]);
 
+  const current = Math.min(page, Math.max(1, Math.ceil(filteredOrders.length / pageSize)));
+  const visibleOrders = filteredOrders.slice((current - 1) * pageSize, current * pageSize);
+
   const toggleExpand = (order: SalesOrderSummaryOrder) => {
     setExpandedId(prev => (prev === order.id ? null : order.id));
   };
@@ -117,6 +123,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, loading, onView
   return (
     <SectionCard
       title="Sales Orders"
+      style={{ height: '100%', minWidth: 0 }}
       subtitle={orders.length < totalOrdersCount
         ? `Latest ${fmtInt(orders.length)} of ${fmtInt(totalOrdersCount)} orders`
         : `${fmtInt(totalOrdersCount)} orders`}
@@ -142,7 +149,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, loading, onView
             <PillTrack<StatusFilter>
               label="Order status"
               value={statusFilter}
-              onChange={setStatusFilter}
+              onChange={status => { setStatusFilter(status); setPage(1); }}
               options={[
                 { value: 'ALL', label: 'All', count: orders.length },
                 { value: 'COMPLETED', label: 'Fully Dispatched', count: completedCount },
@@ -153,7 +160,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, loading, onView
               size="small"
               allowClear
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
               prefix={<SearchOutlined aria-hidden="true" />}
               placeholder="Order, customer or item"
               aria-label="Search sales orders"
@@ -167,7 +174,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, loading, onView
               <button type="button" className="dh-text-btn" onClick={() => { setStatusFilter('ALL'); setSearch(''); }}>Clear filter</button>
             </div>
           ) : (
-            <div className="dh-table-wrap dh-table-wrap--scroll">
+            <div className="dh-table-wrap">
               <table className="dh-table">
                 <thead>
                   <tr>
@@ -181,7 +188,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, loading, onView
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredOrders.map((order) => {
+                  {visibleOrders.map((order) => {
                     const isOpen = expandedId === order.id;
                     return (
                       <React.Fragment key={order.id}>
@@ -257,6 +264,17 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, loading, onView
               </table>
             </div>
           )}
+          <Pagination
+            size="small"
+            current={current}
+            pageSize={pageSize}
+            total={filteredOrders.length}
+            onChange={setPage}
+            showSizeChanger={false}
+            hideOnSinglePage
+            showLessItems
+            style={{ marginTop: token.marginSM }}
+          />
         </>
       )}
     </SectionCard>
