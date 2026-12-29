@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { RightOutlined, SearchOutlined } from '@ant-design/icons';
-import { Button, Input, Pagination, theme } from 'antd';
+import { Button, ConfigProvider, Input, Pagination, theme } from 'antd';
 import { diagonalExpandIcon } from '../../pages/sales/salesAnalyticsUi';
 import type { SalesOrderSummary, SalesOrderSummaryOrder } from '../../services/dashboardService';
 import { fmtFigure, fmtInt, PillTrack, titleCase } from './dashboardHomeUi';
@@ -155,10 +155,10 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loadi
     { label: 'Last Month', key: 'lastMonth' as const, count: summary?.lastMonthCount ?? 0 },
   ];
 
-  return (
+  const card = (
     <SectionCard
       title="Sales Orders"
-      style={{ height: '100%', minWidth: 0 }}
+      style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', height: '100%', minWidth: 0 }}
       subtitle={orders.length < totalOrdersCount
         ? `Latest ${fmtInt(orders.length)} of ${fmtInt(totalOrdersCount)} orders`
         : `${fmtInt(totalOrdersCount)} orders`}
@@ -209,8 +209,8 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loadi
               <button type="button" className="dh-text-btn" onClick={() => { setStatusFilter('ALL'); setSearch(''); }}>Clear filter</button>
             </div>
           ) : (
-            <div className="dh-table-wrap">
-              <table className="dh-table">
+            <div className="dh-table-wrap" style={{ flex: '1 0 auto' }}>
+              <table className="dh-table" style={{ height: visibleOrders.length === pageSize ? '100%' : undefined }}>
                 <thead>
                   <tr>
                     <th aria-label="Expand" />
@@ -304,6 +304,12 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, pageSize, loadi
         </>
       )}
     </SectionCard>
+  );
+
+  return (
+    <ConfigProvider card={{ styles: { body: { display: 'flex', flexDirection: 'column', flex: '1 0 auto' } } }}>
+      {card}
+    </ConfigProvider>
   );
 };
 

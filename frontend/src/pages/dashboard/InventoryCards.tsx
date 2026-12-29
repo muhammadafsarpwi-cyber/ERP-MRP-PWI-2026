@@ -13,7 +13,10 @@ type StoreRow = Omit<InventorySummary['lowStockItems'][number], 'minimumStockLev
   nearExhaustion?: boolean;
   raiseNewPo?: boolean;
 };
-type WarehouseRow = Pick<StoreRow, 'itemId' | 'itemCode' | 'name' | 'onHand' | 'uom' | 'priorityTier'> & { warehouseId: string };
+type WarehouseRow = Pick<StoreRow, 'itemId' | 'itemCode' | 'name' | 'onHand' | 'uom' | 'priorityTier'> & {
+  warehouseId: string;
+  itemType?: string;
+};
 type CardInventory = Omit<InventorySummary, 'lowStockItems'> & { lowStockItems: StoreRow[]; warehouseItems?: WarehouseRow[] };
 
 const quantity = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
@@ -23,12 +26,23 @@ const pageSize = 10;
 
 type PackingMetadata = {
   id: string;
+  itemType?: string;
   packagingSize?: number | string | null;
   packagingUnit?: string | null;
   coilLength?: number | string | null;
   standardCoilLength?: number | string | null;
   packSize?: number | string | null;
 };
+
+function warehouseBadge(row: WarehouseRow, metadata?: PackingMetadata) {
+  const code = row.itemCode.trim().toUpperCase();
+  if (/^(CCD-FGR-|SPI-FG-)/.test(code)) return 'Finished Good';
+  if (/^(WIP-|FLAT-STRIP-)/.test(code)) return 'WIP';
+  const type = (row.itemType || metadata?.itemType || '').trim().toUpperCase();
+  if (['FINISHED_GOOD', 'FINISHED_GOODS', 'FG'].includes(type)) return 'Finished Good';
+  if (['WIP', 'WORK_IN_PROGRESS', 'WORK_IN_PROCESS', 'SEMI_FINISHED', 'SFG'].includes(type)) return 'WIP';
+  return null;
+}
 
 function isCableStock(row: WarehouseRow, warehouse?: string) {
   return /^(M|MTR|METRES?|METERS?)$/i.test(row.uom?.trim() ?? '') &&
@@ -103,6 +117,7 @@ function StockList({ rows, warehouses, empty, packing }: {
           const warehouse = 'warehouseId' in row ? warehouses?.get(row.warehouseId) : undefined;
           const unit = row.uom || '';
           const metadata = packing?.get(row.itemId);
+          const badge = 'warehouseId' in row ? warehouseBadge(row, metadata) : null;
           const cable = 'warehouseId' in row && isCableStock(row, warehouse);
           const pack = 'warehouseId' in row && spokePiecesPerCarton(row, warehouse, metadata);
           return (
@@ -111,7 +126,16 @@ function StockList({ rows, warehouses, empty, packing }: {
               <span className="dh-row__main">
                 <strong title={row.name}>{row.name || row.itemCode}</strong>
                 <span className="dh-muted">{row.itemCode}{warehouse && ' / ' + warehouse}</span>
-                <PriorityTierBadge tier={row.priorityTier} style={{ alignSelf: 'flex-start', maxWidth: '100%', whiteSpace: 'normal' }} />
+                {badge ? (
+                  <Tag style={{
+                    alignSelf: 'flex-start', borderRadius: token.borderRadiusLG, fontWeight: token.fontWeightStrong,
+                    color: badge === 'WIP' ? token.colorInfoText : token.colorSuccessText,
+                    background: badge === 'WIP' ? token.colorInfoBg : token.colorSuccessBg,
+                    borderColor: badge === 'WIP' ? token.colorInfoBorder : token.colorSuccessBorder,
+                  }}>{badge}</Tag>
+                ) : (
+                  <PriorityTierBadge tier={row.priorityTier} style={{ alignSelf: 'flex-start', maxWidth: '100%', whiteSpace: 'normal' }} />
+                )}
                 {'minimumStockLevel' in row && (
                   <Space wrap size={token.marginXXS} style={{ marginTop: token.marginXXS }}>
                     {row.belowMinimum && <Tag style={{ color: token.colorErrorText, background: token.colorErrorBg,
@@ -199,21 +223,18 @@ export function OtherWarehousesCard({ inventory, loading, divisionId, divisionCo
   }, [inventory, divisionCode]);
   const warehouseId = selected && (selected === 'all' || warehouses.has(selected)) ? selected : defaultWarehouseId;
   const [packing, setPacking] = useState(new Map<string, PackingMetadata>());
-  const needsPacking = inventory?.warehouseItems?.some(row => {
-    const warehouse = warehouses.get(row.warehouseId);
-    return isCableStock(row, warehouse) || spokePiecesPerCarton(row, warehouse) != null;
-  });
+  const needsMetadata = Boolean(inventory?.warehouseItems?.length);
   React.useEffect(() => {
-    if (!needsPacking) return;
+    if (!needsMetadata) return;
     let cancelled = false;
     apiService.get<{ data: PackingMetadata[] }>('/master-data/items/lookup',
-      { itemType: 'FINISHED_GOOD', divisionId }, { silent: true })
+      { itemTypes: 'FINISHED_GOOD,WIP,SEMI_FINISHED', divisionId }, { silent: true })
       .then(({ data }) => {
         if (!cancelled && Array.isArray(data)) setPacking(new Map(data.map(item => [item.id, item])));
       })
       .catch(() => { /* Keep metres only for cables and standard packing for spokes. */ });
     return () => { cancelled = true; };
-  }, [divisionId, needsPacking]);
+  }, [divisionId, needsMetadata]);
   const stock = useMemo(() => (inventory?.warehouseItems ?? [])
     .filter(row => warehouseId === 'all' || row.warehouseId === warehouseId)
     .sort((a, b) => a.itemCode.localeCompare(b.itemCode) || a.warehouseId.localeCompare(b.warehouseId)), [inventory, warehouseId]);
