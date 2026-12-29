@@ -1,4 +1,4 @@
-import { inventoryCardRows } from './dashboard-inventory.util';
+import { inventoryCardRows, isMainStore } from './dashboard-inventory.util';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, IsNull, Not, ObjectLiteral, SelectQueryBuilder } from 'typeorm';
@@ -2254,7 +2254,7 @@ export class DashboardService {
     const recentTransactions = await recentTransactionsQb.getMany();
 
     return {
-      warehouses: [...warehousesMap.values()].map(wh => ({
+      warehouses: [...warehousesMap.values()].filter(wh => !isMainStore(wh.warehouseName)).map(wh => ({
         ...wh,
         totalOnHand: Math.round(wh.totalOnHand * 100) / 100,
         totalReserved: Math.round(wh.totalReserved * 100) / 100,

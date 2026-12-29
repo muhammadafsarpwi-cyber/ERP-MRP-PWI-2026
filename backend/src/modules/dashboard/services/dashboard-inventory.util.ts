@@ -1,6 +1,10 @@
 import { Item, ItemPriorityTier } from '../../item/entities/item.entity';
 import type { InventoryBalance } from '../../inventory/entities/inventory-balance.entity';
 
+export function isMainStore(name: string): boolean {
+  return /^(SPI|CCD)\s+Main\s+Warehouse$/i.test(name.trim());
+}
+
 function storeTier(item: Item): ItemPriorityTier | null {
   const code = item.itemCode.trim().toUpperCase();
   const type = item.itemType.trim().toUpperCase();
@@ -22,22 +26,27 @@ function storeTier(item: Item): ItemPriorityTier | null {
 type Stock = { itemId: string; itemCode: string; name: string; uom: string; onHand: number };
 
 export function inventoryCardRows(balances: InventoryBalance[]) {
-  const warehouse = new Map<string, Stock & { warehouseId: string }>();
+  const warehouse = new Map<string, Stock & { warehouseId: string; priorityTier: ItemPriorityTier }>();
   const store = new Map<string, Stock & { minimumStockLevel: number; priorityTier: ItemPriorityTier }>();
 
   for (const { item, itemId, warehouseId, warehouse: source, uom, uomId, onHand } of balances) {
     const key = itemId + '/' + uomId;
-    const warehouseKey = warehouseId + '/' + key;
     const stock = { itemId, itemCode: item.itemCode, name: item.name, uom: uom.code };
     // Sum locations and batches in ten-thousandths, matching the balance column scale.
     const quantity = Math.round(Number(onHand) * 10000);
-    const row = warehouse.get(warehouseKey) ?? { ...stock, warehouseId, onHand: 0 };
-    row.onHand += quantity;
-    warehouse.set(warehouseKey, row);
+    if (!isMainStore(source.name)) {
+      const warehouseKey = warehouseId + '/' + key;
+      const row = warehouse.get(warehouseKey) ?? {
+        ...stock, warehouseId, onHand: 0,
+        priorityTier: storeTier(item) ?? item.priorityTier ?? ItemPriorityTier.GENERAL_STORE,
+      };
+      row.onHand += quantity;
+      warehouse.set(warehouseKey, row);
+      continue;
+    }
 
     // The dashboard query already scopes warehouses by division. Include every
     // location in a main store, before combining quantities for the minimum check.
-    if (!/^(?:(?:SPI|CCD)\s+)?Main\s+(?:Warehouse|Store(?:\s+Warehouse)?)$/i.test(source.name.trim())) continue;
     if (item.minimumStockLevel == null || uomId !== item.baseUomId) continue;
     const priorityTier = storeTier(item);
     if (!priorityTier) continue;
@@ -49,8 +58,12 @@ export function inventoryCardRows(balances: InventoryBalance[]) {
   }
 
   const toUnits = <T extends Stock>(row: T) => ({ ...row, onHand: row.onHand / 10000 });
+  const warehouseItems = [...warehouse.values()].filter(row => row.onHand !== 0).map(toUnits);
+  // Ignore empty main-store records for items held elsewhere, after netting batches.
+  const stockedElsewhere = new Set(warehouseItems.filter(row => row.onHand > 0).map(row => row.itemId));
   return {
-    warehouseItems: [...warehouse.values()].filter(row => row.onHand !== 0).map(toUnits),
-    lowStockItems: [...store.values()].map(toUnits).filter(row => row.onHand <= row.minimumStockLevel),
+    warehouseItems,
+    lowStockItems: [...store.values()].map(toUnits).filter(row =>
+      row.onHand <= row.minimumStockLevel && (row.onHand !== 0 || !stockedElsewhere.has(row.itemId))),
   };
 }

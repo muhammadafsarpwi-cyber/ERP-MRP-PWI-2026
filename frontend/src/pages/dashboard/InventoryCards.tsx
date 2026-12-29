@@ -5,7 +5,7 @@ import { PRIORITY_TIER_OPTIONS, PriorityTierBadge, toPriorityTier, type Priority
 import type { InventorySummary } from '../../services/dashboardService';
 
 type StoreRow = InventorySummary['lowStockItems'][number];
-type WarehouseRow = Pick<StoreRow, 'itemId' | 'itemCode' | 'name' | 'onHand' | 'uom'> & { warehouseId: string };
+type WarehouseRow = Pick<StoreRow, 'itemId' | 'itemCode' | 'name' | 'onHand' | 'uom' | 'priorityTier'> & { warehouseId: string };
 type CardInventory = InventorySummary & { warehouseItems?: WarehouseRow[] };
 
 const quantity = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
@@ -33,7 +33,7 @@ function StockList({ rows, warehouses, empty }: {
               <span className="dh-row__main">
                 <strong title={row.name}>{row.name || row.itemCode}</strong>
                 <span className="dh-muted">{row.itemCode}{warehouse && ' / ' + warehouse}</span>
-                {'minimumStockLevel' in row && <PriorityTierBadge tier={row.priorityTier} style={{ alignSelf: 'flex-start' }} />}
+                <PriorityTierBadge tier={row.priorityTier} style={{ alignSelf: 'flex-start' }} />
               </span>
               <span className="dh-row__side">
                 <strong style={{ color: row.onHand <= 0 ? token.colorErrorText : token.colorText }}>
@@ -90,11 +90,11 @@ export default function InventoryCards({ inventory, loading, nav }: {
           <StockList key={tier} rows={storeRows} warehouses={warehouses} empty="No store items at or below minimum" />
         </>}
       </SectionCard>
-      <SectionCard title="Warehouse Stock (WIP & Finished Goods)">
+      <SectionCard title="Other Warehouses Stock">
         <label htmlFor="dashboard-warehouse">Warehouse</label>
         <Select id="dashboard-warehouse" showSearch optionFilterProp="label" value={warehouseId}
           onChange={setSelected} style={{ width: '100%', marginTop: token.marginXXS }}
-          options={[{ value: 'all', label: 'All Warehouses' }, ...Array.from(warehouses, ([value, label]) => ({ value, label }))]} />
+          options={[{ value: 'all', label: 'All Other Warehouses' }, ...Array.from(warehouses, ([value, label]) => ({ value, label }))]} />
         {pending ? <SkeletonRows rows={5} /> :
           <StockList key={warehouseId} rows={stock} warehouses={warehouses} empty="No nonzero balances for this selection" />}
       </SectionCard>
