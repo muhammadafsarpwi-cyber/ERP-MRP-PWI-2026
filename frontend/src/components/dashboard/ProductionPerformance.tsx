@@ -4,7 +4,7 @@ import { RightOutlined } from '@ant-design/icons';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
 import { EmptyState, SectionCard, SkeletonChart } from './dashboardShared';
 import {
-  fmtFigure, fmtInt, fmtPct, PillTrack, ReportActions, ThinBar, toneClass, type ReportScope,
+  fmtFigure, fmtInt, fmtPct, PillTrack, ReportActions, type ReportScope,
 } from './dashboardHomeUi';
 import {
   departmentUnit, isSpokeScope, isStoreDepartment, lossRate, percentOf, productionRows, SPOKE_DIVISION_ID,
@@ -77,6 +77,19 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
   const overview = weekday && !detail;
   const trendView = { ...daily, points: detail ? detail.days : overview ? weekdays : daily.points };
   const maxScrap = Math.max(0, ...rows.map((r) => r.rejectedKg + r.cuttingKg));
+  const gradient = (from: string, to: string) =>
+    `linear-gradient(90deg, color-mix(in srgb, ${from} 85%, ${to}), color-mix(in srgb, ${to} 85%, ${from}))`;
+  const fills = [
+    gradient(token.geekblue6, token.blue6),
+    gradient(token.green6, token.cyan6),
+    gradient(token.purple6, token.magenta5),
+    gradient(token.cyan5, token.blue5),
+    gradient(token.gold5, token.orange6),
+  ];
+  const heading: React.CSSProperties = {
+    color: token.colorText, fontSize: 14, fontWeight: 600, lineHeight: token.lineHeight,
+    fontVariantNumeric: 'tabular-nums',
+  };
 
   const buildReport = () => ({
     tabTitle: 'Production Performance',
@@ -153,17 +166,29 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
       ) : rows.length === 0 ? (
         <EmptyState title="No production recorded in this period" desc="Departments appear once entries are recorded" />
       ) : (
-        <ul className="dh-depts">
-          {rows.map((r) => (
-            <li key={r.id} title={`${fmtInt(r.entries)} entries`}>
-              <span className="dh-depts__name">{r.name}</span>
+        <ul className="dh-depts" style={{
+          display: 'flex', flexDirection: 'column', justifyContent: 'flex-start',
+          gap: 14, paddingBlock: token.paddingXS,
+        }}>
+          {rows.map((r, index) => (
+            <li key={r.id} title={`${fmtInt(r.entries)} entries`} style={{ padding: 0, rowGap: token.marginXS }}>
+              <span className="dh-depts__name" style={{ ...heading, overflowWrap: 'anywhere' }}>{r.name}</span>
               {view === 'output' ? (
                 <>
-                  <ThinBar pct={r.pct} />
-                  <span className="dh-depts__qty">
-                    <strong>{fmtInt(r.actual)}</strong> <span className="dh-muted">of {fmtInt(r.target)} {r.unit}</span>
+                  <span className="dh-depts__pct" style={heading}>{r.target > 0 ? fmtPct(r.pct) : '—'}</span>
+                  <DepartmentTrack>
+                    <span style={{
+                      width: `${Math.max(0, Math.min(100, r.pct))}%`, borderRadius: 'inherit',
+                      background: fills[index % fills.length],
+                      transition: `width ${token.motionDurationSlow} ${token.motionEaseInOut}`,
+                    }} />
+                  </DepartmentTrack>
+                  <span className="dh-depts__qty" style={{
+                    color: token.colorTextSecondary, fontSize: token.fontSizeSM,
+                    lineHeight: token.lineHeightSM, fontVariantNumeric: 'tabular-nums',
+                  }}>
+                    {fmtInt(r.actual)} of {fmtInt(r.target)} {r.unit}
                   </span>
-                  <span className={`dh-depts__pct ${toneClass(r.pct, r.target > 0)}`}>{r.target > 0 ? fmtPct(r.pct) : '—'}</span>
                 </>
               ) : <ScrapMetrics row={r} max={maxScrap} {...scrapWeights(r, data, divisionId, divisionCode)} />}
             </li>
@@ -180,6 +205,18 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
   );
 };
 
+function DepartmentTrack({ children }: React.PropsWithChildren) {
+  const { token } = theme.useToken();
+  return (
+    <span className="dh-bar" aria-hidden="true" style={{
+      height: 10, borderRadius: 999,
+      background: `color-mix(in srgb, ${token.colorText} 7%, transparent)`,
+    }}>
+      {children}
+    </span>
+  );
+}
+
 function ScrapMetrics({ row, max, outputKg, rejectedKg }: {
   row: ProductionRow; max: number; outputKg: number | null; rejectedKg: number | null;
 }) {
@@ -187,10 +224,10 @@ function ScrapMetrics({ row, max, outputKg, rejectedKg }: {
   const width = (kg: number) => max > 0 ? `${100 * kg / max}%` : '0%';
   return (
     <>
-      <span className="dh-bar" aria-hidden="true" style={{ height: 6 }}>
+      <DepartmentTrack>
         <span style={{ width: width(rejectedKg ?? 0), background: token.colorPrimary }} />
         <span style={{ width: width(row.cuttingKg), background: token.colorWarning }} />
-      </span>
+      </DepartmentTrack>
       <span className="dh-depts__qty" style={{
         display: 'flex', flexWrap: 'wrap', gap: `${token.marginXXS}px ${token.marginLG}px`,
         fontVariantNumeric: 'tabular-nums', fontWeight: 600,
