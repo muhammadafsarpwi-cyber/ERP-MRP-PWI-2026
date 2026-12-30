@@ -855,6 +855,19 @@ const DashboardContent: React.FC = () => {
         />
       </KpiHover>
 
+      {/* ━━━ TOP CUSTOMERS CARDS (Total Order Load & Top Sales by Volume) ━━━ */}
+      <TopCustomersRow
+        loading={secondaryLoading}
+        dateRangePreset={dateRangePreset}
+        appliedFilters={appliedFilters}
+        lastEntryDate={lastEntryDate}
+        customRange={customRange}
+        divisionLabel={activeDivision?.name}
+        divisionReady={divisionsResolved}
+        onViewAll={() => navigate('/customers/analytics')}
+        onQuickAction={() => navigate('/customers/analytics')}
+      />
+
       <div className="dh-command-row">
         <DepartmentPerformance
           data={prodSummary}
@@ -939,19 +952,6 @@ const DashboardContent: React.FC = () => {
         <NippleAlertCard nav={navigate} />
         <PeLinerStockCard nav={navigate} />
       </div>
-
-      {/* ━━━ TOP CUSTOMERS CARDS (Total Order Load & Top Sales by Volume) ━━━ */}
-      <TopCustomersRow
-        loading={secondaryLoading}
-        dateRangePreset={dateRangePreset}
-        appliedFilters={appliedFilters}
-        lastEntryDate={lastEntryDate}
-        customRange={customRange}
-        divisionLabel={activeDivision?.name}
-        divisionReady={divisionsResolved}
-        onViewAll={() => navigate('/customers/analytics')}
-        onQuickAction={() => navigate('/customers/analytics')}
-      />
 
       <div className="erp-row erp-row--a">
         <div className="erp-col erp-col--wide">
