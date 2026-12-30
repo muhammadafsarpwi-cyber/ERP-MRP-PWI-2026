@@ -11,7 +11,7 @@ import {
 } from '@ant-design/icons';
 import AdvancedThemeModal from '../../theme/AdvancedThemeModal';
 import { PaletteDots } from '../../theme/PaletteDots';
-import { FEATURED_PRESET_IDS, findPalette, STUDIO_PALETTES, ThemeMode } from '../../theme/palettes';
+import { PALETTE_GROUPS, ThemeMode } from '../../theme/palettes';
 import { selectIsDirty, useThemeStore } from '../../theme/themeStore';
 import { usePwaInstall } from '../../context/PwaInstallContext';
 import ClassicalMusicControl from '../shared/ClassicalMusicControl';
@@ -125,10 +125,7 @@ export const ThemeSettingsButton: React.FC = () => {
             '--palette-menu-focus': token.colorPrimary,
           } as React.CSSProperties}
         >
-          {[
-            { label: '3-Color Studio Palettes', palettes: STUDIO_PALETTES },
-            { label: 'More Palettes', palettes: FEATURED_PRESET_IDS.map(findPalette) },
-          ].map((group) => (
+          {PALETTE_GROUPS.map((group) => (
             <React.Fragment key={group.label}>
               <div style={{ padding: '6px 8px 2px', fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
                 {group.label}

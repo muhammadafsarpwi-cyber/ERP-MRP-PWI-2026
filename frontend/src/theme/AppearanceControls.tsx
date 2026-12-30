@@ -14,15 +14,12 @@ import {
 import {
   CORNER_RADIUS_SCALE,
   CORNER_STYLE_MATRIX,
-  FEATURED_PRESET_IDS,
+  PALETTE_GROUPS,
   GLASS_BLUR,
   GLASS_OPACITY,
-  PALETTES,
-  STUDIO_PALETTES,
   findPalette,
   resolveRoles,
   resolveThemeMode,
-  PaletteDef,
   ThemeMode,
 } from './palettes';
 import { contrastGrade, contrastRatio, deriveRolesFromAccent } from './colorUtils';
@@ -70,19 +67,6 @@ export const AppearanceControls: React.FC<AppearanceControlsProps> = ({
   const setCustomAccent = useThemeStore((state) => state.setCustomAccent);
 
   const [studioOpen, setStudioOpen] = useState(false);
-
-  // Featured presets, filtered to those that actually exist in PALETTES so a
-  // stale id in FEATURED_PRESET_IDS degrades to fewer chips, not a crash.
-  const featuredPalettes = useMemo(
-    () =>
-      [
-        ...STUDIO_PALETTES,
-        ...FEATURED_PRESET_IDS.map((id) => PALETTES.find((p) => p.id === id)).filter(
-          (p): p is PaletteDef => Boolean(p)
-        ),
-      ],
-    []
-  );
 
   const resolvedMode = resolveThemeMode(draft.mode);
 
@@ -265,37 +249,42 @@ export const AppearanceControls: React.FC<AppearanceControlsProps> = ({
         icon={<BgColorsOutlined className="erp-appearance-section-icon" />}
       >
         <div className="erp-palette-grid">
-          {featuredPalettes.map((palette) => {
-            const roles = resolveRoles(palette, palette.nativeMode ?? draft.mode);
-            const isSelected = !isCustom && draft.paletteId === palette.id;
-            return (
-              <Tooltip key={palette.id} title={`${palette.name} (${palette.tag})`}>
-                <button
-                  type="button"
-                  className={`erp-palette-swatch${isSelected ? ' is-active' : ''}`}
-                  aria-pressed={isSelected}
-                  aria-label={palette.name}
-                  onClick={() => {
-                    // Picking a preset hands colour back to the palette.
-                    setCustomAccent(null);
-                    setPalette(palette.id);
-                  }}
-                >
-                  <span className="erp-palette-chips">
-                    <span className="erp-palette-chip" style={{ background: roles.primary }} />
-                    <span className="erp-palette-chip" style={{ background: roles.surface }} />
-                    <span className="erp-palette-chip" style={{ background: roles.accent }} />
-                    <span className="erp-palette-chip" style={{ background: roles.background }} />
-                  </span>
-                  {isSelected && <CheckCircleFilled className="erp-palette-check" />}
-                  <span className="erp-palette-label">
-                    <PaletteDots palette={palette} mode={draft.mode} size={12} />
-                    <span className="erp-palette-name">{palette.name}</span>
-                  </span>
-                </button>
-              </Tooltip>
-            );
-          })}
+          {PALETTE_GROUPS.map(({ label, palettes }) => (
+            <React.Fragment key={label}>
+              <Typography.Text strong style={{ gridColumn: '1 / -1' }}>{label}</Typography.Text>
+              {palettes.map((palette) => {
+                const roles = resolveRoles(palette, palette.nativeMode ?? draft.mode);
+                const isSelected = !isCustom && draft.paletteId === palette.id;
+                return (
+                  <Tooltip key={palette.id} title={`${palette.name} (${palette.tag})`}>
+                    <button
+                      type="button"
+                      className={`erp-palette-swatch${isSelected ? ' is-active' : ''}`}
+                      aria-pressed={isSelected}
+                      aria-label={palette.name}
+                      onClick={() => {
+                        // Picking a preset hands colour back to the palette.
+                        setCustomAccent(null);
+                        setPalette(palette.id);
+                      }}
+                    >
+                      <span className="erp-palette-chips">
+                        <span className="erp-palette-chip" style={{ background: roles.primary }} />
+                        <span className="erp-palette-chip" style={{ background: roles.surface }} />
+                        <span className="erp-palette-chip" style={{ background: roles.accent }} />
+                        <span className="erp-palette-chip" style={{ background: roles.background }} />
+                      </span>
+                      {isSelected && <CheckCircleFilled className="erp-palette-check" />}
+                      <span className="erp-palette-label">
+                        <PaletteDots palette={palette} mode={draft.mode} size={12} />
+                        <span className="erp-palette-name">{palette.name}</span>
+                      </span>
+                    </button>
+                  </Tooltip>
+                );
+              })}
+            </React.Fragment>
+          ))}
         </div>
 
         {/* Custom hex picker — derives all four roles from one colour. */}
@@ -308,12 +297,10 @@ export const AppearanceControls: React.FC<AppearanceControlsProps> = ({
             allowClear={isCustom}
             onChange={(color) => setCustomAccent(color.toHexString())}
             onClear={() => setCustomAccent(null)}
-            presets={[
-              {
-                label: 'Featured accents',
-                colors: featuredPalettes.map((p) => resolveRoles(p, p.nativeMode ?? draft.mode).accent),
-              },
-            ]}
+            presets={PALETTE_GROUPS.map(({ label, palettes }) => ({
+              label,
+              colors: palettes.map((p) => resolveRoles(p, p.nativeMode ?? draft.mode).accent),
+            }))}
             getPopupContainer={(node) => node.parentElement ?? document.body}
             aria-label="Pick a custom accent colour"
           />

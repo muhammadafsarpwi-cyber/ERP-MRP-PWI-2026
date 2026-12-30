@@ -281,6 +281,17 @@ export const buildCssVars = (
     ...buildAccentCssVars('light', roles),
     // System Settings shell tokens (light)
     ...buildSettingsCssVars('light', roles),
+    ...(roles.clearWhite ? {
+      '--theme-text': primary,
+      '--theme-heading': primary,
+      '--theme-table-text': primary,
+      '--settings-text-primary': primary,
+      '--theme-surface-alt': background,
+      '--theme-bg-subtle': background,
+      '--theme-surface-subtle': background,
+      '--theme-bg-card': surface,
+      '--theme-card-bg': surface,
+    } : {}),
     ...(roles.studio ? buildStudioCssVars(false, roles, roles.studio) : {}),
   };
 };
@@ -450,6 +461,14 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
         colorBgContainer: roles.surface,
         colorBgElevated: roles.surface,
         colorTextLightSolid: dark ? DARK_ON_ACCENT : '#ffffff',
+        ...(roles.clearWhite ? {
+          colorBgBase: roles.surface,
+          colorBgLayout: roles.background,
+          colorTextBase: roles.primary,
+          colorText: roles.primary,
+          colorTextHeading: roles.primary,
+          colorTextLightSolid: accentInk(roles.accent),
+        } : {}),
         // Driven by the Corner Style matrix. antd rounds every control
         // (Button, Input, Select, Modal, Tag…) from this one token, so
         // Squared / Compact / Standard / Super Rounded reaches ~90% of the UI

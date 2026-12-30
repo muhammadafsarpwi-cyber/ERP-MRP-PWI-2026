@@ -1,7 +1,7 @@
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedThemeMode = 'light' | 'dark';
 
-export type PaletteCategory = 'all' | 'studio' | 'corporate' | 'tech' | 'vibrant' | 'warm' | 'minimal';
+export type PaletteCategory = 'all' | 'studio' | 'clear-white' | 'corporate' | 'tech' | 'vibrant' | 'warm' | 'minimal';
 
 /**
  * Corner style for cards / panels / inputs — a 4-step matrix rather than a
@@ -59,6 +59,8 @@ export interface ThemePrefs {
 }
 
 export interface PaletteRoles {
+  /** Keep light canvas, surfaces and ink independent of the selected accent. */
+  clearWhite?: boolean;
   primary: string;
   surface: string;
   accent: string;
@@ -98,7 +100,7 @@ export interface PaletteDef {
   id: string;
   name: string;
   tag: string;
-  category: 'studio' | 'corporate' | 'tech' | 'vibrant' | 'warm' | 'minimal';
+  category: Exclude<PaletteCategory, 'all'>;
   light: PaletteRoles;
   dark: PaletteRoles;
   /** The three named colours, for the selector's dots. */
@@ -106,6 +108,26 @@ export interface PaletteDef {
   /** Mode this palette is designed for; choosing the palette switches to it. */
   nativeMode?: ResolvedThemeMode;
 }
+
+const clearWhite = (id: string, name: string, accent: string, darkAccent: string): PaletteDef => ({
+  id: `clear-white-${id}`,
+  name: `Clear White · ${name}`,
+  category: 'clear-white',
+  tag: 'Light',
+  nativeMode: 'light',
+  swatch: ['#FFFFFF', accent, '#0F172A'],
+  light: { clearWhite: true, primary: '#0F172A', surface: '#FFFFFF', background: '#F8FAFC', accent },
+  dark: { primary: '#0F172A', surface: '#1E293B', background: '#020617', accent: darkAccent },
+});
+
+export const CLEAR_WHITE_PALETTES = [
+  clearWhite('royal-blue', 'Royal Blue', '#1D4ED8', '#60A5FA'),
+  clearWhite('emerald-green', 'Emerald Green', '#059669', '#34D399'),
+  clearWhite('warm-orange', 'Warm Orange', '#D97706', '#FBBF24'),
+  clearWhite('deep-indigo', 'Deep Indigo', '#4F46E5', '#A5B4FC'),
+  clearWhite('crimson-rose', 'Crimson Rose', '#DC2626', '#F87171'),
+  clearWhite('teal-cyan', 'Teal Cyan', '#0891B2', '#22D3EE'),
+];
 
 export const PALETTES: PaletteDef[] = [
   // ── Default: warm off-white + lime (light), charcoal + coral (dark) ──
@@ -582,6 +604,7 @@ export const PALETTES: PaletteDef[] = [
     light: { primary: '#64748b', surface: '#f8fbff', accent: '#7fa6c9', background: '#eef4fa' },
     dark: { primary: '#3b4a63', surface: '#1c2433', accent: '#9db8d6', background: '#12171f' },
   },
+  ...CLEAR_WHITE_PALETTES,
 ];
 
 export const DEFAULT_PALETTE_ID = 'lime-coral';
@@ -672,6 +695,15 @@ export const FEATURED_PRESET_IDS: string[] = [
 
 /** The 3-Color Studio Palettes, listed first in every selector. */
 export const STUDIO_PALETTES: PaletteDef[] = PALETTES.filter((p) => p.category === 'studio');
+
+export const PALETTE_GROUPS = [
+  { label: '3-Color Studio Palettes', palettes: STUDIO_PALETTES },
+  { label: 'Clear White', palettes: CLEAR_WHITE_PALETTES },
+  {
+    label: 'More Palettes',
+    palettes: FEATURED_PRESET_IDS.map(id => PALETTES.find(p => p.id === id)).filter((p): p is PaletteDef => !!p),
+  },
+];
 
 /** Three dots for the selector: the named colours, or navigation, accent and canvas. */
 export const paletteSwatch = (palette: PaletteDef, mode: ThemeMode): [string, string, string] => {

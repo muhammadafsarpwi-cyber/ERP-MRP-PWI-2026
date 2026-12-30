@@ -157,6 +157,15 @@ const initialScope =
   typeof window !== 'undefined' ? getUserScopeKey() : GUEST_SCOPE;
 const initialSaved = readPrefsForScope(initialScope) ?? DEFAULT_THEME_PREFS;
 
+function withPalette(prefs: ThemePrefs, paletteId: string): ThemePrefs {
+  const palette = findPalette(paletteId);
+  return {
+    ...prefs, paletteId, mode: palette.nativeMode ?? prefs.mode,
+    // Start with opaque white panels even when switching from tinted glass.
+    ...(palette.light.clearWhite ? { glass: false, customAccent: null } : {}),
+  };
+}
+
 export const useThemeStore = create<ThemeStoreState>((set, get) => ({
   scopeKey: initialScope,
   saved: initialSaved,
@@ -175,7 +184,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
   setPalette: (paletteId) => {
     if (!isKnownPaletteId(paletteId)) return;
     const { draft } = get();
-    set({ draft: { ...draft, paletteId, mode: findPalette(paletteId).nativeMode ?? draft.mode } });
+    set({ draft: withPalette(draft, paletteId) });
   },
 
   setCornerStyle: (cornerStyle) => {
@@ -229,10 +238,8 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
   setPaletteImmediate: (paletteId) => {
     if (!isKnownPaletteId(paletteId)) return;
     const { scopeKey, saved, draft } = get();
-    // A studio palette brings the mode it is designed for.
-    const mode = findPalette(paletteId).nativeMode;
-    const nextSaved = { ...saved, paletteId, customAccent: null, mode: mode ?? saved.mode };
-    const nextDraft = { ...draft, paletteId, customAccent: null, mode: mode ?? draft.mode };
+    const nextSaved = withPalette({ ...saved, customAccent: null }, paletteId);
+    const nextDraft = withPalette({ ...draft, customAccent: null }, paletteId);
     persistPrefs(scopeKey, nextSaved);
     set({ saved: nextSaved, draft: nextDraft });
   },

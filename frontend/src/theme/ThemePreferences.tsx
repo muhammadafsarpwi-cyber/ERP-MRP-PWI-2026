@@ -197,6 +197,9 @@ export const ThemePreferences: React.FC<ThemePreferencesProps> = ({
               <BgColorsOutlined style={{ marginRight: 4 }} />
               3-Color Studio <span style={{ opacity: 0.7, fontSize: 11 }}>({categoryCounts.studio || 0})</span>
             </Radio.Button>
+            <Radio.Button value="clear-white">
+              Clear White <span style={{ opacity: 0.7, fontSize: 11 }}>({categoryCounts['clear-white']})</span>
+            </Radio.Button>
             <Radio.Button value="corporate">
               <ThunderboltOutlined style={{ marginRight: 4 }} />
               Corporate <span style={{ opacity: 0.7, fontSize: 11 }}>({categoryCounts.corporate || 0})</span>
