@@ -16,6 +16,7 @@ import SalesOrdersCard from '../../components/dashboard/SalesOrdersCard';
 import ProductionPerformance from '../../components/dashboard/ProductionPerformance';
 import QuickActions from '../../components/dashboard/QuickActions';
 import TopCustomersRow from '../../components/dashboard/TopCustomersRow';
+import CustomerShareRingsCard from '../../components/dashboard/CustomerShareRingsCard';
 import ItemDetailModal from '../../components/dashboard/ItemDetailModal';
 import DepartmentTrendChart from '../../components/dashboard/DepartmentTrendChart';
 import TodayScheduleCard from '../../components/dashboard/TodayScheduleCard';
@@ -880,7 +881,7 @@ const DashboardContent: React.FC = () => {
         <AlertCenter alerts={alerts} loading={secondaryLoading} />
       </div>
 
-      {/* ━━━ PRODUCTION TREND (WIDE LEFT/CENTER) + TODAY'S SCHEDULE (RIGHT) ━━━ */}
+      {/* Production trend and customer dispatch shares */}
       <div className="erp-row erp-row--a">
         <div className="erp-col erp-col--wide">
           <DepartmentTrendChart
@@ -896,29 +897,11 @@ const DashboardContent: React.FC = () => {
           />
         </div>
         <div className="erp-col erp-col--narrow">
-          <section className="dh-dispatch" aria-label="Dispatch Schedule">
-            <TodayScheduleCard
-              items={dispatchOrders}
-              loading={secondaryLoading}
-              onViewAll={() => navigate('/sales/orders')}
-              onItemClick={() => navigate('/sales/orders')}
-            />
-            <footer className="dh-dispatch__footer">
-              {dispatchOrders.length > 0 && (
-                <>
-                  <div>
-                    <span className="dh-label">Open orders shown (up to 10)</span>
-                    <strong>{dispatchOrders.length}</strong>
-                  </div>
-                  <div>
-                    <span className="dh-label">Value of displayed orders</span>
-                    <strong>{dispatchValue(dispatchOrders)}</strong>
-                  </div>
-                </>
-              )}
-              <Link to="/sales/orders">View Full Queue <span aria-hidden="true">→</span></Link>
-            </footer>
-          </section>
+          <CustomerShareRingsCard
+            filters={appliedFilters}
+            period={dateRangePreset === 'custom' ? 'Selected Period' : dateRangePreset === 'lastEntry' ? 'Last Entry' : presetLabel}
+            loading={!divisionsResolved || loading}
+          />
         </div>
       </div>
 
@@ -997,6 +980,29 @@ const DashboardContent: React.FC = () => {
           <DispatchTrendCard divisionId={appliedFilters.divisionId} loading={loading} />
         </div>
         <div className="erp-col erp-col--narrow">
+          <section className="dh-dispatch" style={{ height: 'auto' }} aria-label="Dispatch Schedule">
+            <TodayScheduleCard
+              items={dispatchOrders}
+              loading={secondaryLoading}
+              onViewAll={() => navigate('/sales/orders')}
+              onItemClick={() => navigate('/sales/orders')}
+            />
+            <footer className="dh-dispatch__footer">
+              {dispatchOrders.length > 0 && (
+                <>
+                  <div>
+                    <span className="dh-label">Open orders shown (up to 10)</span>
+                    <strong>{dispatchOrders.length}</strong>
+                  </div>
+                  <div>
+                    <span className="dh-label">Value of displayed orders</span>
+                    <strong>{dispatchValue(dispatchOrders)}</strong>
+                  </div>
+                </>
+              )}
+              <Link to="/sales/orders">View Full Queue <span aria-hidden="true">→</span></Link>
+            </footer>
+          </section>
           <MachinePerformance items={machinePerf} unitByDepartment={unitByDepartment} loading={secondaryLoading} nav={navigate} />
           <OtherWarehousesCard inventory={inventory} loading={secondaryLoading}
             divisionId={appliedFilters.divisionId} divisionCode={activeDivision?.divisionCode} />

@@ -198,11 +198,12 @@ const useDepartmentColor = (): ((name: string) => string) => {
   }, [token]);
 };
 
-/** The output line takes its department's colour, or the accent for a total of several. */
-const useLineColor = (departments: TrendDepartment[]): string => {
+const useTrendColors = () => {
   const { token } = theme.useToken();
-  const colorOf = useDepartmentColor();
-  return departments.length === 1 ? colorOf(departments[0].name) : token.colorPrimary;
+  return {
+    target: `color-mix(in srgb, ${token.geekblue6} 70%, ${token.blue6})`,
+    actual: `color-mix(in srgb, ${token.green6} 60%, ${token.cyan6})`,
+  };
 };
 
 /** Slopes of a smooth curve through evenly spaced points that never rises or dips beyond the values it joins. */
@@ -283,7 +284,7 @@ const TargetActualChart: React.FC<{
 }> = ({ view, unit, height, label, grouping = 'day', selectedDate, onSelectDate, onSelectWeekday, departmentColumns }) => {
   const { token } = theme.useToken();
   const colorOf = useDepartmentColor();
-  const lineColor = useLineColor(view.visible);
+  const { actual: lineColor, target: targetColor } = useTrendColors();
   const { mode, points, highlighted } = view;
   const boxRef = useRef<HTMLDivElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
@@ -357,7 +358,8 @@ const TargetActualChart: React.FC<{
 
   const xs = points.map((_, i) => cx(i));
   const actualYs = points.map((p) => y(p.actual));
-  const curve = smoothPath(xs, actualYs);
+  const curve = points.length === 1 ? `M${xs[0] - barW} ${actualYs[0]}h${barW * 2}` : smoothPath(xs, actualYs);
+  const area = (path: string) => `${path}V${bottom}H${points.length === 1 ? xs[0] - barW : xs[0]}Z`;
   const tangents = curveTangents(step, actualYs);
   const targetYs = points.map((p) => y(p.target));
   const targetTangents = curveTangents(step, targetYs);
@@ -486,12 +488,13 @@ const TargetActualChart: React.FC<{
                   <stop offset="100%" stopColor={`color-mix(in srgb, ${token.geekblue6} 75%, ${token.purple6})`} />
                 </linearGradient>
               )}
-              <linearGradient id={`${id}area`} gradientUnits="userSpaceOnUse" x1={0} x2={0} y1={y(highest)} y2={bottom}>
-                <stop offset="0%" stopColor={lineColor} stopOpacity={0.5} />
-                <stop offset="35%" stopColor={lineColor} stopOpacity={0.3} />
-                <stop offset="70%" stopColor={lineColor} stopOpacity={0.12} />
-                <stop offset="100%" stopColor={lineColor} stopOpacity={0} />
-              </linearGradient>
+              {mode === 'trend' && [targetColor, lineColor].map((color, i) => (
+                <linearGradient key={color} id={`${id}area${i}`} x1="0%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stopColor={color} stopOpacity={0.28} />
+                  <stop offset="60%" stopColor={color} stopOpacity={0.1} />
+                  <stop offset="100%" stopColor={color} stopOpacity={0} />
+                </linearGradient>
+              ))}
               <radialGradient id={`${id}glow`}>
                 <stop offset="0%" stopColor={token.colorWarning} stopOpacity={0.7} />
                 <stop offset="55%" stopColor={token.colorError} stopOpacity={0.3} />
@@ -516,7 +519,10 @@ const TargetActualChart: React.FC<{
                 : <line x1={cx(hovered)} x2={cx(hovered)} y1={top} y2={bottom} stroke={token.colorBorder} />
             )}
             {mode === 'trend' && curve && (
-              <path d={`${curve}V${bottom}H${xs[0]}Z`} fill={`url(#${id}area)`} />
+              <g pointerEvents="none">
+                <path d={area(targetPath)} fill={`url(#${id}area0)`} />
+                <path d={area(curve)} fill={`url(#${id}area1)`} />
+              </g>
             )}
             {mode === 'bar' && points.map((p, i) => p.actual > 0 ? bar(p, i) : onSelectWeekday && (
               <line key={p.date} className="dh-chart__bar" x1={cx(i) - barW / 2} x2={cx(i) + barW / 2}
@@ -525,9 +531,10 @@ const TargetActualChart: React.FC<{
             <path
               d={targetPath}
               fill="none"
-              stroke={token.colorTextSecondary}
-              strokeOpacity={0.65}
-              strokeWidth={1.5}
+              stroke={mode === 'trend' ? targetColor : token.colorTextSecondary}
+              strokeOpacity={mode === 'trend' ? 1 : 0.65}
+              strokeWidth={mode === 'trend' ? 3 : 1.5}
+              strokeLinecap={mode === 'trend' ? 'round' : undefined}
               strokeLinejoin="round"
             />
             {average !== null && (
@@ -651,7 +658,7 @@ const TargetActualChart: React.FC<{
 export const TrendLegend: React.FC<{ view: TrendView; grouping?: TrendGrouping | 'weekday' }> = ({ view, grouping = 'day' }) => {
   const colorOf = useDepartmentColor();
   const { mode, visible, toggle, setHighlighted } = view;
-  const lineColor = useLineColor(view.visible);
+  const { actual: lineColor, target: targetColor } = useTrendColors();
   const departments = view.departments;
   return (
     <span className="dh-legend">
@@ -681,7 +688,8 @@ export const TrendLegend: React.FC<{ view: TrendView; grouping?: TrendGrouping |
           </button>
         );
       })}
-      <span><i className="dh-legend__line dh-legend__line--target" />Target</span>
+      <span><i className="dh-legend__line dh-legend__line--target"
+        style={mode === 'trend' ? { borderColor: targetColor, borderTopWidth: 3, opacity: 1 } : undefined} />Target</span>
       <span title={`Average of the ${grouping}s with output`}><i className="dh-legend__line dh-legend__line--dashed" />Average</span>
     </span>
   );
