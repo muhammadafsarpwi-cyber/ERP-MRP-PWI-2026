@@ -180,7 +180,7 @@ export async function findUnpostedDispatchIds(
 }
 
 /** Sales Order statuses whose fulfilment is frozen and never re-derived from deliveries. */
-const FROZEN_ORDER_STATUSES = new Set(['DRAFT', 'CANCELLED', 'CLOSED']);
+const FROZEN_ORDER_STATUSES = new Set(['CANCELLED', 'CLOSED']);
 
 const EPS = 0.001;
 const round4 = (n: number) => Math.round((Number(n) || 0) * 10000) / 10000;
@@ -235,10 +235,11 @@ export function socLineTaxRate(item: { taxAmount?: unknown; lineTotal?: unknown 
 export function deriveOrderStatus(currentStatus: string, lines: SocLineFulfilment[]): string | null {
   const cur = String(currentStatus || '').trim().toUpperCase();
   if (FROZEN_ORDER_STATUSES.has(cur) || lines.length === 0) return null;
-  const allShipped = lines.every((l) => l.ordered <= 0 || l.shipped >= l.ordered - EPS);
-  const anyShipped = lines.some((l) => l.shipped > EPS);
-  if (allShipped && anyShipped) return 'Delivered';
-  if (anyShipped) return 'Processing';
+  // A posted dispatch advances even a Draft. Keep balances separate by line
+  // so excess delivery of one item cannot fulfil another item.
+  if (lines.some((l) => l.shipped > 0)) {
+    return lines.every((l) => l.shipped >= l.ordered) ? 'Delivered' : 'Processing';
+  }
   // Nothing dispatched any more (e.g. a forced reversal): fall back from Delivered / Shipped.
   if (cur === 'DELIVERED' || cur === 'SHIPPED') return 'Confirmed';
   return null;

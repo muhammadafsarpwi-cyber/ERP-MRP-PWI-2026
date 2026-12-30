@@ -34,15 +34,19 @@ describe('soc-fulfilment.util (C1 / C2)', () => {
     expect(l).toEqual(expect.objectContaining({ shipped: 2710, status: 'Partial' }));
   });
 
-  it('derives the order status from its lines and never touches Draft / Cancelled / Closed', () => {
+  it('advances Draft and Confirmed orders only with dispatch and preserves Cancelled / Closed', () => {
     const full = allocateShipped([{ id: 'a', itemId: 'i1', quantity: 10 }], new Map([['i1', 10]]));
     const part = allocateShipped([{ id: 'a', itemId: 'i1', quantity: 10 }], new Map([['i1', 4]]));
     const none = allocateShipped([{ id: 'a', itemId: 'i1', quantity: 10 }], new Map());
     expect(deriveOrderStatus('Processing', full)).toBe('Delivered');
     expect(deriveOrderStatus('Delivered', part)).toBe('Processing');
     expect(deriveOrderStatus('Delivered', none)).toBe('Confirmed');
-    expect(deriveOrderStatus('Confirmed', none)).toBeNull();
-    for (const frozen of ['Draft', 'Cancelled', 'Closed']) expect(deriveOrderStatus(frozen, full)).toBeNull();
+    for (const status of ['Draft', 'DRAFT', 'Confirmed']) {
+      expect(deriveOrderStatus(status, none)).toBeNull();
+      expect(deriveOrderStatus(status, part)).toBe('Processing');
+      expect(deriveOrderStatus(status, full)).toBe('Delivered');
+    }
+    for (const frozen of ['Cancelled', 'Closed']) expect(deriveOrderStatus(frozen, full)).toBeNull();
   });
 
   it('C2: resolves SOC tags with normalised numbers (SOC-2026-5810 === SOC-2026-05810)', async () => {
