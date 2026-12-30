@@ -249,8 +249,8 @@ const axisLabel = (v: number, digits = 1): string =>
     ? `${(v / 1000).toLocaleString('en-US', { maximumFractionDigits: digits })}K`
     : v.toLocaleString('en-US', { maximumFractionDigits: digits });
 
-const roundedTop = (x: number, y: number, w: number, bottom: number): string => {
-  const r = Math.max(0, Math.min(8, w / 2, bottom - y));
+const roundedTop = (x: number, y: number, w: number, bottom: number, radius = 8): string => {
+  const r = Math.max(0, Math.min(radius, w / 2, bottom - y));
   return `M${x} ${bottom}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${bottom}Z`;
 };
 
@@ -279,7 +279,8 @@ const TargetActualChart: React.FC<{
   selectedDate?: string | null;
   onSelectDate?: (date: string) => void;
   onSelectWeekday?: (weekday: string) => void;
-}> = ({ view, unit, height, label, grouping = 'day', selectedDate, onSelectDate, onSelectWeekday }) => {
+  departmentColumns?: boolean;
+}> = ({ view, unit, height, label, grouping = 'day', selectedDate, onSelectDate, onSelectWeekday, departmentColumns }) => {
   const { token } = theme.useToken();
   const colorOf = useDepartmentColor();
   const lineColor = useLineColor(view.visible);
@@ -326,7 +327,7 @@ const TargetActualChart: React.FC<{
   const bottom = chartHeight - PAD.bottom - (onSelectWeekday ? 34 : 0);
   const plotH = bottom - top;
   const plotRight = width - padRight;
-  const barW = Math.min(grouping === 'day' ? 42 : 72, step * 0.68);
+  const barW = departmentColumns ? Math.min(72, step * 0.76) : Math.min(grouping === 'day' ? 42 : 72, step * 0.68);
   const y = (v: number) => bottom - (Math.max(0, v) / max) * plotH;
   const cx = (i: number) => padLeft + step * i + step / 2;
   // Month and fiscal quarter columns already reserve space for their full labels.
@@ -391,10 +392,12 @@ const TargetActualChart: React.FC<{
 
   const bar = (p: TrendPoint, i: number) => {
     const x = cx(i) - barW / 2;
-    const shape = roundedTop(x, Math.min(actualYs[i], bottom - 2), barW, bottom);
+    const shape = roundedTop(x, Math.min(actualYs[i], bottom - 2), barW, bottom, departmentColumns ? 6 : 8);
     const dimmed = hovered !== null && hovered !== i;
     const className = `dh-chart__bar${dimmed ? ' dh-chart__bar--dimmed' : ''}`;
-    if (p.segments.length === 0) {
+    // Reveal the original department stack on hover or legend focus without remounting the animated column.
+    const showTotal = departmentColumns && (!p.segments.length || (hovered !== i && !highlighted));
+    if (!departmentColumns && p.segments.length === 0) {
       return <path key={p.date} d={shape} fill={token.colorPrimary} className={className} />;
     }
     const filled = p.segments.filter((s) => s.actual > 0);
@@ -403,7 +406,7 @@ const TargetActualChart: React.FC<{
     return (
       <g key={p.date} className={className} clipPath={`url(#${id}cap${i})`}>
         <clipPath id={`${id}cap${i}`}><path d={shape} /></clipPath>
-        {filled.map((s, n) => {
+        {showTotal ? <path d={shape} fill={`url(#${id}column)`} /> : filled.map((s, n) => {
           const from = y(base);
           base += s.actual;
           const to = n === filled.length - 1 ? Math.min(y(base), bottom - 2) : y(base);
@@ -472,11 +475,17 @@ const TargetActualChart: React.FC<{
   };
 
   return (
-    <div className="dh-chart" onMouseLeave={() => setHovered(null)}>
+    <div className={departmentColumns ? 'dh-chart production-department-columns' : 'dh-chart'} onMouseLeave={() => setHovered(null)}>
       <div ref={boxRef} className="dh-chart__scroll">
         <div className="dh-chart__plot" style={{ width }}>
           <svg width={width} height={chartHeight} role={onSelectWeekday ? 'group' : 'img'} aria-label={label}>
             <defs>
+              {departmentColumns && (
+                <linearGradient id={`${id}column`} x1="0%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stopColor={`color-mix(in srgb, ${token.purple5} 85%, ${token.geekblue5})`} />
+                  <stop offset="100%" stopColor={`color-mix(in srgb, ${token.geekblue6} 75%, ${token.purple6})`} />
+                </linearGradient>
+              )}
               <linearGradient id={`${id}area`} gradientUnits="userSpaceOnUse" x1={0} x2={0} y1={y(highest)} y2={bottom}>
                 <stop offset="0%" stopColor={lineColor} stopOpacity={0.5} />
                 <stop offset="35%" stopColor={lineColor} stopOpacity={0.3} />
@@ -493,8 +502,11 @@ const TargetActualChart: React.FC<{
               const value = (max / 4) * i;
               return (
                 <g key={i}>
-                  <line x1={padLeft} x2={plotRight} y1={y(value)} y2={y(value)} stroke={token.colorBorderSecondary} />
-                  <text x={padLeft - 12} y={y(value) + 4} textAnchor="end" className="dh-chart__tick">{axisLabel(value)}</text>
+                  <line x1={padLeft} x2={plotRight} y1={y(value)} y2={y(value)} stroke={token.colorBorderSecondary}
+                    strokeDasharray={departmentColumns ? '4 5' : undefined} />
+                  <text x={padLeft - 12} y={y(value) + 4} textAnchor="end" className="dh-chart__tick">
+                    {departmentColumns && max < 10000 ? quantityFormat.format(value) : axisLabel(value)}
+                  </text>
                 </g>
               );
             })}

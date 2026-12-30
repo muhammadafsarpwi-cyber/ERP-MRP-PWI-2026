@@ -29,6 +29,22 @@ interface ProductionPerformanceProps {
 
 type View = 'output' | 'scrap' | 'weekday' | 'trend';
 
+// Both scrap segments grow together, preserving their relative share throughout.
+const entryMotion = `
+  @keyframes productionDepartmentFill { from { width: 0; } }
+  @keyframes productionDepartmentRise { from { transform: scaleY(0); } }
+  @media (prefers-reduced-motion: no-preference) {
+    .production-department-rows .dh-bar > span {
+      animation: productionDepartmentFill 750ms cubic-bezier(0.22, 1, 0.36, 1) var(--row-delay) backwards;
+    }
+    .production-department-columns .dh-chart__bar {
+      transform-box: fill-box;
+      transform-origin: center bottom;
+      animation: productionDepartmentRise 750ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    }
+  }
+`;
+
 function scrapWeights(row: ProductionRow, data: ProductionSummary | null, divisionId?: string, divisionCode?: string) {
   if (row.unit === 'KG') return { outputKg: row.actual, rejectedKg: row.rejectedKg };
   // Spoke Packing can combine several departments. Convert each before adding their weights.
@@ -123,6 +139,7 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
         </span>
       }
     >
+      {token.motion && <style>{entryMotion}</style>}
       <div className="dh-toolbar">
         <PillTrack<View>
           label="Production view"
@@ -152,7 +169,8 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
             <TrendLegend view={trendView} grouping={overview ? 'weekday' : 'day'} />
             {detail && !detail.days.length ? <EmptyState title="No records for this weekday" /> : (
               <TargetActualChart
-                key={detail?.date ?? view}
+                key={`${detail?.date ?? view}-${unit}`}
+                departmentColumns
                 view={trendView}
                 unit={unit}
                 height={304}
@@ -166,12 +184,14 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
       ) : rows.length === 0 ? (
         <EmptyState title="No production recorded in this period" desc="Departments appear once entries are recorded" />
       ) : (
-        <ul className="dh-depts" style={{
+        <ul key={view} className="dh-depts production-department-rows" style={{
           display: 'flex', flexDirection: 'column', justifyContent: 'flex-start',
           gap: 14, paddingBlock: token.paddingXS,
         }}>
           {rows.map((r, index) => (
-            <li key={r.id} title={`${fmtInt(r.entries)} entries`} style={{ padding: 0, rowGap: token.marginXS }}>
+            <li key={r.id} title={`${fmtInt(r.entries)} entries`} style={{
+              padding: 0, rowGap: token.marginXS, '--row-delay': `${Math.min(index, 8) * 45}ms`,
+            } as React.CSSProperties}>
               <span className="dh-depts__name" style={{ ...heading, overflowWrap: 'anywhere' }}>{r.name}</span>
               {view === 'output' ? (
                 <>
