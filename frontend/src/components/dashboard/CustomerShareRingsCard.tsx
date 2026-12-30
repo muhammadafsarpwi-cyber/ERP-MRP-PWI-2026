@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, theme } from 'antd';
 import usePermission from '../../hooks/usePermission';
 import apiService from '../../services/api';
@@ -66,6 +66,64 @@ interface Props {
   loading: boolean;
 }
 
+function ShareRing({ share, color, index }: { share: number; color: string; index: number }) {
+  const { token } = theme.useToken();
+  const arc = useRef<SVGCircleElement>(null);
+  const label = useRef<HTMLElement>(null);
+  const finalText = share < 0.1 ? '<0.1%' : `${share.toFixed(1)}%`;
+
+  useLayoutEffect(() => {
+    const circle = arc.current;
+    const text = label.current;
+    if (!token.motion || !circle?.animate || !text
+      || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+
+    const delay = index * 100;
+    const animation = circle.animate([
+      { strokeDasharray: '0 100', opacity: 0 },
+      { opacity: 1, offset: 0.01 },
+      { strokeDasharray: `${share} 100`, opacity: 1 },
+    ], { delay, duration: 1800, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'backwards' });
+
+    // Read the arc's eased timing, avoiding a second clock or dashboard re-renders.
+    text.textContent = '0.0%';
+    let frame = 0;
+    const tick = () => {
+      const progress = animation.effect?.getComputedTiming().progress;
+      if (progress == null || animation.playState === 'finished') {
+        text.textContent = finalText;
+        return;
+      }
+      const value = `${(share * progress).toFixed(1)}%`;
+      if (text.textContent !== value) text.textContent = value;
+      frame = requestAnimationFrame(tick);
+    };
+    const timer = window.setTimeout(tick, delay);
+    return () => {
+      window.clearTimeout(timer);
+      cancelAnimationFrame(frame);
+      animation.cancel();
+      text.textContent = finalText;
+    };
+  }, [share, finalText, index, token.motion]);
+
+  return (
+    <div style={{ position: 'relative', display: 'grid', placeItems: 'center',
+      width: 'min(100%, 98px)', aspectRatio: '1', margin: '0 auto', marginBottom: token.marginXS }}>
+      <svg aria-hidden="true" viewBox="0 0 100 100" width="100%" height="100%"
+        style={{ position: 'absolute', inset: 0 }} fill="none" strokeWidth={9}>
+        <circle cx={50} cy={50} r={44} stroke={`color-mix(in srgb, ${color} 13%, transparent)`} />
+        <circle ref={arc} cx={50} cy={50} r={44} stroke={color} pathLength={100}
+          transform="rotate(-90 50 50)" strokeDasharray={`${share} 100`} strokeLinecap="round" />
+      </svg>
+      <strong ref={label} aria-label={finalText}
+        style={{ fontSize: token.fontSizeLG, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+        {finalText}
+      </strong>
+    </div>
+  );
+}
+
 export default function CustomerShareRingsCard({ filters, period, loading }: Props) {
   const { token } = theme.useToken();
   const { canInDivision, isLoaded, isAdmin } = usePermission();
@@ -94,6 +152,7 @@ export default function CustomerShareRingsCard({ filters, period, loading }: Pro
     `color-mix(in srgb, ${token.gold5} 60%, ${token.orange6})`,
   ];
 
+  let ringIndex = 0;
   return (
     <SectionCard title={`Customer Share ${period || 'for Selected Period'}`}
       subtitle={['Dispatch volume', dashboardPeriod(dateFrom, dateTo)].filter(Boolean).join(' · ')}>
@@ -120,18 +179,7 @@ export default function CustomerShareRingsCard({ filters, period, loading }: Pro
                   const color = colors[index % colors.length];
                   return (
                     <li key={id} style={{ textAlign: 'center', minWidth: 0, color: token.colorText }}>
-                      <div style={{ position: 'relative', display: 'grid', placeItems: 'center',
-                        width: 'min(100%, 98px)', aspectRatio: '1', margin: '0 auto', marginBottom: token.marginXS }}>
-                        <svg aria-hidden="true" viewBox="0 0 100 100" width="100%" height="100%"
-                          style={{ position: 'absolute', inset: 0 }} fill="none" strokeWidth={9}>
-                          <circle cx={50} cy={50} r={44} stroke={`color-mix(in srgb, ${color} 13%, transparent)`} />
-                          <circle cx={50} cy={50} r={44} stroke={color} pathLength={100}
-                            transform="rotate(-90 50 50)" strokeDasharray={`${share} 100`} strokeLinecap="round" />
-                        </svg>
-                        <strong style={{ fontSize: token.fontSizeLG, fontWeight: 700 }}>
-                          {share < 0.1 ? '<0.1' : fmtFigure(share, 1)}%
-                        </strong>
-                      </div>
+                      <ShareRing share={share} color={color} index={ringIndex++} />
                       <div style={{ fontWeight: 600, overflowWrap: 'anywhere', lineHeight: token.lineHeightSM }}>{name}</div>
                       <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM, marginTop: token.marginXXS }}>
                         {fmtFigure(volume, 2)} {unit}

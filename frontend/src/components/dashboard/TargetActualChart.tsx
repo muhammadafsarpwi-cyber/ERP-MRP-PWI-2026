@@ -287,6 +287,7 @@ const TargetActualChart: React.FC<{
   const { actual: lineColor, target: targetColor } = useTrendColors();
   const { mode, points, highlighted } = view;
   const boxRef = useRef<HTMLDivElement>(null);
+  const seriesRef = useRef<SVGGElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
   const [boxWidth, setBoxWidth] = useState(720);
   const [hovered, setHovered] = useState<number | null>(null);
@@ -326,6 +327,19 @@ const TargetActualChart: React.FC<{
 
   const chartHeight = height + badgeSpace;
   const bottom = chartHeight - PAD.bottom - (onSelectWeekday ? 34 : 0);
+  // The applied series is memoized independently of hover and chart measurements.
+  // Production by Department owns its separate column animation.
+  useLayoutEffect(() => {
+    const series = seriesRef.current;
+    if (departmentColumns || !points.length || !token.motion || !series?.animate
+      || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const entry = series.animate([
+      { transform: 'scaleY(0)', clipPath: 'inset(0 100% 0 0)' },
+      { transform: 'scaleY(1)', clipPath: 'inset(0 0% 0 0)' },
+    ], { duration: 1800, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+    return () => entry.cancel();
+  }, [points, mode, unit, grouping, departmentColumns, token.motion]);
+
   const plotH = bottom - top;
   const plotRight = width - padRight;
   const barW = departmentColumns ? Math.min(72, step * 0.76) : Math.min(grouping === 'day' ? 42 : 72, step * 0.68);
@@ -518,43 +532,45 @@ const TargetActualChart: React.FC<{
                 ? <rect x={cx(hovered) - step / 2} y={top} width={step} height={plotH} rx={Math.min(8, step / 2)} fill={token.colorFillTertiary} />
                 : <line x1={cx(hovered)} x2={cx(hovered)} y1={top} y2={bottom} stroke={token.colorBorder} />
             )}
-            {mode === 'trend' && curve && (
-              <g pointerEvents="none">
-                <path d={area(targetPath)} fill={`url(#${id}area0)`} />
-                <path d={area(curve)} fill={`url(#${id}area1)`} />
-              </g>
-            )}
-            {mode === 'bar' && points.map((p, i) => p.actual > 0 ? bar(p, i) : onSelectWeekday && (
-              <line key={p.date} className="dh-chart__bar" x1={cx(i) - barW / 2} x2={cx(i) + barW / 2}
-                y1={bottom} y2={bottom} stroke={token.colorTextTertiary} strokeDasharray={p.dateCount ? undefined : '2 3'} />
-            ))}
-            <path
-              d={targetPath}
-              fill="none"
-              stroke={mode === 'trend' ? targetColor : token.colorTextSecondary}
-              strokeOpacity={mode === 'trend' ? 1 : 0.65}
-              strokeWidth={mode === 'trend' ? 3 : 1.5}
-              strokeLinecap={mode === 'trend' ? 'round' : undefined}
-              strokeLinejoin="round"
-            />
+            <g ref={seriesRef} style={departmentColumns ? undefined : { transformOrigin: `0 ${bottom}px`, transformBox: 'view-box' }}>
+              {mode === 'trend' && curve && (
+                <g pointerEvents="none">
+                  <path d={area(targetPath)} fill={`url(#${id}area0)`} />
+                  <path d={area(curve)} fill={`url(#${id}area1)`} />
+                </g>
+              )}
+              {mode === 'bar' && points.map((p, i) => p.actual > 0 ? bar(p, i) : onSelectWeekday && (
+                <line key={p.date} className="dh-chart__bar" x1={cx(i) - barW / 2} x2={cx(i) + barW / 2}
+                  y1={bottom} y2={bottom} stroke={token.colorTextTertiary} strokeDasharray={p.dateCount ? undefined : '2 3'} />
+              ))}
+              <path
+                d={targetPath}
+                fill="none"
+                stroke={mode === 'trend' ? targetColor : token.colorTextSecondary}
+                strokeOpacity={mode === 'trend' ? 1 : 0.65}
+                strokeWidth={mode === 'trend' ? 3 : 1.5}
+                strokeLinecap={mode === 'trend' ? 'round' : undefined}
+                strokeLinejoin="round"
+              />
+              {mode === 'trend' && (
+                <>
+                  <path
+                    d={curve}
+                    fill="none"
+                    stroke={lineColor}
+                    strokeWidth={3.5}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {points.map(node)}
+                </>
+              )}
+            </g>
             {average !== null && (
               <>
                 <line x1={padLeft} x2={plotRight} y1={y(average)} y2={y(average)} stroke={token.colorTextSecondary} strokeOpacity={0.7} strokeWidth={1.5} strokeDasharray="6 4" />
                 <text x={onSelectWeekday ? plotRight : plotRight + 8} textAnchor={onSelectWeekday ? 'end' : 'start'}
                   y={y(average) + 4} className="dh-chart__average">{averageText}</text>
-              </>
-            )}
-            {mode === 'trend' && (
-              <>
-                <path
-                  d={curve}
-                  fill="none"
-                  stroke={lineColor}
-                  strokeWidth={3.5}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                {points.map(node)}
               </>
             )}
             {points.map(periodLabel)}
