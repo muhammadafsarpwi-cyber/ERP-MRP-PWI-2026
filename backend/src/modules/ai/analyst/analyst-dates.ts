@@ -46,9 +46,12 @@ function dayOf(raw: string, today: string): string | null {
 
 type Rule = [RegExp, (m: RegExpExecArray, today: string) => Period | null];
 const day = (from: string, label?: string): Period => ({ from, to: from, label });
-const NUMBER_WORDS: Record<string, number> = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, ten: 10, couple: 2 };
+const NUMBER_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6,
+  seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+};
 const count = (s: string) => NUMBER_WORDS[s] ?? Number(s);
-const COUNT = '(\\d{1,3}|two|three|four|five|six|seven|ten)';
+const COUNT = `(\\d{1,3}|${Object.keys(NUMBER_WORDS).join('|')})`;
 const LAST = '(?:last|past|previous|pichh?l[aey]|پچھل[اےی])';
 const THIS = '(?:this|current|is|اس)';
 
@@ -76,13 +79,15 @@ const RULES: Rule[] = [
   [/\byesterday(?:'?s)?\b|\blast (?:night|day)\b|\bkal\b|(?<![\u0620-\u06ff])کل(?!\s+(?:پیداوار|پروڈکشن|اسٹاک|سٹاک|مقدار|رقم|ارڈر|تعداد))(?![\u0620-\u06ff])/, (_, t) => day(addDays(t, -1), 'Yesterday')],
   [/\btoday(?:'?s)?\b|\baaj\b|(?<![\u0620-\u06ff])(?:آج|اج)(?![\u0620-\u06ff])/, (_, t) => day(t, 'Today')],
   [new RegExp(`\\b${COUNT}\\s+days?\\s+ago\\b`), (m, t) => day(addDays(t, -count(m[1])))],
-  [new RegExp(`${LAST}\\s+${COUNT}\\s+(days?|din|دن|weeks?|hafte|months?|mahine)`), (m, t) => {
+  [/\ball[\s-]+time\b/, (_, t) => ({ from: '1900-01-01', to: t, label: 'All time' })],
+  // Count the current calendar month through today, plus the preceding full months.
+  [new RegExp(`${L}(?:${LAST}\\s+)?${COUNT}\\s+(?:months?|mahine)${R}`), (m, t) => {
+    const n = count(m[1]);
+    return n < 1 ? null : { from: monthStart(t, 1 - n), to: t, label: `Last ${n} ${n === 1 ? 'month' : 'months'}` };
+  }],
+  [new RegExp(`${LAST}\\s+${COUNT}\\s+(days?|din|دن|weeks?|hafte)`), (m, t) => {
     const n = count(m[1]);
     if (n < 1) return null;
-    if (/^m/.test(m[2])) {
-      const start = addDays(shiftMonths(t, -n), 1);
-      return { from: start, to: t, label: `Last ${n} months` };
-    }
     const days = /^(?:w|h)/.test(m[2]) ? n * 7 : n;
     return { from: addDays(t, 1 - days), to: t, label: `Last ${n} ${/^(?:w|h)/.test(m[2]) ? 'weeks' : 'days'}` };
   }],
@@ -112,11 +117,6 @@ const RULES: Rule[] = [
   }],
 ];
 
-function shiftMonths(dayIso: string, by: number): string {
-  const start = monthStart(dayIso, by);
-  const [y, m] = start.split('-').map(Number);
-  return `${start.slice(0, 8)}${pad(Math.min(Number(dayIso.slice(8)), lastDay(y, m)))}`;
-}
 function quarterStart(t: string): string {
   return `${t.slice(0, 5)}${pad(Math.floor((Number(t.slice(5, 7)) - 1) / 3) * 3 + 1)}-01`;
 }
