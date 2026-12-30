@@ -39,8 +39,10 @@ function buildSeries(data: Trend, period: Period) {
   return Array.from(units).sort().flatMap(unit => {
     const first = daily ? 0 : buckets.findIndex(bucket => (bucket.values.get(unit) ?? 0) !== 0);
     if (first < 0) return [];
-    const points = buckets.slice(first).map(({ label, values }) => ({ label, value: values.get(unit) ?? 0 }));
-    return [{ unit, points }];
+    const points = buckets.slice(first)
+      .map(({ label, values }) => ({ label, value: values.get(unit) ?? 0 }))
+      .filter(({ value }) => !daily || value > 0);
+    return points.length ? [{ unit, points }] : [];
   });
 }
 
