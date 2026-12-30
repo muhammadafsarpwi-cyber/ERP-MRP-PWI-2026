@@ -5,6 +5,7 @@ import {
   normalizeFgrAvailableTemplate,
   renderWhatsAppTemplate,
   resolveWhatsAppTemplate,
+  type FgrReportFormat,
   type FgrPackKind,
   type FgrQtyKind,
 } from '../../utils/whatsappTemplateRenderer';
@@ -117,10 +118,12 @@ const joinByUnit = (parts: Array<{ unit: string; qty: number }>, fallback: strin
  */
 export function buildFgrAvailableDispatchWhatsApp(params: {
   rows: FgrRow[];
+  format?: FgrReportFormat;
   itemMasters?: Map<string, FgrItemMaster>;
   warehouse?: string;
   generatedBy?: string;
 }): string {
+  const format = params.format ?? 'detailed';
   const rows = params.rows.filter((r) => Math.round(Number(r.readyQty) || 0) > 0);
   const masterOf = (r: FgrRow) => r.itemMaster || params.itemMasters?.get(String(r.itemId)) || null;
   const clean = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
@@ -130,41 +133,81 @@ export function buildFgrAvailableDispatchWhatsApp(params: {
     packs: fgrLinePacks(r, masterOf(r)),
   });
 
-  // customer -> (SOC + packing style) group -> items, first-seen order.
-  const customers = new Map<string, { name: string; groups: Map<string, { header: string; items: FgrRow[] }> }>();
-  rows.forEach((r) => {
-    const custName = clean(r.customerName);
-    const custKey = r.isSafetyStock ? '__safety__' : custName.toUpperCase();
-    const cust = customers.get(custKey) || { name: custName, groups: new Map() };
-    const soc = clean(r.socNo) || 'Unassigned (Safety Stock)';
-    const style = clean(r.packingStyle) || 'Not recorded';
-    const groupKey = `${soc.toUpperCase()}__${style.toUpperCase()}`;
-    const group = cust.groups.get(groupKey) || { header: `• SOC #: ${soc} | Packing Style: ${style}`, items: [] };
-    group.items.push(r);
-    cust.groups.set(groupKey, group);
-    customers.set(custKey, cust);
-  });
-
   const lines: string[] = [];
-  let cIdx = 0;
-  customers.forEach((cust) => {
-    cIdx += 1;
-    if (lines.length > 0) lines.push('');
-    lines.push(`*Customer ${cIdx}: ${cust.name}*`);
-    cust.groups.forEach((group) => {
-      lines.push(group.header);
-      group.items.forEach((it, iIdx) => {
-        const l = lineOf(it);
-        const packs = l.packs.count > 0 ? `${formatNumber(l.packs.count, 2)} ${l.packs.unit} / ` : '';
-        // "1. 5 MM PVC 2P Outer Casing" then "   ▪ 6 Coils / 3,000 M".
-        // Weight is reported once, as Total Weight in the totals.
-        lines.push(`${iIdx + 1}. ${clean(it.itemName) || clean(it.itemCode)}`);
-        lines.push(`   ▪ ${packs}${formatNumber(it.readyQty, 2)} ${l.unit}`);
+  const computed = rows.map((r) => ({ row: r, ...lineOf(r) }));
+  if (format === 'detailed') {
+    // customer -> (SOC + packing style) group -> items, first-seen order.
+    const customers = new Map<string, { name: string; groups: Map<string, { header: string; items: FgrRow[] }> }>();
+    rows.forEach((r) => {
+      const custName = clean(r.customerName);
+      const custKey = r.isSafetyStock ? '__safety__' : custName.toUpperCase();
+      const cust = customers.get(custKey) || { name: custName, groups: new Map() };
+      const soc = clean(r.socNo) || 'Unassigned (Safety Stock)';
+      const style = clean(r.packingStyle) || 'Not recorded';
+      const groupKey = `${soc.toUpperCase()}__${style.toUpperCase()}`;
+      const group = cust.groups.get(groupKey) || { header: `• SOC #: ${soc} | Packing Style: ${style}`, items: [] };
+      group.items.push(r);
+      cust.groups.set(groupKey, group);
+      customers.set(custKey, cust);
+    });
+
+    let cIdx = 0;
+    customers.forEach((cust) => {
+      cIdx += 1;
+      if (lines.length > 0) lines.push('');
+      lines.push(`*Customer ${cIdx}: ${cust.name}*`);
+      cust.groups.forEach((group) => {
+        lines.push(group.header);
+        group.items.forEach((it, iIdx) => {
+          const l = lineOf(it);
+          const packs = l.packs.count > 0 ? `${formatNumber(l.packs.count, 2)} ${l.packs.unit} / ` : '';
+          // "1. 5 MM PVC 2P Outer Casing" then "   ▪ 6 Coils / 3,000 M".
+          // Weight is reported once, as Total Weight in the totals.
+          lines.push(`${iIdx + 1}. ${clean(it.itemName) || clean(it.itemCode)}`);
+          lines.push(`   ▪ ${packs}${formatNumber(it.readyQty, 2)} ${l.unit}`);
+        });
       });
     });
-  });
+  } else {
+    type Line = typeof computed[number];
+    const groupBy = (items: Line[], key: (line: Line) => string) => {
+      const groups = new Map<string, Line[]>();
+      for (const line of items) {
+        const id = key(line);
+        const group = groups.get(id);
+        if (group) group.push(line);
+        else groups.set(id, [line]);
+      }
+      return Array.from(groups.values());
+    };
+    const styleOf = (line: Line) => clean(line.row.packingStyle) || 'Not recorded';
+    const amount = (items: Line[]) => groupBy(items, l => JSON.stringify([l.unit, l.packs.unit]))
+      .map(group => {
+        const packs = joinByUnit(group.map(l => ({ unit: l.packs.unit, qty: l.packs.count })), '');
+        const qty = joinByUnit(group.map(l => ({ unit: l.unit, qty: Number(l.row.readyQty) })), '');
+        return [packs, qty].filter(Boolean).join(' / ');
+      }).join(' · ');
+    const sections = format === 'style' ? groupBy(computed, l => styleOf(l).toUpperCase()) : [computed];
+    sections.forEach(section => {
+      if (format === 'style') lines.push(`*Packing Style: ${styleOf(section[0])}*`);
+      const customers = groupBy(section, ({ row }) => row.isSafetyStock
+        ? '__safety__' : row.customerId || clean(row.customerName).toUpperCase());
+      customers.forEach((customer, index) => {
+        const first = customer[0].row;
+        const name = clean(first.customerName) || (first.isSafetyStock ? 'Safety Stock' : 'Unassigned');
+        lines.push(`*Customer ${index + 1}: ${name}*`);
+        const items = groupBy(customer, ({ row, unit, packs }) =>
+          JSON.stringify([row.itemId || clean(row.itemCode) || clean(row.itemName), unit, packs.unit]));
+        items.forEach((item, i) => {
+          const { row } = item[0];
+          lines.push(`${i + 1}. ${clean(row.itemName) || clean(row.itemCode)}`, `   ▪ ${amount(item)}`);
+        });
+        lines.push('');
+      });
+      if (format === 'style') lines.push(`*Style subtotal: ${amount(section)}*`, '');
+    });
+  }
 
-  const computed = rows.map((r) => ({ row: r, ...lineOf(r) }));
   const qtyUnits = new Set(computed.map((c) => c.unit.toUpperCase()));
   const qtyKind: FgrQtyKind =
     qtyUnits.size > 0 && Array.from(qtyUnits).every(isMeterUnit)
@@ -193,6 +236,7 @@ export function buildFgrAvailableDispatchWhatsApp(params: {
   const totalWeight = round2(computed.reduce((s, c) => s + c.weightKg, 0));
 
   const template = normalizeFgrAvailableTemplate(resolveWhatsAppTemplate('FGR_AVAILABLE_REPORT'), {
+    format,
     qty: qtyKind,
     pack: packKind,
   });
@@ -204,7 +248,7 @@ export function buildFgrAvailableDispatchWhatsApp(params: {
       warehouse: clean(String(params.warehouse || 'FG Dispatch Warehouse').replace(/\s*\((?:DIV-[^)]*)\)/gi, '')),
       date: dayjs().format('DD-MMM-YYYY'),
       time: dayjs().format('hh:mm A'),
-      items: lines.join('\n').trimStart() || 'No ready finished goods stock.',
+      items: lines.join('\n').trim() || 'No ready finished goods stock.',
       total_gross: totalQty,
       total_quantity: totalQty,
       total_cartons: totalPacks,

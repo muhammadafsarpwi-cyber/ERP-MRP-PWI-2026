@@ -46,8 +46,8 @@ import {
 import usePermission from '../../hooks/usePermission';
 import FgrAvailablePanel from './FgrAvailablePanel';
 import { splitFulfillmentOrders, fgrUnitOf, fgrPackUnitOf, filterFgrRows, type FgrRow } from './fulfillmentView.util';
-import { applyFgrItemMasters, buildFgrAvailableDispatchWhatsApp } from './fgrAvailableWhatsApp';
-import { buildWhatsAppShareUrl } from '../../utils/whatsappTemplateRenderer';
+import { applyFgrItemMasters } from './fgrAvailableWhatsApp';
+import FgrWhatsAppShare from './FgrWhatsAppShare';
 import { findDefaultOrderCommandDivision } from './orderCommandFilters.util';
 import {
   exportSalesAnalyticsExcel,
@@ -1875,26 +1875,6 @@ export const SalesAnalyticsDashboard: React.FC = () => {
     }
   })();
 
-  // FGR Available on WhatsApp: the rows on screen (search applied), copied and opened in WhatsApp.
-  const handleShareFgrWhatsApp = async () => {
-    const rows = filterFgrRows(fgrRows, fgrSearch);
-    if (rows.length === 0) {
-      message.warning('There is no ready FGR stock to share');
-      return;
-    }
-    const divisionText = isAllDivisions ? 'All Divisions' : activeDivision ? divisionLabel(activeDivision) : '';
-    const text = buildFgrAvailableDispatchWhatsApp({
-      rows,
-      warehouse: divisionText ? `FG Dispatch Warehouse · ${divisionText}` : 'FG Dispatch Warehouse',
-    });
-    try {
-      await navigator.clipboard.writeText(text);
-      message.success('FGR Available report copied to the clipboard');
-    } catch {
-      // Clipboard can be blocked; WhatsApp still opens with the full text.
-    }
-    window.open(buildWhatsAppShareUrl(text), '_blank', 'noopener,noreferrer');
-  };
 
   // ===================== ACTIVE TAB REPORT (Excel / PDF / Print View) =====================
   const reportDivisionText = isAllDivisions ? 'All Divisions' : activeDivision ? divisionLabel(activeDivision) : 'Division';
@@ -2187,15 +2167,8 @@ export const SalesAnalyticsDashboard: React.FC = () => {
         </Button>
       </Tooltip>
       {activeTab === 'fgr_available' && (
-        <Tooltip title="Copy the FGR Available report and open WhatsApp">
-          <Button
-            icon={<WhatsAppOutlined />}
-            onClick={() => void handleShareFgrWhatsApp()}
-            style={{ color: '#16a34a', borderColor: '#86efac' }}
-          >
-            WhatsApp
-          </Button>
-        </Tooltip>
+        <FgrWhatsAppShare rows={fgrRows} search={fgrSearch}
+          warehouse={`FG Dispatch Warehouse · ${reportDivisionText}`} />
       )}
       {isDispatchTab && (
         <Tooltip title="Share the dispatch summary on WhatsApp">
