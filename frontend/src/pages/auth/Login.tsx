@@ -10,7 +10,6 @@ import apiService, { API_BASE_URL } from '../../services/api';
 import { partySessionKey } from '../portal/PartyLedgerPortal';
 import { prefetchAllLookups } from '../../services/lookupsCache';
 import AuthError from '../../components/auth/AuthError';
-import { LoginProgress } from '../../components/auth/WorkspaceTransition';
 import CosmicStarfieldBackground from '../../components/auth/CosmicStarfieldBackground';
 import PasswordField from '../../components/auth/PasswordField';
 import ThemeToggle from '../../components/auth/ThemeToggle';
@@ -624,7 +623,6 @@ const Login: React.FC = () => {
 
 const LoginScreen: React.FC = () => {
   const [loading, setLoading] = useState(false);
-  const [verifiedDestination, setVerifiedDestination] = useState<string>();
   const [error, setError] = useState<string | null>(null);
   const [passkeySupport] = useState(getPasskeySupport);
   const [enrollments, setEnrollments] = useState<DeviceEnrollment[]>(getDeviceEnrollments);
@@ -686,15 +684,6 @@ const LoginScreen: React.FC = () => {
   useEffect(() => () => window.clearTimeout(previewTimer.current), []);
 
   const navigate = useNavigate();
-  useEffect(() => {
-    if (!verifiedDestination) return;
-    if (verifiedDestination === '/dashboard') {
-      navigate('/dashboard', { replace: true, state: { openingWorkspace: true } });
-      return;
-    }
-    const timer = window.setTimeout(() => navigate(verifiedDestination, { replace: true }), 500);
-    return () => window.clearTimeout(timer);
-  }, [navigate, verifiedDestination]);
   const location = useLocation();
   const from = (location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null)?.from;
   const [activate, setActivate] = useState(false);
@@ -748,7 +737,7 @@ const LoginScreen: React.FC = () => {
       'Manufacturing & Operations Platform | Pakistan Wire Industries (Pvt.) LTD.';
 
     if (redirecting) {
-      setVerifiedDestination(scanReturn ?? '/dashboard');
+      navigate(scanReturn ?? '/dashboard', { replace: true });
     } else if (process.env.NODE_ENV !== 'test') {
       // Pre-warm backend container and reflect real health status
       apiService
@@ -756,7 +745,7 @@ const LoginScreen: React.FC = () => {
         .then(() => setServerOnline(true))
         .catch(() => setServerOnline(false));
     }
-  }, [redirecting, scanReturn]);
+  }, [navigate, redirecting, scanReturn]);
 
   // A returning user only needs the password; refresh their name and photo quietly.
   useEffect(() => {
@@ -840,8 +829,6 @@ const LoginScreen: React.FC = () => {
         : null,
     );
 
-    void prefetchAllLookups(true);
-
     const userPerms: string[] = Array.isArray(activeUser?.permissions) ? activeUser.permissions : [];
     const fallbackRoute = getFirstPermittedRoute((code) => userPerms.includes(code));
     const path = from?.pathname;
@@ -850,10 +837,12 @@ const LoginScreen: React.FC = () => {
         ? path
         : fallbackRoute
     );
-    setVerifiedDestination(destination);
+    // Open the route immediately so widgets can load without a blocking workspace overlay.
+    navigate(destination, { replace: true });
+    void prefetchAllLookups(true);
   };
 
-  const busy = redirecting || loading || passkeyBusy !== null || Boolean(verifiedDestination);
+  const busy = redirecting || loading || passkeyBusy !== null;
   const onPasskeySignIn = async (enrollment?: DeviceEnrollment) => {
     if (busy) return;
     setPasskeyBusy(enrollment?.credentialId ?? ANY_PASSKEY);
@@ -900,7 +889,7 @@ const LoginScreen: React.FC = () => {
         sessionStorage.setItem(partySessionKey + '_until', String(Date.now() + 30 * 60_000));
         const destination = scanReturn || (redirect?.split('?')[0] === '/portal/ledger' ? redirect : '');
         const query = destination ? new URL(destination, window.location.origin).search : '';
-        setVerifiedDestination('/portal/ledger' + query);
+        navigate('/portal/ledger' + query, { replace: true });
         return;
       }
       const response = await apiService.post<PasskeySession>('/auth/login', {
@@ -997,7 +986,7 @@ const LoginScreen: React.FC = () => {
           <ClassicalMusicControl hideSettingsLink />
         </div>
 
-        <section className={`pwi-login-card${verifiedDestination ? ' is-verified' : ''}`} aria-labelledby="login-heading" data-testid="pwi-login-card">
+        <section className="pwi-login-card" aria-labelledby="login-heading" data-testid="pwi-login-card">
           <span className="pwi-login-card-beam" aria-hidden="true" />
           <header className="pwi-login-head" aria-live="polite">
             <div key={preview?.identifier ?? 'guest'} className="pwi-login-user">
@@ -1140,11 +1129,9 @@ const LoginScreen: React.FC = () => {
               htmlType="submit"
               block
               type="primary"
-              icon={busy && <LoginProgress complete={Boolean(verifiedDestination && verifiedDestination !== '/dashboard')} />}
-              aria-live="polite"
-              aria-busy={busy && !verifiedDestination}
+              aria-busy={busy}
             >
-              {verifiedDestination ? 'Signed in' : busy ? 'Signing in' : activate ? 'Save password and sign in' : 'Sign in'}
+              {activate ? 'Save password and sign in' : 'Sign in'}
             </Button>
 
             <PasskeyLoginButton
