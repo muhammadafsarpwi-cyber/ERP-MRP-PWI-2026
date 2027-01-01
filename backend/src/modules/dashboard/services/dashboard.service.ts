@@ -1,3 +1,6 @@
+import { canonical, physical, describeQuantity, packColumns, Packaging, paired, Paired, Quantities, StockQuantities } from './dashboard-quantities';
+import { productionLines, ProductionLine, productionPairs } from './dashboard-production-quantities';
+import { OrderQuantities, orderSummary, orderTotalsSql } from './dashboard-order-quantities';
 import { inventoryCardRows, isMainStore, type OpenPoBalance } from './dashboard-inventory.util';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -30,7 +33,6 @@ import {
   DashboardSalesOrderRow,
   DashboardTopCustomersResponse,
   dominantUnit,
-  lineCartons,
   normalizeDashboardQty,
 } from './dashboard-sales-top.util';
 import { loadStageDowntime, StageDowntime, StageDowntimeFilters } from './dashboard-downtime.util';
@@ -83,6 +85,7 @@ export interface ExecutiveKpis {
   dateFrom: string | null;
   dateTo: string | null;
   production: {
+    paired: ReturnType<typeof productionPairs>;
     actual: number;
     target: number;
     achievementPct: number;
@@ -91,6 +94,7 @@ export interface ExecutiveKpis {
     units: Record<string, { actual: number; target: number }>;
   };
   dispatch: {
+    paired: { dispatched: Paired; readyStock: Paired };
     dispatched: ExecutiveUnitTotals;
     /** Spoke cartons dispatched, at each item's pack size. */
     cartons: number;
@@ -114,6 +118,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** One department's output on one day, in one physical unit (GRS folded into PCS). */
 export interface ProductionTrendDepartment {
+  paired: ReturnType<typeof productionPairs>;
   departmentId: string;
   name: string;
   code: string | null;
@@ -125,15 +130,7 @@ export interface ProductionTrendDepartment {
 
 /** Folds a UOM code into its canonical unit: GRS / DOZ → PCS, KM → MTR. */
 export function normalizeExecutiveUom(code?: string | null): { unit: string; factor: number } {
-  const c = String(code ?? '').toUpperCase().trim();
-  if (['PCS', 'PC', 'EA', 'NOS', 'PIECE', 'PIECES'].includes(c)) return { unit: 'PCS', factor: 1 };
-  if (c === 'GRS' || c === 'GROSS') return { unit: 'PCS', factor: 144 };
-  if (c === 'DOZ' || c === 'DZ') return { unit: 'PCS', factor: 12 };
-  if (['MTR', 'M', 'METER', 'METRE', 'METERS', 'METRES'].includes(c)) return { unit: 'MTR', factor: 1 };
-  if (c === 'KM') return { unit: 'MTR', factor: 1000 };
-  if (c === 'COIL' || c === 'COILS') return { unit: 'COIL', factor: 1 };
-  if (c === 'KG' || c === 'KGS') return { unit: 'KG', factor: 1 };
-  return { unit: c || 'PCS', factor: 1 };
+  return canonical(code?.trim() || 'PCS');
 }
 
 export function executiveDivisionKind(code?: string | null, name?: string | null, hasDivision = true): ExecutiveKpis['divisionKind'] {
@@ -476,21 +473,24 @@ export class DashboardService {
     const [year, month] = asOf.split('-').map(Number);
     const dateFrom = new Date(Date.UTC(year, Math.floor((month - 1) / 3) * 3 - 21, 1)).toISOString().slice(0, 10);
     const { dispFrom, values } = this.dispatchSource(companyId, { ...filters, dateFrom, dateTo: asOf });
-    const rows: { day: string; uom: string; quantity: string }[] = await this.salesOrderRepo.manager.query(
+    const rows: Array<Packaging & { day: string; uom: string; quantity: string }> = await this.salesOrderRepo.manager.query(
       `SELECT TO_CHAR(COALESCE(sd.delivery_date, sd.created_at::date), 'YYYY-MM-DD') AS day,
-              UPPER(COALESCE(u.code, su.code, bu.code, 'GRS')) AS uom, SUM(sdl.quantity) AS quantity
+              UPPER(COALESCE(u.code, su.code, bu.code, 'GRS')) AS uom, SUM(sdl.quantity) AS quantity,
+              ${packColumns('i')}
        ${dispFrom}
-       GROUP BY 1, 2 ORDER BY 1, 2`,
+       GROUP BY 1, 2, i.id ORDER BY 1, 2`,
       values,
     );
     const totals = new Map<string, ExecutiveUnitTotals>();
+    const pairs = new Map<string, Quantities>();
     for (const row of rows) {
       const { unit, factor } = normalizeExecutiveUom(row.uom);
       const units = totals.get(row.day) ?? {};
       units[unit] = (units[unit] ?? 0) + Number(row.quantity) * factor;
+      pairs.set(row.day, (pairs.get(row.day) ?? new Quantities()).add(row.quantity, row.uom, row));
       totals.set(row.day, units);
     }
-    return { asOf, days: Array.from(totals, ([day, units]) => ({ day, units })) };
+    return { asOf, days: Array.from(totals, ([day, units]) => ({ day, units, paired: pairs.get(day)!.result() })) };
   }
 
   /**
@@ -520,8 +520,8 @@ export class DashboardService {
       divisionCode: division?.divisionCode ?? null,
       dateFrom: dateFrom ?? null,
       dateTo: dateTo ?? null,
-      production: { actual: 0, target: 0, achievementPct: 0, entries: 0, itemsProduced: 0, units: {} },
-      dispatch: { dispatched: {}, cartons: 0, readyStock: {}, fulfillmentPct: 0, customers: 0, shipments: 0 },
+      production: { paired: productionPairs(), actual: 0, target: 0, achievementPct: 0, entries: 0, itemsProduced: 0, units: {} },
+      dispatch: { paired: { dispatched: paired(0), readyStock: paired(0) }, dispatched: {}, cartons: 0, readyStock: {}, fulfillmentPct: 0, customers: 0, shipments: 0 },
       maintenance: { created: 0, closed: 0, open: 0, completionPct: 0 },
       lowStock: {
         items: 0,
@@ -555,6 +555,7 @@ export class DashboardService {
       FROM production_entries pe
       INNER JOIN departments dep ON dep.id = pe.department_id AND dep.is_active = true AND dep.status = 'ACTIVE'
       LEFT JOIN uoms u ON u.id = pe.uom_id
+      LEFT JOIN items pi ON pi.id = pe.item_id
       WHERE ${prodWhere}`;
 
     // ── 2. Dispatch (period) and ready FG stock (now) ──
@@ -612,14 +613,16 @@ export class DashboardService {
         .addSelect(`COUNT(DISTINCT ib.item_id) FILTER (WHERE i.priority_tier = '${tier}' AND ib.on_hand <= 0)`, `${tier}_out`);
     }
 
-    type UomRow = { uom: string | null; actual?: string; target?: string; qty?: string };
+    type UomRow = Packaging & { uom: string | null; actual?: string; target?: string; qty?: string };
     const [prodRows, prodTotals, dispRows, dispCounts, fgRows, mntRow, poRow, lowRow] = await Promise.all([
       manager.query(
         // Packing logs one shift target on every part entry, so it counts once per
         // shift, the same rule as the production trend. Other targets are per machine.
-        `SELECT uom, COALESCE(SUM(actual), 0) AS actual, COALESCE(SUM(target), 0) AS target
+        `SELECT uom, COALESCE(SUM(actual), 0) AS actual, COALESCE(SUM(target), 0) AS target,
+                 JSON_AGG(pair_lines) AS "pairLines"
          FROM (
            SELECT UPPER(COALESCE(u.code, dep.reporting_uom, 'PCS')) AS uom,
+                  ${productionLines('pi', 'u', 'dep')} AS pair_lines,
                   SUM(COALESCE(pe.actual_quantity, 0)) AS actual,
                   CASE WHEN dep.name ILIKE '%pack%'
                     THEN MAX(COALESCE(pe.target_quantity, 0))
@@ -630,7 +633,7 @@ export class DashboardService {
          ) shift_output
          GROUP BY uom`,
         prod.values,
-      ) as Promise<UomRow[]>,
+      ) as Promise<Array<UomRow & { pairLines: ProductionLine[][] }>>,
       manager.query(
         `SELECT COUNT(*) AS entries, COUNT(DISTINCT pe.item_id) AS items,
                 COALESCE(SUM(pe.actual_quantity), 0) AS actual
@@ -639,18 +642,18 @@ export class DashboardService {
       ) as Promise<Array<{ entries: string; items: string; actual: string }>>,
       manager.query(
         `SELECT UPPER(COALESCE(u.code, su.code, bu.code, 'GRS')) AS uom, COALESCE(SUM(sdl.quantity), 0) AS qty,
-                i.packaging_size::float AS packaging_size, i.packaging_unit
+                ${packColumns('i')}
          ${dispFrom}
-         GROUP BY 1, i.packaging_size, i.packaging_unit`,
+          GROUP BY 1, i.id`,
         dispatchParams,
-      ) as Promise<Array<UomRow & { packaging_size: number | null; packaging_unit: string | null }>>,
+      ) as Promise<UomRow[]>,
       manager.query(
         `SELECT COUNT(DISTINCT sd.customer_id) AS customers, COUNT(DISTINCT sd.id) AS shipments
          ${dispFrom}`,
         dispatchParams,
       ) as Promise<Array<{ customers: string; shipments: string }>>,
       manager.query(
-        `SELECT UPPER(COALESCE(u.code, bu.code, 'PCS')) AS uom, i.item_code AS "itemCode", i.name AS "itemName",
+        `SELECT UPPER(COALESCE(u.code, bu.code, 'PCS')) AS uom, ${packColumns('i')}, i.name AS "itemName",
                 COALESCE(SUM(ib.on_hand), 0) AS qty
          FROM inventory_balances ib
          INNER JOIN warehouses w ON w.id = ib.warehouse_id
@@ -658,7 +661,7 @@ export class DashboardService {
          LEFT JOIN uoms u ON u.id = ib.uom_id
          LEFT JOIN uoms bu ON bu.id = i.base_uom_id
          WHERE ${fgWhere}
-         GROUP BY 1, 2, 3`,
+          GROUP BY 1, i.id`,
         fg.values,
       ) as Promise<Array<UomRow & { itemCode: string | null; itemName: string | null }>>,
       manager.query(
@@ -698,16 +701,17 @@ export class DashboardService {
     const prodTarget = prodRows.reduce((sum, r) => sum + num(r.target), 0);
 
     const dispatched: ExecutiveUnitTotals = {};
-    let cartons = 0;
+    const dispatchPairs = new Quantities();
+    const stockPairs = new Quantities();
     for (const r of dispRows) {
       addUnits(dispatched, r.uom, num(r.qty));
-      const { quantity, unit } = normalizeDashboardQty(r.qty, r.uom);
-      cartons += lineCartons(r, quantity, unit);
+      dispatchPairs.add(r.qty, r.uom, r);
     }
     const readyStock: ExecutiveUnitTotals = {};
     for (const r of fgRows) {
       if (isLooseNippleItem(r.itemCode, r.itemName)) continue;
       addUnits(readyStock, r.uom, num(r.qty));
+      stockPairs.add(r.qty, r.uom, r);
     }
     const dispatchedSum = Object.values(dispatched).reduce((s, v) => s + v, 0);
     const readySum = Object.values(readyStock).reduce((s, v) => s + v, 0);
@@ -720,6 +724,7 @@ export class DashboardService {
     return {
       ...empty,
       production: {
+        paired: productionPairs(prodRows.flatMap(r => r.pairLines?.flat() ?? [])),
         actual: round2(prodActual),
         target: round2(prodTarget),
         achievementPct: pct(prodActual, prodTarget),
@@ -729,7 +734,8 @@ export class DashboardService {
       },
       dispatch: {
         dispatched,
-        cartons: Math.round(cartons),
+        paired: { dispatched: dispatchPairs.result(), readyStock: stockPairs.result() },
+        cartons: Math.round(dispatchPairs.result().cartons ?? 0),
         readyStock,
         fulfillmentPct: pct(dispatchedSum, dispatchedSum + readySum),
         customers: num(dispCounts[0]?.customers),
@@ -788,8 +794,8 @@ export class DashboardService {
     /**
      * This endpoint is an AGGREGATE, not a list. It used to hydrate every
      * matching production entry (four joined relations) and reduce it in JS —
-     * an unbounded full scan that grew with company history. Both queries below
-     * push the same work into SQL: one totals row, one GROUP BY department.
+     * an unbounded full scan that grew with company history. The queries below
+     * push the same work into SQL: totals, department statistics and item/shift groups.
      */
     const applyScope = <T extends ObjectLiteral>(qb: SelectQueryBuilder<T>): SelectQueryBuilder<T> => {
       qb.innerJoin(Department, 'depScope', "depScope.id = pe.department_id AND depScope.is_active = true AND depScope.status = 'ACTIVE'")
@@ -845,7 +851,7 @@ export class DashboardService {
     const weightedAverage = (weight: string, quantity: string) =>
       `SUM(${quantity} * ${weight}) FILTER (WHERE ${weight} > 0) / NULLIF(SUM(${quantity}) FILTER (WHERE ${weight} > 0), 0)`;
 
-    const deptRows = await applyScope(this.entryRepo.createQueryBuilder('pe'))
+    const deptQuery = applyScope(this.entryRepo.createQueryBuilder('pe'))
       .select('pe.department_id', 'departmentId')
       .addSelect('dep.name', 'departmentName')
       .addSelect('dep.division_id', 'divisionId')
@@ -883,7 +889,19 @@ export class DashboardService {
       .leftJoin(Department, 'dep', 'dep.id = pe.department_id')
       .leftJoin(Item, 'it', 'it.id = pe.item_id')
       .leftJoin(Uom, 'uDep', 'uDep.id = pe.uom_id')
-      .groupBy('pe.department_id')
+      .groupBy('pe.department_id');
+    const itemGroups = await deptQuery.clone()
+      .select('pe.department_id', 'departmentId')
+      .addSelect(productionLines('it', '"uDep"', 'dep', true), 'line')
+      .addGroupBy('dep.id, it.id, "uDep".id, pe.entry_date, pe.shift_id')
+      .getRawMany<{ departmentId: string; line: ProductionLine }>();
+    const linesByDepartment = new Map<string, ProductionLine[]>();
+    for (const { departmentId, line } of itemGroups) {
+      const lines = linesByDepartment.get(departmentId) ?? [];
+      lines.push(line);
+      linesByDepartment.set(departmentId, lines);
+    }
+    const deptRows = await deptQuery
       .addGroupBy('dep.name')
       .addGroupBy('dep.division_id')
       .addGroupBy('dep.reporting_uom')
@@ -891,6 +909,7 @@ export class DashboardService {
       .addGroupBy('dep.enable_conversion_bridge')
       .orderBy('dep.name', 'ASC')
       .getRawMany<{
+        pairLines?: ProductionLine[];
         departmentId: string;
         departmentName: string | null;
         divisionId: string | null;
@@ -984,6 +1003,7 @@ export class DashboardService {
     let spokePackingAcc: (typeof deptRows)[number] | null = null;
 
     for (const r of deptRows) {
+      r.pairLines = linesByDepartment.get(r.departmentId) ?? [];
       const nameLower = (r.departmentName || '').trim().toLowerCase();
       const isSpokePack =
         r.departmentId === SPOKE_PACKING_ID ||
@@ -1013,6 +1033,7 @@ export class DashboardService {
             num(spokePackingAcc.avgWeightPerPiece), num(spokePackingAcc.actualQuantity),
             num(r.avgWeightPerPiece), num(r.actualQuantity),
           );
+          spokePackingAcc.pairLines = [...(spokePackingAcc.pairLines ?? []), ...(r.pairLines ?? [])];
           spokePackingAcc.entryCount = String(Number(spokePackingAcc.entryCount || 0) + Number(r.entryCount || 0));
           spokePackingAcc.targetQuantity = String(Number(spokePackingAcc.targetQuantity || 0) + Number(r.targetQuantity || 0));
           spokePackingAcc.actualQuantity = String(Number(spokePackingAcc.actualQuantity || 0) + Number(r.actualQuantity || 0));
@@ -1028,48 +1049,8 @@ export class DashboardService {
     }
 
     if (spokePackingAcc) {
-      // Authoritative Packing Shift Target Calculation
-      // Packing has no individual machines; work is organized by daily shift.
-      // If a day has 4 entries (for 4 parts), the shift target is applied ONCE for that day,
-      // NOT duplicated 4 times!
-      // In the database: entries are in PCS (1 Gross = 144 PCS).
-      // Frontend resolveDynamicUnits expects PCS and converts to GRS (/ 144) for primary display
-      // and displays PCS as secondary (e.g. 25,751 GRS / 3,708,075 PCS).
-      try {
-        const packingDailyTargetRes = await this.entryRepo.query(`
-          SELECT pe.entry_date,
-                 MAX(COALESCE(pe.target_quantity, 0)) AS "dayTargetPcs",
-                 MAX(COALESCE(pe.overtime_hours, 0)) AS "maxOt"
-          FROM production_entries pe
-          JOIN departments dep ON dep.id = pe.department_id
-          WHERE (pe.company_id = $1 OR pe.company_id IS NULL)
-            AND pe.is_active = true
-            AND (pe.department_id = 'd3000000-0000-0000-0000-000000000008' OR dep.name ILIKE '%spoke pack%' OR dep.name ILIKE '%hand pack%')
-            AND ($2::date IS NULL OR pe.entry_date >= $2)
-            AND ($3::date IS NULL OR pe.entry_date <= $3)
-          GROUP BY pe.entry_date
-        `, [companyId, filters?.dateFrom || null, filters?.dateTo || null]);
-
-        if (packingDailyTargetRes && packingDailyTargetRes.length > 0) {
-          let calculatedPackingTargetPcs = 0;
-          for (const row of packingDailyTargetRes) {
-            const loggedDayTargetPcs = Number(row.dayTargetPcs || 0);
-            if (loggedDayTargetPcs > 0) {
-              // Take the day's single target once (not multiplied across part entries)
-              calculatedPackingTargetPcs += loggedDayTargetPcs;
-            } else {
-              // Standard baseline fallback: 1,250 GRS (180,000 PCS) + OT scaling
-              const ot = Number(row.maxOt || 0);
-              const baselineDayTargetPcs = (1250 + (ot * 156.25)) * 144;
-              calculatedPackingTargetPcs += baselineDayTargetPcs;
-            }
-          }
-          spokePackingAcc.targetQuantity = String(Math.round(calculatedPackingTargetPcs * 10) / 10);
-        }
-      } catch {
-        // Fallback gracefully to existing targetQuantity if query fails
-      }
-
+      // Use the same scoped entries for the daily target and its packaging equivalents.
+      spokePackingAcc.targetQuantity = String(productionPairs(spokePackingAcc.pairLines, true).target.pcs);
       normalizedDeptRows.push(spokePackingAcc);
     }
 
@@ -1292,21 +1273,18 @@ export class DashboardService {
       combinedRows.map((r) => {
         const targetQuantity = num(r.targetQuantity);
         const actualQuantity = num(r.actualQuantity);
-        const rawScrap = num(r.scrapQuantity);
-        const rawProcScrap = num(r.processScrapKg);
-        const deptLower = (r.departmentName ?? '').toLowerCase();
-        const isNoCuttingDept = deptLower.includes('pack') || deptLower.includes('plat');
-        // Packing and Plating departments have NO process cutting scrap — all scrap is Product Rejection (Part Reject)
-        const scrapQuantity = isNoCuttingDept ? rawScrap + rawProcScrap : rawScrap;
-        const processScrapKg = isNoCuttingDept ? 0 : rawProcScrap;
-        const repUom = ((r as any).reportingUom || (r as any).reporting_uom || 'PCS').toUpperCase();
-        const isWeightBased = repUom === 'KG';
-        const productRejectionPieces = isWeightBased ? 0 : scrapQuantity;
-        const productRejectionKg = isWeightBased
-          ? scrapQuantity
-          : round2(scrapQuantity * (num(r.rejectedWeightPerPiece) || num(r.avgWeightPerPiece) || 0.008));
-        const processCuttingScrap = isNoCuttingDept || isWeightBased ? 0 : rawProcScrap;
-        const totalScrapKg = isWeightBased ? scrapQuantity : round2(processCuttingScrap + productRejectionKg);
+        const scrapQuantity = num(r.scrapQuantity);
+        const processScrapKg = num(r.processScrapKg);
+        const quantities = productionPairs(r.pairLines, true);
+        if (/raw material/i.test(r.departmentName ?? '')) {
+          quantities.actual = paired(actualQuantity, 'KG');
+          quantities.target = paired(targetQuantity, 'KG');
+          quantities.rejectedQty = paired(scrapQuantity, 'KG');
+          quantities.productRejectionKg = quantities.totalScrapKg = scrapQuantity;
+        }
+        const productRejectionPieces = quantities.rejectedQty.pcs;
+        const { productRejectionKg, totalScrapKg } = quantities;
+        const processCuttingScrap = processScrapKg;
 
         return {
           departmentId: r.departmentId,
@@ -1326,8 +1304,10 @@ export class DashboardService {
           targetQuantity,
           actualQuantity,
           scrapQuantity,
+          paired: quantities,
+          rejectedQty: scrapQuantity,
           processScrapKg,
-          productRejection: productRejectionPieces,
+          productRejection: scrapQuantity,
           productRejectionPieces,
           productRejectionKg,
           processCuttingScrap,
@@ -1346,9 +1326,6 @@ export class DashboardService {
       (d) => d.departmentName,
     );
 
-    const totalProductRejectionKg = round2(
-      departments.reduce((acc, d: any) => acc + (d.productRejectionKg || 0), 0)
-    );
 
     // Target and actual per physical unit. Pieces, metres and kilograms are
     // never added together. Raw Material receipts are not production output.
@@ -1371,10 +1348,15 @@ export class DashboardService {
       byUom[uom] = row;
     }
 
+    const productionTotals = productionPairs(normalizedDeptRows.flatMap(r =>
+      /raw material/i.test(r.departmentName ?? '') ? [] : r.pairLines ?? []), true);
     return {
       dateRange: { dateFrom: filters?.dateFrom ?? null, dateTo: filters?.dateTo ?? null },
       totalEntries: num(totals?.entryCount),
       summary: {
+        paired: productionTotals,
+        rejectedQty: productionTotals.rejectedQty,
+        processScrapKg: productionTotals.processScrapKg,
         totalTarget: round4(
           normalizedDeptRows.length > 0
             ? normalizedDeptRows.reduce((acc, d) => acc + num(d.targetQuantity), 0)
@@ -1383,8 +1365,8 @@ export class DashboardService {
         totalActual: round4(totalActual),
         totalScrap: round4(totalScrap),
         productRejection: round4(totalScrap),
-        productRejectionPieces: round4(totalScrap),
-        productRejectionKg: totalProductRejectionKg,
+        productRejectionPieces: productionTotals.rejectedQty.pcs,
+        productRejectionKg: productionTotals.productRejectionKg,
         processCuttingScrap: round4(totalProcessScrap),
         byUom,
         totalRunningHours: round2(totalRunningHours),
@@ -1477,6 +1459,7 @@ export class DashboardService {
       return rmEntries.map((e: any) => ({
         date: e.date,
         entryCount: parseInt(e.entryCount, 10),
+        paired: { ...productionPairs(), actual: paired(e.actual, 'KG'), target: paired(e.target, 'KG') },
         targetQuantity: Math.round(Number(e.target) * 10) / 10,
         actualQuantity: Math.round(Number(e.actual) * 10) / 10,
         scrapQuantity: 0,
@@ -1547,6 +1530,7 @@ export class DashboardService {
           depTrend.name AS department_name,
           depTrend.department_code,
           pe.shift_id,
+          ${productionLines('itm', 'uTrend', 'depTrend')} AS pair_lines,
           -- Physical unit class: quantities are stored in each entry's own UOM,
           -- so the trend keeps PCS / M / KG apart instead of adding meters to pieces.
           CASE
@@ -1564,11 +1548,6 @@ export class DashboardService {
               SUM(COALESCE(pe.target_quantity, 0) * CASE WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('GRS','GROSS') THEN 144 ELSE 1 END)
           END AS target_qty,
           SUM(COALESCE(pe.actual_quantity, 0) * CASE WHEN UPPER(TRIM(COALESCE(uTrend.code, ''))) IN ('GRS','GROSS') THEN 144 ELSE 1 END) AS actual_qty,
-          SUM(COALESCE(pe.scrap_quantity, 0)) AS scrap_qty_pcs,
-          SUM(
-            COALESCE(pe.process_scrap_kg, 0) + 
-            (COALESCE(pe.scrap_quantity, 0) * COALESCE(itm.weight_per_piece, CASE WHEN itm.pieces_per_kg > 0 THEN 1.0 / itm.pieces_per_kg ELSE 0.008 END))
-          ) AS scrap_weight_kg,
           COUNT(*) AS entry_count,
           SUM(COALESCE(pe.running_hours, 0)) AS running_hours,
           SUM(COALESCE(pe.downtime_hours, 0)) AS downtime_hours
@@ -1586,10 +1565,12 @@ export class DashboardService {
       daily_departments AS (
         SELECT entry_date, JSON_AGG(JSON_BUILD_OBJECT(
           'departmentId', department_id, 'name', department_name, 'code', department_code, 'unit', uom_class,
+            'pairLines', pair_lines,
           'target', target_qty, 'actual', actual_qty, 'entries', entry_count
         )) AS departments
         FROM (
           SELECT entry_date, department_id, department_name, department_code, uom_class,
+                 JSON_AGG(pair_lines) AS pair_lines,
             ROUND(SUM(target_qty)::numeric, 2) AS target_qty,
             ROUND(SUM(actual_qty)::numeric, 2) AS actual_qty,
             SUM(entry_count) AS entry_count
@@ -1605,9 +1586,6 @@ export class DashboardService {
         SUM(entry_count) AS "entryCount",
         COALESCE(SUM(target_qty), 0) AS target,
         COALESCE(SUM(actual_qty), 0) AS actual,
-        COALESCE(SUM(scrap_qty_pcs), 0) AS scrap,
-        COALESCE(SUM(scrap_qty_pcs), 0) AS "scrapPieces",
-        COALESCE(SUM(scrap_weight_kg), 0) AS "scrapKg",
         COALESCE(SUM(running_hours), 0) AS "runningHours",
         COALESCE(SUM(downtime_hours), 0) AS "downtimeHours",
         COALESCE(SUM(CASE WHEN uom_class = 'PCS' THEN target_qty END), 0) AS "targetPcs",
@@ -1623,25 +1601,34 @@ export class DashboardService {
 
     const entries = await this.entryRepo.query(sql, params);
 
-    return entries.map((e: any) => ({
-      date: e.date,
-      entryCount: parseInt(e.entryCount, 10),
-      targetQuantity: Math.round(Number(e.target) * 100) / 100,
-      actualQuantity: Math.round(Number(e.actual) * 100) / 100,
-      scrapQuantity: Math.round(Number(e.scrap) * 100) / 100,
-      scrapPieces: Math.round(Number(e.scrapPieces ?? e.scrap) * 100) / 100,
-      scrapKg: Math.round(Number(e.scrapKg || 0) * 100) / 100,
-      runningHours: Math.round(Number(e.runningHours) * 100) / 100,
-      downtimeHours: Math.round(Number(e.downtimeHours) * 100) / 100,
-      achievementPercentage: Number(e.target) > 0 ? Math.round((Number(e.actual) / Number(e.target)) * 100 * 100) / 100 : 0,
-      // Per physical unit (GRS folded into PCS) — the dashboard plots one unit only.
-      byUom: {
-        PCS: { target: Math.round(Number(e.targetPcs || 0) * 100) / 100, actual: Math.round(Number(e.actualPcs || 0) * 100) / 100 },
-        M: { target: Math.round(Number(e.targetM || 0) * 100) / 100, actual: Math.round(Number(e.actualM || 0) * 100) / 100 },
-        KG: { target: Math.round(Number(e.targetKg || 0) * 100) / 100, actual: Math.round(Number(e.actualKg || 0) * 100) / 100 },
-      },
-      byDepartment: (e.departments ?? []) as ProductionTrendDepartment[],
-    }));
+    return entries.map((e: any) => {
+      type TrendRow = Omit<ProductionTrendDepartment, 'paired'> & { pairLines: ProductionLine[][] };
+      const rows: TrendRow[] = e.departments ?? [];
+      const quantities = productionPairs(rows.flatMap(d => d.pairLines.flat()));
+      return {
+        date: e.date,
+        entryCount: parseInt(e.entryCount, 10),
+        targetQuantity: Math.round(Number(e.target) * 100) / 100,
+        actualQuantity: Math.round(Number(e.actual) * 100) / 100,
+        paired: quantities,
+        scrapQuantity: quantities.rejectedQty.pcs,
+        scrapPieces: quantities.rejectedQty.pcs,
+        scrapKg: quantities.totalScrapKg,
+        processScrapKg: quantities.processScrapKg,
+        runningHours: Math.round(Number(e.runningHours) * 100) / 100,
+        downtimeHours: Math.round(Number(e.downtimeHours) * 100) / 100,
+        achievementPercentage: Number(e.target) > 0 ? Math.round((Number(e.actual) / Number(e.target)) * 100 * 100) / 100 : 0,
+        // Per physical unit (GRS folded into PCS) — the dashboard plots one unit only.
+        byUom: {
+          PCS: { target: Math.round(Number(e.targetPcs || 0) * 100) / 100, actual: Math.round(Number(e.actualPcs || 0) * 100) / 100 },
+          M: { target: Math.round(Number(e.targetM || 0) * 100) / 100, actual: Math.round(Number(e.actualM || 0) * 100) / 100 },
+          KG: { target: Math.round(Number(e.targetKg || 0) * 100) / 100, actual: Math.round(Number(e.actualKg || 0) * 100) / 100 },
+        },
+        byDepartment: rows.map(({ pairLines, ...department }) => ({
+          ...department, paired: productionPairs(pairLines.flat()),
+        })),
+      };
+    });
   }
 
   async getMachinePerformance(companyId: string, filters?: DashboardFilters) {
@@ -1670,6 +1657,8 @@ export class DashboardService {
       .createQueryBuilder('pe')
       .innerJoin(Department, 'depPerf', "depPerf.id = pe.department_id AND depPerf.is_active = true AND depPerf.status = 'ACTIVE'")
       .leftJoin(Machine, 'm', 'm.id = pe.machine_id')
+      .leftJoin(Item, 'mi', 'mi.id = pe.item_id')
+      .leftJoin(Uom, 'mu', 'mu.id = pe.uom_id')
       .select('COALESCE(pe.machine_id::text, m.id::text)', 'machineId')
       .addSelect('COALESCE(m.machine_code, pe.machine_no)', 'machineCode')
       .addSelect('pe.machine_no', 'machineNo')
@@ -1694,6 +1683,22 @@ export class DashboardService {
       .addGroupBy('COALESCE(m.machine_code, pe.machine_no)')
       .addGroupBy('pe.machine_no')
       .orderBy('COALESCE(m.machine_code, pe.machine_no)', 'ASC');
+    const machineItems = await entryQb.clone()
+      .select('COALESCE(pe.machine_id::text, m.id::text)', 'machineId')
+      .addSelect('COALESCE(m.machine_code, pe.machine_no)', 'machineCode')
+      .addSelect('pe.machine_no', 'machineNo')
+      .addSelect(productionLines('mi', 'mu', '"depPerf"', true), 'line')
+      .addGroupBy('"depPerf".id, pe.department_id, mi.id, mu.id, pe.entry_date, pe.shift_id')
+      .getRawMany();
+    const machineKey = (row: { machineId: string; machineCode: string; machineNo: string }) =>
+      JSON.stringify([row.machineId, row.machineCode, row.machineNo]);
+    const linesByMachine = new Map<string, ProductionLine[]>();
+    for (const row of machineItems) {
+      const key = machineKey(row);
+      const lines = linesByMachine.get(key) ?? [];
+      lines.push(row.line);
+      linesByMachine.set(key, lines);
+    }
     const performance = await entryQb.getRawMany();
 
     const normalizeKey = (k?: string | null) => (k || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -1701,6 +1706,7 @@ export class DashboardService {
     const perfMap = new Map<string, any>();
     for (const p of performance) {
       const perfObj = {
+        paired: productionPairs(linesByMachine.get(machineKey(p))),
         machineNo: p.machineCode || p.machineNo,
         entryCount: parseInt(p.entryCount, 10),
         targetQuantity: Math.round(Number(p.target) * 100) / 100,
@@ -1724,14 +1730,13 @@ export class DashboardService {
     }
 
     return machines.map(m => {
-      const deptLower = (m.department?.name || '').toLowerCase();
-      const isNoCuttingDept = deptLower.includes('pack') || deptLower.includes('plat');
       const perf =
         (m.id && perfMap.get(m.id.toLowerCase())) ||
         (m.machineCode && perfMap.get(m.machineCode.toLowerCase().trim())) ||
         (m.machineCode && perfMap.get(normalizeKey(m.machineCode))) ||
         (m.machineNumber && perfMap.get(m.machineNumber.toLowerCase().trim())) ||
         (m.name && perfMap.get(m.name.toLowerCase().trim())) || {
+          paired: productionPairs(),
           machineNo: m.machineCode,
           entryCount: 0,
           targetQuantity: 0,
@@ -1743,10 +1748,6 @@ export class DashboardService {
           avgAchievement: 0,
         };
 
-      // In packing and plating departments, all scrap is Part Reject with zero cutting scrap
-      const scrapQuantity = isNoCuttingDept ? Math.round((perf.scrapQuantity + perf.processScrapKg) * 100) / 100 : perf.scrapQuantity;
-      const processScrapKg = isNoCuttingDept ? 0 : perf.processScrapKg;
-
       return {
         id: m.id,
         machineCode: m.machineCode,
@@ -1755,8 +1756,7 @@ export class DashboardService {
         status: m.status,
         criticality: m.criticality,
         ...perf,
-        scrapQuantity,
-        processScrapKg,
+        rejectedQty: perf.scrapQuantity,
       };
     });
   }
@@ -1768,6 +1768,7 @@ export class DashboardService {
       .leftJoinAndSelect('i.baseUom', 'baseUom')
       .select([
         'i.id', 'i.itemCode', 'i.name', 'i.itemType', 'i.status',
+        'i.packagingType', 'i.packagingUnit', 'i.packagingSize',
         'i.isManufacturable', 'i.isPurchasable', 'i.isSellable',
         'i.costPrice', 'i.sellingPrice',
         'i.minimumStockLevel', 'i.maximumStockLevel', 'i.reorderLevel',
@@ -1793,7 +1794,9 @@ export class DashboardService {
     const stockBalancesQb = this.inventoryBalanceRepo
       .createQueryBuilder('ib')
       .leftJoin('ib.warehouse', 'w')
+      .leftJoin('ib.uom', 'stockUom')
       .select('ib."item_id"', 'itemId')
+      .addSelect('JSON_AGG(JSON_BUILD_ARRAY("stockUom".code, ib.on_hand, ib.reserved, ib.available))', 'lines')
       .addSelect('SUM(ib.on_hand)', 'onHand')
       .addSelect('SUM(ib.reserved)', 'reserved')
       .addSelect('SUM(ib.available)', 'available')
@@ -1812,6 +1815,7 @@ export class DashboardService {
     const stockMap = new Map<string, any>();
     for (const s of stockBalances) {
       stockMap.set(s.itemId, {
+        lines: s.lines,
         onHand: Math.round(Number(s.onHand) * 100) / 100,
         reserved: Math.round(Number(s.reserved) * 100) / 100,
         available: Math.round(Number(s.available) * 100) / 100,
@@ -1846,6 +1850,11 @@ export class DashboardService {
         warehouseName: null,
         warehouseCode: null,
       };
+      const { lines, ...balance } = stock;
+      const quantities = new StockQuantities();
+      for (const [code, onHand, reserved, available] of lines ?? []) {
+        quantities.add({ onHand, reserved, available }, code, item);
+      }
       return {
         id: item.id,
         itemCode: item.itemCode,
@@ -1865,7 +1874,7 @@ export class DashboardService {
         reorderLevel: item.reorderLevel,
         warehouseName: stock.warehouseName ?? null,
         warehouseCode: stock.warehouseCode ?? null,
-        stock,
+        stock: { ...balance, paired: quantities.result() },
         production: prodMap.get(item.id) ?? { entryCount: 0, totalActual: 0 },
       };
     });
@@ -2209,6 +2218,7 @@ export class DashboardService {
     const allWarehouses = await whQb.getMany();
 
     const warehousesMap = new Map<string, {
+      quantities: StockQuantities;
       warehouseId: string;
       warehouseCode: string;
       warehouseName: string;
@@ -2221,6 +2231,7 @@ export class DashboardService {
 
     for (const w of allWarehouses) {
       warehousesMap.set(w.id, {
+        quantities: new StockQuantities(),
         warehouseId: w.id,
         warehouseCode: w.warehouseCode || '',
         warehouseName: w.name || '',
@@ -2251,6 +2262,7 @@ export class DashboardService {
       const whId = bal.warehouseId;
       if (!warehousesMap.has(whId)) {
         warehousesMap.set(whId, {
+          quantities: new StockQuantities(),
           warehouseId: whId,
           warehouseCode: (bal.warehouse as any)?.warehouseCode ?? '',
           warehouseName: (bal.warehouse as any)?.name ?? '',
@@ -2262,6 +2274,7 @@ export class DashboardService {
         });
       }
       const wh = warehousesMap.get(whId)!;
+      wh.quantities.add(bal, bal.uom.code, bal.item);
       const stock = normalizeDashboardQty(Number(bal.onHand), bal.uom?.code);
       wh.onHandByUnit.set(stock.unit, (wh.onHandByUnit.get(stock.unit) || 0) + stock.quantity);
       wh.totalItems += 1;
@@ -2309,23 +2322,26 @@ export class DashboardService {
         itemId: string; orderedUnit: string; stockUnit: string; ordered: string; remaining: string;
       }>(),
     ]);
+    const stockItems = new Map(warehouseStock.map(b => [b.itemId, b.item]));
     const orders = new Map<string, OpenPoBalance | null>();
     for (const line of orderRows) {
-      const from = normalizeExecutiveUom(line.orderedUnit);
-      const to = normalizeExecutiveUom(line.stockUnit);
+      const item = stockItems.get(line.itemId);
+      const from = physical(1, line.orderedUnit, item);
+      const to = physical(1, line.stockUnit, item);
       if (from.unit !== to.unit) {
         orders.set(line.itemId, null);
         continue;
       }
       if (orders.get(line.itemId) === null) continue;
       const total = orders.get(line.itemId) ?? { ordered: 0, remaining: 0 };
-      total.ordered += Number(line.ordered) * from.factor / to.factor;
-      total.remaining += Number(line.remaining) * from.factor / to.factor;
+      total.ordered += Number(line.ordered) * from.quantity / to.quantity;
+      total.remaining += Number(line.remaining) * from.quantity / to.quantity;
       orders.set(line.itemId, total);
     }
 
     return {
-      warehouses: [...warehousesMap.values()].filter(wh => !isMainStore(wh.warehouseName)).map(wh => ({
+      warehouses: [...warehousesMap.values()].filter(wh => !isMainStore(wh.warehouseName)).map(({ quantities, ...wh }) => ({
+        paired: quantities.result(),
         ...wh,
         totalOnHand: Math.round(wh.totalOnHand * 100) / 100,
         totalReserved: Math.round(wh.totalReserved * 100) / 100,
@@ -2342,6 +2358,7 @@ export class DashboardService {
         itemName: (t.item as any)?.name ?? '',
         warehouseCode: (t.warehouse as any)?.warehouseCode ?? '',
         quantity: Number(t.quantity),
+        paired: paired(t.quantity, t.uom?.code, t.item),
         uom: t.uom?.code ?? null,
         direction: t.direction,
         createdAt: t.createdAt,
@@ -2447,7 +2464,10 @@ export class DashboardService {
       .leftJoinAndSelect('so.items', 'items')
       .leftJoinAndSelect('items.item', 'item')
       .leftJoinAndSelect('items.uom', 'uom')
-      .where('so."company_id" = :companyId', { companyId });
+      .leftJoinAndSelect('item.salesUom', 'salesUom')
+      .leftJoinAndSelect('item.baseUom', 'baseUom')
+      .where('so."company_id" = :companyId', { companyId })
+      .andWhere("UPPER(TRIM(so.status::text)) NOT IN ('CANCELLED', 'VOID')");
     if (period) ordersQb.andWhere(bookedInPeriod, period);
     if (filters?.divisionId) ordersQb.andWhere('so.division_id = :divisionId', { divisionId: filters.divisionId });
     applyDivisionScopeFilter(ordersQb, 'so.divisionId', filters?.allowedDivisionIds);
@@ -2463,7 +2483,8 @@ export class DashboardService {
       .select('so.status', 'status')
       .addSelect('COUNT(*)', 'count')
       .addSelect('SUM(so.total_amount)', 'totalValue')
-      .where('so."company_id" = :companyId', { companyId });
+      .where('so."company_id" = :companyId', { companyId })
+      .andWhere("UPPER(TRIM(so.status::text)) NOT IN ('CANCELLED', 'VOID')");
     if (period) soStatusQb.andWhere(bookedInPeriod, period);
     if (filters?.divisionId) soStatusQb.andWhere('so.division_id = :divisionId', { divisionId: filters.divisionId });
     applyDivisionScopeFilter(soStatusQb, 'so.divisionId', filters?.allowedDivisionIds);
@@ -2484,105 +2505,35 @@ export class DashboardService {
       .toISOString()
       .slice(0, 10);
 
-    // Mirrors normalizeDashboardQty: piece units fold into GRS, metres and
-    // kilograms keep their own row, so no total adds GRS to M.
-    const uomExpr = `UPPER(TRIM(COALESCE(NULLIF(TRIM(u.code), ''), 'GRS')))`;
-    const unitExpr = `
-      CASE
-        WHEN ${uomExpr} IN ('GRS', 'GROSS', 'PCS', 'PC', 'EA', 'DOZ', 'DZ', 'PAIR', 'PRS') THEN 'GRS'
-        WHEN ${uomExpr} IN ('M', 'MTR', 'MTRS', 'METER', 'METERS', 'METRE', 'METRES', 'KM') THEN 'M'
-        WHEN ${uomExpr} IN ('KG', 'KGS', 'KGM', 'KILOGRAM', 'KILOGRAMS') THEN 'KG'
-        ELSE ${uomExpr}
-      END
-    `;
-    const qtyExpr = (col: string) => `
-      CASE
-        WHEN ${uomExpr} IN ('PCS', 'PC', 'EA') THEN COALESCE(${col}, 0) / 144.0
-        WHEN ${uomExpr} IN ('DOZ', 'DZ') THEN COALESCE(${col}, 0) / 12.0
-        WHEN ${uomExpr} IN ('PAIR', 'PRS') THEN COALESCE(${col}, 0) / 72.0
-        WHEN ${uomExpr} = 'KM' THEN COALESCE(${col}, 0) * 1000.0
-        ELSE COALESCE(${col}, 0)
-      END
-    `;
-
-    const summaryAggRows = await this.salesOrderRepo.manager.query(
-      `
-      SELECT
-        unit_row.unit AS unit,
-        GROUPING(unit_row.unit) AS is_total,
-        COUNT(soi.id) AS line_count,
-        COALESCE(SUM(CASE WHEN UPPER(COALESCE(so.status, '')) != 'CANCELLED' THEN ${qtyExpr('soi.quantity')} ELSE 0 END), 0) AS total_ordered_grs,
-        COALESCE(SUM(CASE WHEN UPPER(COALESCE(so.status, '')) != 'CANCELLED' THEN ${qtyExpr('soi.shipped_quantity')} ELSE 0 END), 0) AS total_dispatched_grs,
-        COUNT(DISTINCT CASE WHEN UPPER(COALESCE(so.status, '')) != 'CANCELLED' AND COALESCE(so.order_date, so.created_at::date) >= $2::date AND COALESCE(so.order_date, so.created_at::date) < $3::date THEN so.id END) AS this_month_count,
-        COALESCE(SUM(CASE WHEN UPPER(COALESCE(so.status, '')) != 'CANCELLED' AND COALESCE(so.order_date, so.created_at::date) >= $2::date AND COALESCE(so.order_date, so.created_at::date) < $3::date THEN ${qtyExpr('soi.quantity')} ELSE 0 END), 0) AS this_month_grs,
-        COUNT(DISTINCT CASE WHEN UPPER(COALESCE(so.status, '')) != 'CANCELLED' AND COALESCE(so.order_date, so.created_at::date) >= $4::date AND COALESCE(so.order_date, so.created_at::date) < $2::date THEN so.id END) AS last_month_count,
-        COALESCE(SUM(CASE WHEN UPPER(COALESCE(so.status, '')) != 'CANCELLED' AND COALESCE(so.order_date, so.created_at::date) >= $4::date AND COALESCE(so.order_date, so.created_at::date) < $2::date THEN ${qtyExpr('soi.quantity')} ELSE 0 END), 0) AS last_month_grs
-      FROM erp_sales.sales_orders so
-      LEFT JOIN erp_sales.sales_order_items soi ON soi.sales_order_id = so.id
-      LEFT JOIN public.uoms u ON u.id = soi.uom_id
-      CROSS JOIN LATERAL (SELECT ${unitExpr} AS unit) unit_row
-      WHERE so.company_id = $1 AND so.deleted_at IS NULL
-        AND ($5::uuid IS NULL OR so.division_id = $5::uuid)
-        AND ($6::uuid[] IS NULL OR so.division_id = ANY($6::uuid[]))
-        AND ($7::date IS NULL OR (COALESCE(so.order_date, so.created_at::date) BETWEEN $7::date AND $8::date
-          AND UPPER(COALESCE(so.status, '')) <> 'CANCELLED'))
-      GROUP BY GROUPING SETS ((unit_row.unit), ())
-      `,
+    const summaryAggRows = await this.salesOrderRepo.manager.query(orderTotalsSql,
       [companyId, thisMonthStart, nextMonthStart, lastMonthStart, filters?.divisionId || null, scopeIds,
         period?.dateFrom ?? null, period?.dateTo ?? null],
     );
 
     const round2 = (v: unknown) => Math.round(Number(v || 0) * 100) / 100;
-    const aggRows: any[] = summaryAggRows ?? [];
-    // Order counts come from the grand total row: an order can hold two units.
-    const totalRow = aggRows.find((r) => Number(r.is_total) === 1) ?? aggRows[0] ?? {};
-    const unitRows = aggRows.filter((r) => Number(r.is_total) !== 1 && Number(r.line_count) > 0);
-    const mainUnit = dominantUnit(new Map(unitRows.map((r) => [String(r.unit), Number(r.line_count)])));
-    const byUnit = unitRows
-      .map((r) => {
-        const ordered = round2(r.total_ordered_grs);
-        const dispatched = round2(r.total_dispatched_grs);
-        return {
-          unit: String(r.unit),
-          ordered,
-          dispatched,
-          balance: Math.max(0, round2(ordered - dispatched)),
-          thisMonth: round2(r.this_month_grs),
-          lastMonth: round2(r.last_month_grs),
-        };
-      })
-      .sort((x, y) => Number(y.unit === mainUnit) - Number(x.unit === mainUnit) || x.unit.localeCompare(y.unit));
-    const main = byUnit[0];
-
     return {
-      // The `*Grs` names are kept for existing consumers. They hold `unit`:
-      // GRS for Spoke, M for Control Cable.
-      summary: {
-        unit: mainUnit,
-        byUnit,
-        totalOrderedGrs: main?.ordered ?? 0,
-        totalDispatchedGrs: main?.dispatched ?? 0,
-        totalBalanceGrs: main?.balance ?? 0,
-        thisMonthCount: parseInt(totalRow.this_month_count || '0', 10),
-        thisMonthGrs: main?.thisMonth ?? 0,
-        lastMonthCount: parseInt(totalRow.last_month_count || '0', 10),
-        lastMonthGrs: main?.lastMonth ?? 0,
-      },
+      summary: orderSummary(summaryAggRows),
       recentOrders: orders.map(so => {
+        const quantities = new OrderQuantities();
         const mappedItems = (so.items ?? [])
           .slice()
           .sort((a, b) => (a.lineNumber ?? 0) - (b.lineNumber ?? 0))
           .map(li => {
-            const uomCode = li.uom?.code ?? 'GRS';
-            const orderedLine = normalizeDashboardQty(li.quantity, uomCode);
+            const uomCode = li.uom?.code ?? li.item?.salesUom?.code ?? li.item?.baseUom?.code ?? 'GRS';
+            const orderedLine = normalizeDashboardQty(li.quantity, uomCode, li.item);
             const unit = orderedLine.unit;
             const orderedGrs = round2(orderedLine.quantity);
-            const dispatchedGrs = round2(normalizeDashboardQty(li.shippedQuantity, uomCode).quantity);
-            const balanceGrs = Math.max(0, Math.round((orderedGrs - dispatchedGrs) * 100) / 100);
+            const dispatchedLine = normalizeDashboardQty(li.shippedQuantity, uomCode, li.item);
+            const dispatchedGrs = round2(dispatchedLine.quantity);
+            const balanceGrs = round2(Math.max(0, orderedLine.quantity - dispatchedLine.quantity));
             const completionPct =
               orderedGrs > 0 ? Math.min(100, Math.round((dispatchedGrs / orderedGrs) * 100)) : 0;
-            const itemCompleted = orderedGrs > 0 && balanceGrs <= 0.01;
+            const ordered = Number(li.quantity);
+            const shipped = Number(li.shippedQuantity ?? 0);
+            quantities.add(ordered, shipped, uomCode, li.item);
+            const itemCompleted = ordered > 0 && shipped >= ordered;
             return {
+              paired: new OrderQuantities().add(ordered, shipped, uomCode, li.item).result(),
               id: li.id,
               lineNumber: li.lineNumber ?? 0,
               itemCode: li.item?.itemCode ?? '',
@@ -2602,16 +2553,26 @@ export class DashboardService {
         const orderUnit = dominantUnit(lineCounts) ?? 'GRS';
         const mainItems = mappedItems.filter((x) => x.unit === orderUnit);
         const hasOtherUnits = mainItems.length < mappedItems.length;
-        const orderedGrs = round2(mainItems.reduce((acc, x) => acc + x.orderedGrs, 0));
-        const dispatchedGrs = round2(mainItems.reduce((acc, x) => acc + x.dispatchedGrs, 0));
-        const balanceGrs = Math.max(0, Math.round((orderedGrs - dispatchedGrs) * 100) / 100);
+        const orderPairs = quantities.result();
+        const mainQuantity = (q: Paired, field: 'orderedGrs' | 'dispatchedGrs' | 'balanceGrs') => {
+          if (orderUnit === 'GRS') return q.grs;
+          if (orderUnit === 'M') return round2(q.meters);
+          if (orderUnit === 'KG') return round2(q.kg);
+          return round2(mainItems.reduce((acc, x) => acc + x[field], 0));
+        };
+        const orderedGrs = mainQuantity(orderPairs.ordered, 'orderedGrs');
+        const dispatchedGrs = mainQuantity(orderPairs.dispatched, 'dispatchedGrs');
+        const balanceGrs = mainQuantity(orderPairs.pendingBalance, 'balanceGrs');
         const completionPct =
           orderedGrs > 0 ? Math.min(100, Math.round((dispatchedGrs / orderedGrs) * 100)) : 0;
-        const isCompleted =
-          (orderedGrs > 0 && mappedItems.every((x) => x.balanceGrs <= 0.01)) ||
-          ['DELIVERED', 'COMPLETED', 'CLOSED'].includes((so.status || '').toUpperCase());
+        const status = so.status?.trim().toUpperCase();
+        const isCompleted = status !== 'DELIVERED' && (
+          ['COMPLETED', 'CLOSED', 'FULLY DISPATCHED', 'FULLY_DISPATCHED'].includes(status) ||
+          ((so.items ?? []).some(li => Number(li.quantity) > 0) &&
+           (so.items ?? []).every(li => Number(li.shippedQuantity ?? 0) >= Number(li.quantity))));
 
         return {
+          paired: orderPairs,
           id: so.id,
           orderNumber: so.orderNumber,
           customerName: (so.customer as any)?.companyName ?? (so.customer as any)?.customerName ?? '',
@@ -2669,6 +2630,7 @@ export class DashboardService {
           COALESCE(so.status, 'Draft') AS order_status,
           soi.id AS order_item_id,
           soi.item_id,
+          ${packColumns('itm')},
           COALESCE(u.code, su.code, bu.code, 'GRS') AS uom_code,
           COALESCE(soi.quantity, 0)::float AS ordered_qty,
           COALESCE(soi.shipped_quantity, 0)::float AS soi_shipped_qty
@@ -2703,8 +2665,7 @@ export class DashboardService {
           COALESCE(u.code, su.code, bu.code, 'GRS') AS uom_code,
           COALESCE(sdl.quantity, 0)::float AS line_qty,
           sdl.description AS line_description,
-          i.packaging_size::float AS packaging_size,
-          i.packaging_unit
+          ${packColumns('i')}
         FROM erp_sales.sales_delivery_lines sdl
         INNER JOIN erp_sales.sales_deliveries sd ON sd.id = sdl.delivery_id
         LEFT JOIN erp_sales.customers sc ON sc.id = sd.customer_id
@@ -2808,18 +2769,25 @@ export class DashboardService {
     const lowStockQb = this.inventoryBalanceRepo
       .createQueryBuilder('ib')
       .innerJoin(Item, 'i', 'i.id = ib."item_id"')
+      .innerJoin(Uom, 'stockUnit', 'stockUnit.id = ib.uom_id AND ib.uom_id = i.base_uom_id')
       .where('ib."company_id" = :companyId', { companyId })
       .andWhere('ib.status = :status', { status: 'ACTIVE' })
       .andWhere('i.is_active = true AND i.status = :itemStatus', { itemStatus: ItemStatus.ACTIVE })
       .andWhere('i."minimum_stock_level" IS NOT NULL')
-      .andWhere('ib.on_hand <= i."minimum_stock_level"')
+      .having('SUM(ib.on_hand) <= i.minimum_stock_level')
       .select('i.id', 'itemId')
       .addSelect('i.item_code', 'itemCode')
+      .addSelect('stockUnit.code', 'uom')
+      .addSelect('i.item_type', 'itemType')
+      .addSelect('i.packaging_type', 'packagingType')
+      .addSelect('i.packaging_unit', 'packagingUnit')
+      .addSelect('i.packaging_size', 'packagingSize')
       .addSelect('i.name', 'itemName')
       .addSelect('SUM(ib.on_hand)', 'onHand')
       .addSelect('i."minimum_stock_level"', 'minStock')
       .addSelect('i.priority_tier', 'priorityTier')
       .groupBy('i.id')
+      .addGroupBy('stockUnit.code')
       .addGroupBy('i.priority_tier')
       .addGroupBy('i.item_code')
       .addGroupBy('i.name')
@@ -2830,7 +2798,7 @@ export class DashboardService {
     const lowStockItems = await lowStockQb.getRawMany();
 
     const describeLowStock = (rows: any[]) => rows.slice(0, 3)
-      .map(ls => `${ls.itemCode}: ${Math.round(Number(ls.onHand) * 100) / 100} of ${Number(ls.minStock)} minimum`)
+      .map(ls => `${ls.itemCode}: ${describeQuantity(ls.onHand, ls.uom, ls)} of ${describeQuantity(ls.minStock, ls.uom, ls)} minimum`)
       .join('; ');
     // Critical items get their own alert, ahead of the rest, so the long tail cannot hide them.
     const criticalLowStock = lowStockItems.filter(ls => ls.priorityTier === ItemPriorityTier.HIGH_CRITICAL);

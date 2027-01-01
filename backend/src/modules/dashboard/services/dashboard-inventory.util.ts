@@ -1,3 +1,4 @@
+import { paired } from './dashboard-quantities';
 import { Item, ItemPriorityTier, ItemStatus } from '../../item/entities/item.entity';
 import type { InventoryBalance } from '../../inventory/entities/inventory-balance.entity';
 
@@ -66,7 +67,11 @@ export function inventoryCardRows(balances: InventoryBalance[], orders = new Map
     store.set(key, watch);
   }
 
-  const toUnits = <T extends Stock>(row: T) => ({ ...row, onHand: row.onHand / 10000 });
+  const items = new Map(balances.map(b => [b.itemId, b.item]));
+  const toUnits = <T extends Stock>(row: T) => ({
+    ...row, onHand: row.onHand / 10000,
+    paired: { onHand: paired(row.onHand / 10000, row.uom, items.get(row.itemId)) },
+  });
   const warehouseItems = [...warehouse.values()].filter(row => row.onHand !== 0).map(toUnits);
   // Ignore empty main-store records for items held elsewhere, after netting batches.
   const stockedElsewhere = new Set(warehouseItems.filter(row => row.onHand > 0).map(row => row.itemId));
@@ -83,7 +88,14 @@ export function inventoryCardRows(balances: InventoryBalance[], orders = new Map
           Math.round(openPoQty * 10000) * 10 <= Math.round((order?.ordered ?? 0) * 10000);
         const raiseNewPo = nearExhaustion || (openPoQty != null && row.reorderLevel != null &&
           Number((row.onHand + openPoQty).toFixed(4)) <= row.reorderLevel);
-        return { ...row, openPoQty, belowMinimum, nearExhaustion, raiseNewPo };
+        const convert = (value: number | null) => value == null ? null : paired(value, row.uom, items.get(row.itemId));
+        return {
+          ...row, openPoQty, belowMinimum, nearExhaustion, raiseNewPo,
+          paired: {
+            ...row.paired, minimumStockLevel: convert(row.minimumStockLevel),
+            reorderLevel: convert(row.reorderLevel), openPoQty: convert(openPoQty),
+          },
+        };
       })
       .filter(row => row.belowMinimum || row.raiseNewPo || row.openPoQty === null),
   };

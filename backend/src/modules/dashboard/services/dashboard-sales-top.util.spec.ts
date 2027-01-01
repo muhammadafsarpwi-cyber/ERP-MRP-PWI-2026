@@ -344,7 +344,7 @@ describe('buildDashboardOrderLoadAndTopCustomers', () => {
     expect(res.topCustomers[0]).toMatchObject({ unit: 'M', salesGross: 20000, cartons: 0 });
   });
 
-  it('counts cartons at each item pack size, 10 GRS when not set', () => {
+  it('does not invent cartons without verified finished-goods packaging', () => {
     const line = { hdr_order_id: 'so-1', delivery_date: '2026-11-10' };
     const res = buildDashboardOrderLoadAndTopCustomers({
       orderRows: [makeOrderRow({ order_id: 'so-1', order_date: '2026-11-01', ordered_qty: 100 })],
@@ -357,8 +357,23 @@ describe('buildDashboardOrderLoadAndTopCustomers', () => {
     });
 
     expect(res.summary.totalSoldGross).toBe(70);
-    expect(res.summary.totalSoldCartons).toBe(5);
-    expect(res.topCustomers[0]).toMatchObject({ salesGross: 70, cartons: 5 });
+    expect(res.summary.paired.totalSold.cartons).toBeNull();
+    expect(res.topCustomers[0]).toMatchObject({ salesGross: 70, cartons: 0 });
+  });
+
+  it('adds equivalent coils before combining different cable lengths', () => {
+    const deliveryRows = [200, 250, 500].map((size, index) => makeDeliveryRow({
+      delivery_id: String(index), item_id: String(index), uom_code: 'M', line_qty: size,
+      itemCode: 'CCD-FGR-00' + (index + 1), itemType: 'FINISHED_GOOD',
+      packagingType: 'COIL', packagingUnit: 'Coil', packagingSize: size,
+    }));
+    const result = buildDashboardOrderLoadAndTopCustomers({ orderRows: [], deliveryRows });
+    expect(result.summary.paired.totalSold).toMatchObject({ meters: 950, equivalentCoils: 3 });
+    deliveryRows.push(makeDeliveryRow({ uom_code: 'M', line_qty: 20, itemType: 'WIP' }));
+    const mixed = buildDashboardOrderLoadAndTopCustomers({ orderRows: [], deliveryRows });
+    expect(mixed.summary.paired.totalSold).toMatchObject({
+      meters: 970, equivalentCoils: null, coilLengthAvailable: false,
+    });
   });
 
   it('never adds GRS, M and KG together across divisions', () => {
@@ -369,7 +384,8 @@ describe('buildDashboardOrderLoadAndTopCustomers', () => {
         makeOrderRow({ order_id: 'so-ccd', order_number: 'SOC-2026-05902', division_id: DIV_CCD, order_date: '2026-11-01', order_item_id: 'soi-3', uom_code: 'KG', ordered_qty: 40 }),
       ],
       deliveryRows: [
-        makeDeliveryRow({ hdr_order_id: 'so-spi', hdr_soc_number: 'SOC-2026-05901', line_description: 'Spoke [SOC: SOC-2026-05901]', line_qty: 30 }),
+        makeDeliveryRow({ hdr_order_id: 'so-spi', hdr_soc_number: 'SOC-2026-05901', line_description: 'Spoke [SOC: SOC-2026-05901]', line_qty: 30,
+          itemCode: 'SPI-FG-SPK-001', itemType: 'FINISHED_GOOD', packagingSize: 10, packagingType: 'BOX', packagingUnit: 'Carton' }),
         makeDeliveryRow({ hdr_order_id: 'so-ccd', hdr_soc_number: 'SOC-2026-05902', hdr_division_id: DIV_CCD, line_description: 'Cable [SOC: SOC-2026-05902]', uom_code: 'M', line_qty: 1000 }),
       ],
       dateFrom: '2026-11-01',
