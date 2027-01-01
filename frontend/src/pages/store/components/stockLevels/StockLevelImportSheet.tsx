@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Form, Table, Tag, Typography, Upload, theme } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { FileExcelOutlined } from '@ant-design/icons';
+import { DownloadOutlined, FileExcelOutlined } from '@ant-design/icons';
 import { EngineeringSheetModal } from '../../../../components/procurement/EngineeringSheetForm';
 import { ProcurementSheetFrame } from '../../../../components/procurement/ProcurementSheet';
 import { SheetCancelButton } from '../../../../components/procurement/SheetCloseGuard';
@@ -19,6 +19,47 @@ const RESULT: Record<Status, { label: string; color: string }> = {
   INVALID: { label: 'Needs attention', color: 'error' },
   UNCHANGED: { label: 'No change', color: 'default' },
 };
+
+const attentionReason = (row: StockLevelPreviewRow) =>
+  row.errors.filter(reason => reason.trim()).join(' ') || 'Validation failed. Check the submitted values.';
+
+function csvCell(value: string | number) {
+  const text = String(value);
+  // Keep negative quantities numeric, but prevent spreadsheet formulas in uploaded text.
+  const safe = typeof value === 'string' && /^\s*[=+@-]/.test(text) ? "'" + text : text;
+  return '"' + safe.replace(/"/g, '""') + '"';
+}
+
+function exportAttentionRows(preview: StockLevelPreview) {
+  const rows = preview.rows.filter(row => row.status === 'INVALID');
+  if (!rows.length) return;
+  const header = ['Item Code', 'Item Name', 'Division', 'UOM', 'Minimum Stock', 'Reorder Level',
+    'Maximum Stock', LEAD_TIME_LABEL, 'Preferred Supplier Code', 'Attention Reason'];
+  const lines = [header.map(csvCell).join(',')];
+  for (const row of rows) {
+    const { input, next } = row;
+    // Preserve blanks that mean "keep saved value" and unreadable text that needs correction.
+    const submitted = (value: number | undefined, shown: string | number) =>
+      value ?? (typeof shown === 'string' ? shown : '');
+    lines.push([
+      row.itemCode, row.itemName, row.divisionName, row.uomCode,
+      submitted(input.minStock, next.minStock), submitted(input.reorderLevel, next.reorderLevel),
+      submitted(input.targetStock, next.targetStock), submitted(input.leadTimeDays, next.leadTimeDays),
+      input.preferredSupplierCode ?? '', attentionReason(row),
+    ].map(csvCell).join(','));
+  }
+  const blob = new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = preview.fileName.replace(/\.xlsx$/i, '') + '-attention.csv';
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+}
 
 const show = (value: number | string | null | undefined) =>
   (typeof value === 'number' ? formatQty(value) : value || '—');
@@ -138,6 +179,14 @@ export default function StockLevelImportSheet({ open, storeId, storeName, availa
         </div>
       </div>,
     },
+    ...(view === 'INVALID' ? [{
+      title: 'Attention Reason', key: 'attentionReason', width: 300,
+      render: (_: unknown, row: StockLevelPreviewRow) => (
+        <div style={{ color: token.colorErrorText, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+          {attentionReason(row)}
+        </div>
+      ),
+    }] : []),
     { title: 'UOM', dataIndex: 'uomCode', width: 70, render: show },
     compare('Minimum Stock', 'minStock', 90, 'right', (r) => ({ from: r.current?.minStock, to: r.next.minStock })),
     compare('Reorder Level', 'reorderLevel', 90, 'right', (r) => ({ from: r.current?.reorderLevel, to: r.next.reorderLevel })),
@@ -146,10 +195,8 @@ export default function StockLevelImportSheet({ open, storeId, storeName, availa
     compare(LEAD_TIME_LABEL, 'leadTimeDays', 80, 'right', (r) => ({ from: r.current?.leadTimeDays, to: r.next.leadTimeDays })),
     compare('Preferred Supplier Code', 'supplier', 110, 'left', (r) => ({ from: r.current?.supplierCode, to: r.next.supplierCode })),
     {
-      title: 'Result', key: 'result', width: 260,
-      render: (_, r) => (r.errors.length
-        ? <Text type="danger">{r.errors.join(' ')}</Text>
-        : <Tag color={RESULT[r.status].color} style={{ margin: 0 }}>{RESULT[r.status].label}</Tag>),
+      title: 'Result', key: 'result', width: 150,
+      render: (_, r) => <Tag color={RESULT[r.status].color} style={{ margin: 0 }}>{RESULT[r.status].label}</Tag>,
     },
   ];
 
@@ -157,6 +204,7 @@ export default function StockLevelImportSheet({ open, storeId, storeName, availa
     preview.fileName,
     ...(preview.blankRows ? [`${preview.blankRows.toLocaleString('en-US')} rows without a level, lead time or supplier code were skipped.`] : []),
     ...(preview.absentColumns.length ? [`The file has no ${preview.absentColumns.join(' or ')} column, so those saved values are kept.`] : []),
+    ...(counts.INVALID ? ['After correcting the CSV in Excel, save it as .xlsx before importing it again.'] : []),
     ...(counts.INVALID && counts.READY ? ['Rows that need attention will not be saved.'] : []),
   ] : [];
 
@@ -198,14 +246,20 @@ export default function StockLevelImportSheet({ open, storeId, storeName, availa
       {preview && <div style={{ marginTop: token.marginLG }}>
         <h3>Preview</h3>
         <p className="sheet-note">{notes.join(' ')}</p>
-        <div style={{ marginBottom: token.margin }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
+          gap: token.marginSM, marginBottom: token.margin }}>
           <PillSwitch<Status> label="Preview rows" value={view} onChange={setView}
             options={(['READY', 'INVALID', 'UNCHANGED'] as Status[]).map((status) => ({
               value: status, label: `${RESULT[status].label}: ${counts[status].toLocaleString('en-US')}`,
             }))} />
+          {counts.INVALID > 0 && (
+            <Button icon={<DownloadOutlined />} onClick={() => exportAttentionRows(preview)}>
+              Export Attention Rows (CSV)
+            </Button>
+          )}
         </div>
         <Table key={view} size="small" rowKey="key" columns={columns} dataSource={preview.rows.filter((r) => r.status === view)}
-          scroll={{ x: 1690 }} bordered pagination={{ defaultPageSize: 20, showSizeChanger: true, showTotal: (total) => `${total.toLocaleString('en-US')} rows` }}
+          scroll={{ x: view === 'INVALID' ? 1880 : 1580 }} bordered pagination={{ defaultPageSize: 20, showSizeChanger: true, showTotal: (total) => `${total.toLocaleString('en-US')} rows` }}
           locale={{ emptyText: preview.rows.length ? 'No rows in this group.' : 'No row has a level, lead time or supplier code filled in.' }} />
       </div>}
     </ProcurementSheetFrame>
