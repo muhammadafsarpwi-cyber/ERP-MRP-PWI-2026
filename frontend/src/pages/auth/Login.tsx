@@ -997,23 +997,13 @@ const LoginScreen: React.FC = () => {
                   <LockOutlined />
                 )}
               </span>
-              {preview?.displayName ? (
-                <h1 id="login-heading">
-                  <span className="pwi-login-greeting">Welcome back,</span>{' '}
-                  <span
-                    className="pwi-login-name"
-                    title={preview.displayName}
-                    style={{ '--pl-name-length': preview.displayName.length } as React.CSSProperties}
-                  >
-                    {preview.displayName}
-                  </span>
-                </h1>
-              ) : (
-                <h1 id="login-heading">Welcome</h1>
-              )}
-              <p>Sign in to continue to PWI ERP</p>
+              <h1 id="login-heading">Welcome to Pakistan Wire Industries (Pvt.) Ltd.</h1>
+              <p>Enterprise Resource Planning (ERP) System</p>
               {preview && (
                 <div className="pwi-login-user-meta" data-testid="login-user-preview">
+                  {preview.displayName && (
+                    <span className="pwi-login-name" title={preview.displayName}>{preview.displayName}</span>
+                  )}
                   {preview.roleLabel && <span className="pwi-login-role">{preview.roleLabel}</span>}
                   <Button type="link" size="small" onClick={switchAccount} disabled={busy}>
                     Switch account

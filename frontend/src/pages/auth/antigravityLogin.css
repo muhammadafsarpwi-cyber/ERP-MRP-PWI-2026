@@ -730,43 +730,42 @@ html[data-theme='dark'] .pwi-login-slide li + li::before {
 }
 
 .pwi-login .pwi-login-head h1 {
-  margin-top: 16px;
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 28px;
-  color: var(--pl-ink);
-}
-
-.pwi-login-user h1 {
+  --ant-color-primary: var(--pl-accent);
   max-width: 100%;
-}
-
-.pwi-login-greeting {
-  display: block;
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 20px;
-  color: var(--pl-ink-soft);
-}
-
-/* Always one line: the size follows the name length, so long names shrink to fit. */
-.pwi-login-name {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: clamp(14px, calc(100cqi / (var(--pl-name-length) * 0.62)), 26px);
-  line-height: 32px;
+  margin-top: 16px;
+  font-size: clamp(18px, 6.4cqi, 23px);
+  font-weight: 750;
+  line-height: 1.28;
+  text-wrap: balance;
+  color: var(--pl-ink);
+  text-shadow:
+    1px 1px 0 color-mix(in srgb, var(--ant-color-primary) 42%, transparent),
+    2px 2px 0 color-mix(in srgb, var(--ant-color-primary) 30%, transparent),
+    3px 3px 0 color-mix(in srgb, var(--ant-color-primary) 21%, transparent),
+    4px 4px 0 color-mix(in srgb, var(--ant-color-primary) 14%, transparent),
+    5px 5px 1px color-mix(in srgb, var(--ant-color-primary) 9%, transparent),
+    7px 7px 3px color-mix(in srgb, var(--ant-color-primary) 6%, transparent);
 }
 
 .pwi-login .pwi-login-head p {
-  margin-top: 4px;
+  margin-top: 10px;
   font-size: 14px;
   line-height: 22px;
+  text-wrap: balance;
   color: var(--pl-ink-soft);
 }
 
+.pwi-login-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--pl-ink);
+}
+
 .pwi-login-user-meta {
+  max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
