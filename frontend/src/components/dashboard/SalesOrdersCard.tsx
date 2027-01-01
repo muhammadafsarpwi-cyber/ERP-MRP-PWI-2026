@@ -29,7 +29,43 @@ function formatOrderDate(iso: string | null) {
   return Number.isFinite(date) ? orderDate.format(date) : 'Date unavailable';
 }
 
-type StatusFilter = 'ALL' | 'COMPLETED' | string;
+const statusLabels = {
+  PROCESSING: 'Processing',
+  CONFIRMED: 'Confirmed',
+  ALL: 'All',
+  COMPLETED: 'Fully Dispatched',
+  DELIVERED: 'Delivered',
+} as const;
+type StatusFilter = keyof typeof statusLabels;
+const statuses = Object.keys(statusLabels) as StatusFilter[];
+
+function matchesStatus(order: SalesOrderSummaryOrder, filter: StatusFilter) {
+  if (filter === 'ALL') return true;
+  if (filter === 'COMPLETED') return order.isCompleted;
+  return order.status.trim().toUpperCase() === filter;
+}
+
+function sumOrders(orders: SalesOrderSummaryOrder[], fallbackUnit: string) {
+  const totals = new Map<string, { unit: string; ordered: number; dispatched: number; balance: number }>();
+  const add = (unit: string, row: DispatchRow) => {
+    const total = totals.get(unit) ?? { unit, ordered: 0, dispatched: 0, balance: 0 };
+    total.ordered += Number(row.orderedGrs ?? 0);
+    total.dispatched += Number(row.dispatchedGrs ?? 0);
+    total.balance += Number(row.balanceGrs ?? 0);
+    totals.set(unit, total);
+  };
+  for (const order of orders) {
+    const unit = order.unit ?? fallbackUnit;
+    add(unit, order);
+    // The order total already includes every line in its primary unit.
+    if (order.hasOtherUnits) {
+      for (const item of order.items) {
+        if (item.unit && item.unit !== unit) add(item.unit, item);
+      }
+    }
+  }
+  return Array.from(totals.values());
+}
 
 /** Shared by the sales and inventory rows so both follow the active dashboard theme. */
 export function useDashboardRowStyles() {
@@ -104,7 +140,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
   const pageSize = Math.max(15, requestedPageSize ?? 15);
   const { token } = theme.useToken();
   const [page, setPage] = useState(1);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('PROCESSING');
   const [search, setSearch] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
@@ -138,30 +174,19 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
     [breakdown, orders.length],
   );
 
-  const completedCount = useMemo(
-    () => orders.filter(o => o.isCompleted).length,
-    [orders],
+  const tabs = useMemo(() => statuses.map(value => ({
+    value, label: statusLabels[value],
+    count: orders.filter(order => matchesStatus(order, value)).length,
+  })), [orders]);
+
+  const tabOrders = useMemo(
+    () => orders.filter(order => matchesStatus(order, statusFilter)),
+    [orders, statusFilter],
   );
-
-  /** Counted from the listed orders, so every pill matches the rows it shows. */
-  const statusCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    orders.forEach((o) => {
-      const status = (o.status || '').toUpperCase();
-      if (status && status !== 'COMPLETED') counts.set(status, (counts.get(status) ?? 0) + 1);
-    });
-    return Array.from(counts);
-  }, [orders]);
-
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return orders.filter(o => {
-      if (statusFilter === 'COMPLETED') {
-        if (!o.isCompleted) return false;
-      } else if (statusFilter !== 'ALL') {
-        if ((o.status || '').toUpperCase() !== statusFilter.toUpperCase()) return false;
-      }
-      if (!q) return true;
+    if (!q) return tabOrders;
+    return tabOrders.filter(o => {
       return (
         o.orderNumber.toLowerCase().includes(q) ||
         (o.customerName || '').toLowerCase().includes(q) ||
@@ -172,7 +197,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
         )
       );
     });
-  }, [orders, statusFilter, search]);
+  }, [tabOrders, search]);
 
   const current = Math.min(page, Math.max(1, Math.ceil(filteredOrders.length / pageSize)));
   const visibleOrders = filteredOrders.slice((current - 1) * pageSize, current * pageSize);
@@ -189,12 +214,24 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
     thisMonth: summary?.thisMonthGrs ?? 0,
     lastMonth: summary?.lastMonthGrs ?? 0,
   }];
+  const tabTotals = useMemo(
+    () => sumOrders(tabOrders, summary?.unit ?? 'GRS'),
+    [tabOrders, summary?.unit],
+  );
+  const all = statusFilter === 'ALL';
+  const activeUnits = all && summary ? units : tabTotals.length ? tabTotals
+    : units.map(({ unit }) => ({ unit, ordered: 0, dispatched: 0, balance: 0 }));
   const figures = [
-    { label: 'Ordered', key: 'ordered' as const },
-    { label: 'Dispatched', key: 'dispatched' as const },
-    { label: 'Balance', key: 'balance' as const },
-    { label: 'Booked This Month', key: 'thisMonth' as const, count: summary?.thisMonthCount ?? 0 },
-    { label: 'Last Month', key: 'lastMonth' as const, count: summary?.lastMonthCount ?? 0 },
+    { label: `${all ? 'TOTAL' : statusLabels[statusFilter].toUpperCase()} ORDERED`, accent: token.colorPrimary,
+      values: activeUnits.map(u => [u.unit, u.ordered] as const), count: all ? totalOrdersCount : tabOrders.length },
+    { label: 'DISPATCHED', accent: token.colorSuccess,
+      values: activeUnits.map(u => [u.unit, u.dispatched] as const) },
+    { label: 'PENDING BALANCE', accent: token.colorWarning,
+      values: activeUnits.map(u => [u.unit, u.balance] as const) },
+    { label: 'BOOKED THIS MONTH', accent: token.colorInfo,
+      values: units.map(u => [u.unit, u.thisMonth] as const), count: summary?.thisMonthCount ?? 0 },
+    { label: 'BOOKED LAST MONTH', accent: token.purple6,
+      values: units.map(u => [u.unit, u.lastMonth] as const), count: summary?.lastMonthCount ?? 0 },
   ];
 
   const orderCount = orders.length < totalOrdersCount
@@ -219,6 +256,41 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
         }
         .dh-sales-orders .is-num > small:not(.dh-sub), .dh-sales-orders .dh-figures dd > small { color: inherit; }
       `}</style>
+      {orders.length > 0 && (
+        <dl aria-label="Sales order totals" aria-live="polite" style={{
+          display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 148px), 1fr))',
+          gap: token.marginXS, margin: 0, marginBottom: token.marginMD, fontVariantNumeric: 'tabular-nums',
+        }}>
+          {figures.map(({ label, accent, values, count }) => (
+            <div key={label} style={{
+              display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: token.marginXXS,
+              padding: token.paddingSM, borderRadius: token.borderRadiusLG, minWidth: 0,
+              border: `1px solid color-mix(in srgb, ${accent} 20%, ${token.colorBorderSecondary})`,
+              background: `linear-gradient(135deg, color-mix(in srgb, ${accent} 7%, ${token.colorBgContainer}), ${token.colorBgContainer})`,
+              boxShadow: `inset 0 2px 0 color-mix(in srgb, ${accent} 52%, transparent)`,
+            }}>
+              <dt style={{
+                fontSize: token.fontSizeSM, fontWeight: token.fontWeightStrong, lineHeight: token.lineHeightSM,
+                color: token.colorTextSecondary, textWrap: 'balance', minHeight: '2.8em',
+              }}>{label}</dt>
+              {values.map(([unit, value]) => (
+                <dd key={unit} style={{
+                  margin: 0, fontSize: token.fontSizeHeading4, lineHeight: token.lineHeightSM,
+                  fontWeight: 700, color: token.colorText, maxWidth: '100%', overflowWrap: 'anywhere',
+                }}>{fmtFigure(value, 2)} <small style={{ fontSize: token.fontSizeSM }}>{unit}</small></dd>
+              ))}
+              {count !== undefined && (
+                <dd style={{
+                  margin: 0, marginTop: 'auto', paddingInline: token.paddingXS, borderRadius: 999,
+                  fontSize: token.fontSizeSM, fontWeight: token.fontWeightStrong,
+                  color: `color-mix(in srgb, ${accent} 26%, ${token.colorText})`,
+                  background: `color-mix(in srgb, ${accent} 11%, transparent)`,
+                }}>{fmtInt(count)} {count === 1 ? 'order' : 'orders'}</dd>
+              )}
+            </div>
+          ))}
+        </dl>
+      )}
       {quarter && (
         <dl className="dh-figures">
           <div>
@@ -245,28 +317,12 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
         <EmptyState title="No sales orders for this selection" />
       ) : (
         <>
-          {!quarter && <dl className="dh-figures">
-            {figures.map((f) => (
-              <div key={f.key}>
-                <dt className="dh-label">{f.label}</dt>
-                {units.map((u) => <dd key={u.unit} style={{ color: quantityColor(f.key, u[f.key]) }}>{fmtInt(u[f.key])} <small>{u.unit}</small></dd>)}
-                {f.count !== undefined && (
-                  <dd className="dh-muted">{fmtInt(f.count)} {f.key === 'thisMonth' ? 'new ' : ''}{f.count === 1 ? 'order' : 'orders'}</dd>
-                )}
-              </div>
-            ))}
-          </dl>}
-
           <div className="dh-toolbar">
             <PillTrack<StatusFilter>
               label="Order status"
               value={statusFilter}
               onChange={status => { setStatusFilter(status); setPage(1); }}
-              options={[
-                { value: 'ALL', label: 'All', count: orders.length },
-                { value: 'COMPLETED', label: 'Fully Dispatched', count: completedCount },
-                ...statusCounts.map(([status, count]) => ({ value: status, label: titleCase(status), count })),
-              ]}
+              options={tabs}
             />
             <Input
               size="small"
