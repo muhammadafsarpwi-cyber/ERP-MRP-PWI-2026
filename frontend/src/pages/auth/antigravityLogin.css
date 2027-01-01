@@ -730,13 +730,17 @@ html[data-theme='dark'] .pwi-login-slide li + li::before {
 }
 
 .pwi-login .pwi-login-head h1 {
-  --ant-color-primary: var(--pl-accent);
   max-width: 100%;
   margin-top: 16px;
   font-size: clamp(18px, 6.4cqi, 23px);
   font-weight: 750;
   line-height: 1.28;
   text-wrap: balance;
+}
+
+.pwi-login .pwi-login-head h1,
+.pwi-workspace-card h1 {
+  --ant-color-primary: var(--pl-accent);
   color: var(--pl-ink);
   text-shadow:
     1px 1px 0 color-mix(in srgb, var(--ant-color-primary) 42%, transparent),

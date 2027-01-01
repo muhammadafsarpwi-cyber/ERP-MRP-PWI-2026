@@ -1,23 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigationType } from 'react-router-dom';
 import { theme } from 'antd';
+import { GearEmblem } from '../../pages/auth/Login';
 import CosmicStarfieldBackground from './CosmicStarfieldBackground';
 import './workspaceTransition.css';
 
 const WorkspaceReady = createContext<(() => void) | null>(null);
 
-export function LoginProgress({ complete }: { complete: boolean }) {
-  return (
-    <svg className="pwi-login-progress" data-complete={complete} viewBox="0 0 32 32"
-      fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" aria-hidden="true">
-      <circle cx="16" cy="16" r="13" pathLength="100" />
-      <path d="M9 16l5 5 10-11" strokeLinejoin="round" pathLength="100" />
-    </svg>
-  );
-}
-
-function WorkspaceLoader({ complete, leaving }: { complete: boolean; leaving: boolean }) {
+function WorkspaceLoader({ leaving }: { leaving: boolean }) {
   const { token } = theme.useToken();
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -28,12 +19,12 @@ function WorkspaceLoader({ complete, leaving }: { complete: boolean; leaving: bo
   }, []);
 
   return createPortal(
-    <dialog ref={ref} className="pwi-workspace-loader" aria-label="Signing in"
+    <dialog ref={ref} className="pwi-workspace-loader" aria-labelledby="workspace-welcome" aria-describedby="workspace-subtitle"
       style={{
         '--pl-surface': token.colorBgContainer,
         '--pl-ink': token.colorText,
         '--pl-accent': token.colorPrimary,
-        '--pl-success': token.colorSuccess,
+        '--pl-ink-soft': token.colorTextSecondary,
         '--pl-crystal': token.cyan5,
         '--pl-white': token.colorWhite,
         '--pl-black': theme.getDesignToken().colorTextBase,
@@ -42,10 +33,10 @@ function WorkspaceLoader({ complete, leaving }: { complete: boolean; leaving: bo
       } as React.CSSProperties}
       data-leaving={leaving} onCancel={e => e.preventDefault()}>
       <CosmicStarfieldBackground />
-      <div role="status">
-        <LoginProgress complete={complete} />
-        <strong>Pakistan Wire Industries (Pvt.) Ltd.</strong>
-        <small>{complete ? 'Signed in' : 'Preparing your workspace…'}</small>
+      <div className="pwi-workspace-card">
+        <GearEmblem />
+        <h1 id="workspace-welcome">Welcome to Pakistan Wire Industries (Pvt.) Ltd.</h1>
+        <p id="workspace-subtitle">Enterprise Resource Planning (ERP) System</p>
       </div>
     </dialog>,
     document.body,
@@ -55,10 +46,11 @@ function WorkspaceLoader({ complete, leaving }: { complete: boolean; leaving: bo
 /** Keep one overlay mounted across the permission check and the dashboard's first render. */
 export function WorkspaceTransition({ children }: React.PropsWithChildren) {
   const location = useLocation();
-  const [opening, setOpening] = useState(() => Boolean(location.state?.openingWorkspace));
-  const [complete, setComplete] = useState(false);
+  const action = useNavigationType();
+  // A reload or history traversal can retain route state from an earlier login.
+  const [opening, setOpening] = useState(() => action === 'REPLACE' && Boolean(location.state?.openingWorkspace));
   const [leaving, setLeaving] = useState(false);
-  const finish = useCallback(() => setComplete(true), []);
+  const finish = useCallback(() => setLeaving(true), []);
   const active = opening && location.pathname === '/dashboard';
 
   useEffect(() => {
@@ -67,19 +59,15 @@ export function WorkspaceTransition({ children }: React.PropsWithChildren) {
       setOpening(false);
       return;
     }
-    if (complete && !leaving) {
-      const timer = window.setTimeout(() => setLeaving(true), 520);
-      return () => window.clearTimeout(timer);
-    }
     // A failed route mount or stalled request must never lock the workspace.
     const timer = window.setTimeout(() => setOpening(false), leaving ? 240 : 90000);
     return () => window.clearTimeout(timer);
-  }, [active, opening, complete, leaving]);
+  }, [active, opening, leaving]);
 
   return (
-    <WorkspaceReady.Provider value={active && !complete ? finish : null}>
+    <WorkspaceReady.Provider value={active && !leaving ? finish : null}>
       {children}
-      {active && <WorkspaceLoader complete={complete} leaving={leaving} />}
+      {active && <WorkspaceLoader leaving={leaving} />}
     </WorkspaceReady.Provider>
   );
 }
@@ -88,26 +76,8 @@ export function useWorkspaceReady(ready: boolean) {
   const finish = useContext(WorkspaceReady);
   useEffect(() => {
     if (!finish || !ready) return;
-    const home = document.querySelector('.erp-dash-home');
-    let frame = 0;
-    // Independent cards can keep their own skeleton after both dashboard waves settle.
-    const pending = () => home?.matches('.erp-dashboard--charts-enter')
-      || home?.querySelector('.erp-sk, .ant-spin-spinning');
-    const check = () => {
-      if (pending() || frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(() => {
-          frame = 0;
-          if (!pending()) finish();
-        });
-      });
-    };
-    const observer = new MutationObserver(check);
-    if (home) observer.observe(home, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
-    check();
-    return () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-    };
+    // Allow a cached dashboard to start its refresh before accepting readiness.
+    const frame = requestAnimationFrame(finish);
+    return () => cancelAnimationFrame(frame);
   }, [finish, ready]);
 }

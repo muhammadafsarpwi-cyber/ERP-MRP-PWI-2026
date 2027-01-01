@@ -1,4 +1,5 @@
 .pwi-workspace-loader {
+  box-sizing: border-box;
   position: fixed;
   inset: 0;
   isolation: isolate;
@@ -17,7 +18,10 @@
 .pwi-workspace-loader::backdrop { background: transparent; }
 .pwi-workspace-loader[open] { display: grid; place-items: center; }
 .pwi-workspace-loader[data-leaving="true"] { opacity: 0; }
-.pwi-workspace-loader [role="status"] {
+.pwi-workspace-card {
+  box-sizing: border-box;
+  width: min(100%, 580px);
+  min-width: 0;
   display: grid;
   justify-items: center;
   gap: 12px;
@@ -31,47 +35,35 @@
   backdrop-filter: blur(22px);
   text-align: center;
 }
-.pwi-workspace-loader strong {
-  font-size: clamp(18px, 2.4vw, 26px);
-  line-height: 1.3;
+.pwi-workspace-card .pwi-login-emblem {
+  --pl-soft: var(--pl-surface);
+  --pl-steel-high: color-mix(in srgb, var(--pl-white) 84%, var(--pl-crystal));
+  --pl-steel-mid: color-mix(in srgb, var(--pl-accent) 55%, var(--pl-white));
+  --pl-steel-shade: color-mix(in srgb, var(--pl-accent) 78%, var(--pl-black));
+  --pl-steel-low: color-mix(in srgb, var(--pl-accent) 42%, var(--pl-black));
+  width: clamp(90px, 23vw, 132px);
+  height: auto;
+  fill: var(--pl-ink);
+}
+
+/* Show the entire emblem even when the dashboard is already cached. */
+.pwi-workspace-card .pwi-login-emblem * { animation: none; }
+
+.pwi-workspace-card h1 {
+  margin: 0;
+  font-size: clamp(20px, 4.4vw, 32px);
+  font-weight: 750;
+  line-height: 1.28;
   text-wrap: balance;
 }
-.pwi-workspace-loader small { font-size: 14px; }
-.pwi-login-progress {
-  width: 1.35em;
-  height: 1.35em;
-  vertical-align: middle;
-  transition: color 200ms ease, filter 240ms ease;
+.pwi-workspace-card p {
+  margin: 0;
+  font-size: clamp(14px, 2.2vw, 17px);
+  line-height: 1.5;
+  text-wrap: balance;
+  color: var(--pl-ink-soft);
 }
-.pwi-workspace-loader .pwi-login-progress {
-  width: 64px;
-  height: 64px;
-  color: var(--pl-accent);
-}
-.pwi-login-progress circle {
-  transform-origin: center;
-  stroke-dasharray: 68 100;
-  animation: pwi-login-spin 780ms linear infinite;
-  transition: stroke-dasharray 180ms ease, opacity 220ms ease;
-}
-.pwi-login-progress path {
-  stroke-dasharray: 100;
-  stroke-dashoffset: 100;
-  transition: stroke-dashoffset 280ms 80ms ease-out;
-}
-.pwi-login-progress[data-complete="true"] {
-  color: color-mix(in srgb, var(--pl-success) 65%, var(--pl-crystal));
-  filter: drop-shadow(0 0 6px color-mix(in srgb, currentColor 65%, transparent));
-}
-.pwi-login-progress[data-complete="true"] circle {
-  stroke-dasharray: 100 100;
-  opacity: 0.32;
-  animation-play-state: paused;
-}
-.pwi-login-progress[data-complete="true"] path { stroke-dashoffset: 0; }
-@keyframes pwi-login-spin { to { transform: rotate(1turn); } }
+
 @media (prefers-reduced-motion: reduce) {
-  .pwi-login-progress circle { animation: none; }
-  .pwi-login-progress, .pwi-login-progress *, .pwi-workspace-loader,
-  .pwi-login-card.is-verified { transition: none; }
+  .pwi-workspace-loader { transition: none; }
 }

@@ -837,8 +837,11 @@ const LoginScreen: React.FC = () => {
         ? path
         : fallbackRoute
     );
-    // Open the route immediately so widgets can load without a blocking workspace overlay.
-    navigate(destination, { replace: true });
+    // Mount the dashboard and its welcome dialog in the same navigation.
+    navigate(destination, {
+      replace: true,
+      state: destination === '/dashboard' ? { openingWorkspace: true } : null,
+    });
     void prefetchAllLookups(true);
   };
 
