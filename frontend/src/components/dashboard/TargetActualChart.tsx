@@ -270,6 +270,18 @@ const weekdayDescription = (p: TrendPoint, unit: ProductionUnit) => !p.dateCount
   ? `${p.date}, no recorded dates`
   : `${p.date}, ${p.dateCount} recorded date${p.dateCount === 1 ? '' : 's'}, actual ${quantityFormat.format(p.actual)} ${unit}, target ${quantityFormat.format(p.target)} ${unit}, achievement ${p.target > 0 ? fmtPct(percentOf(p.actual, p.target)) : 'unavailable'}`;
 
+const chartMotion = `
+  @media (prefers-reduced-motion: no-preference) {
+    .dh-chart .production-column {
+      transition: transform 650ms cubic-bezier(0.22, 1.16, 0.36, 1), opacity 320ms ease-out;
+    }
+    .dh-chart .production-wave {
+      transition: opacity 420ms ease-out, transform 650ms cubic-bezier(0.22, 1.16, 0.36, 1);
+    }
+    .dh-chart .production-target { transition: stroke 420ms ease, stroke-width 420ms ease; }
+  }
+`;
+
 /** Actual output by department or as a trend, with target and average reference lines. */
 const TargetActualChart: React.FC<{
   view: TrendView;
@@ -318,7 +330,8 @@ const TargetActualChart: React.FC<{
   // The weekday chart always has seven equally spaced columns.
   const width = onSelectWeekday ? boxWidth : Math.max(boxWidth, padLeft + padRight + points.length * minStep);
   const step = Math.max(1, width - padLeft - padRight) / Math.max(1, points.length);
-  const labelGap = mode === 'trend' ? 13 : 6;
+  // Keep the same vertical scale in both modes so columns collapse onto their dots.
+  const labelGap = departmentColumns ? 6 : 13;
   const highest = Math.max(0, ...points.map((p) => p.actual));
   // One period alone is not a peak.
   const peak = points.filter((p) => p.actual > 0).length > 1 ? points.findIndex((p) => p.actual === highest) : -1;
@@ -327,20 +340,48 @@ const TargetActualChart: React.FC<{
 
   const chartHeight = height + badgeSpace;
   const bottom = chartHeight - PAD.bottom - (onSelectWeekday ? 34 : 0);
-  // The applied series is memoized independently of hover and chart measurements.
-  // Production by Department owns its separate column animation.
+  const plotH = bottom - top;
+  const previousHeights = useRef<number[]>([]);
+  const previousGrouping = useRef(grouping);
+  // Only data changes replay entry. Bar and Trend share the same points and baseline.
   useLayoutEffect(() => {
+    setHovered(null);
     const series = seriesRef.current;
-    if (departmentColumns || !points.length || !token.motion || !series?.animate
+    if (!points.length || !token.motion || !series?.animate
       || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    if (departmentColumns) {
+      // Match slots by their relative position when switching between seven weekdays and daily dates.
+      const before = previousHeights.current;
+      const heights = points.map(p => p.actual > 0 ? Math.max(2, plotH * p.actual / max) : 0);
+      const animations = Array.from(series.querySelectorAll<SVGGElement>('[data-column]'), column => {
+        const i = Number(column.dataset.column);
+        const prior = before[Math.floor((i + 0.5) * before.length / heights.length)] ?? 0;
+        const animation = column.animate([
+          { transform: `scaleY(${prior / heights[i]})` },
+          { transform: 'scaleY(1)' },
+        ], { duration: 650, easing: 'ease-out' });
+        return { animation, prior, i };
+      });
+      return () => {
+        // Preserve the displayed heights if another tab interrupts the easing.
+        for (const { animation, prior, i } of animations) {
+          const progress = animation.effect?.getComputedTiming().progress ?? 1;
+          heights[i] = prior + (heights[i] - prior) * progress;
+          animation.cancel();
+        }
+        previousHeights.current = heights;
+      };
+    }
+    const regrouping = previousGrouping.current !== grouping;
+    previousGrouping.current = grouping;
     const entry = series.animate([
       { transform: 'scaleY(0)', clipPath: 'inset(0 100% 0 0)' },
       { transform: 'scaleY(1)', clipPath: 'inset(0 0% 0 0)' },
-    ], { duration: 1800, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+    ], regrouping
+      ? { duration: 650, easing: 'ease-out' }
+      : { duration: 1800, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
     return () => entry.cancel();
-  }, [points, mode, unit, grouping, departmentColumns, token.motion]);
-
-  const plotH = bottom - top;
+  }, [points, unit, grouping, departmentColumns, token.motion, plotH, max]);
   const plotRight = width - padRight;
   const barW = departmentColumns ? Math.min(72, step * 0.76) : Math.min(grouping === 'day' ? 42 : 72, step * 0.68);
   const y = (v: number) => bottom - (Math.max(0, v) / max) * plotH;
@@ -351,6 +392,12 @@ const TargetActualChart: React.FC<{
   const pick = onSelectWeekday ?? (grouping === 'day' ? onSelectDate : undefined);
   const chosen = !onSelectWeekday && grouping === 'day' ? points.findIndex((p) => p.date === selectedDate) : -1;
   const active = hovered !== null ? points[hovered] : undefined;
+  const trend = mode === 'trend';
+  const waveStyle: React.CSSProperties = {
+    opacity: trend ? 1 : 0,
+    transformOrigin: `0 ${bottom}px`,
+    transform: trend ? 'scaleY(1)' : 'scaleY(0.92)',
+  };
   const tipAnchor = active && hovered !== null ? cx(hovered) : null;
 
   // Position against the visible scroll window, including single-period views.
@@ -492,6 +539,7 @@ const TargetActualChart: React.FC<{
 
   return (
     <div className={departmentColumns ? 'dh-chart production-department-columns' : 'dh-chart'} onMouseLeave={() => setHovered(null)}>
+      {token.motion && <style>{chartMotion}</style>}
       <div ref={boxRef} className="dh-chart__scroll">
         <div className="dh-chart__plot" style={{ width }}>
           <svg width={width} height={chartHeight} role={onSelectWeekday ? 'group' : 'img'} aria-label={label}>
@@ -502,7 +550,7 @@ const TargetActualChart: React.FC<{
                   <stop offset="100%" stopColor={`color-mix(in srgb, ${token.geekblue6} 75%, ${token.purple6})`} />
                 </linearGradient>
               )}
-              {mode === 'trend' && [targetColor, lineColor].map((color, i) => (
+              {!departmentColumns && [targetColor, lineColor].map((color, i) => (
                 <linearGradient key={color} id={`${id}area${i}`} x1="0%" y1="0%" x2="0%" y2="100%">
                   <stop offset="0%" stopColor={color} stopOpacity={0.28} />
                   <stop offset="60%" stopColor={color} stopOpacity={0.1} />
@@ -527,23 +575,28 @@ const TargetActualChart: React.FC<{
                 </g>
               );
             })}
-            {active && hovered !== null && (
-              mode === 'bar'
-                ? <rect x={cx(hovered) - step / 2} y={top} width={step} height={plotH} rx={Math.min(8, step / 2)} fill={token.colorFillTertiary} />
-                : <line x1={cx(hovered)} x2={cx(hovered)} y1={top} y2={bottom} stroke={token.colorBorder} />
-            )}
             <g ref={seriesRef} style={departmentColumns ? undefined : { transformOrigin: `0 ${bottom}px`, transformBox: 'view-box' }}>
-              {mode === 'trend' && curve && (
-                <g pointerEvents="none">
+              {!departmentColumns && curve && (
+                <g className="production-wave" style={waveStyle} pointerEvents="none">
                   <path d={area(targetPath)} fill={`url(#${id}area0)`} />
                   <path d={area(curve)} fill={`url(#${id}area1)`} />
                 </g>
               )}
-              {mode === 'bar' && points.map((p, i) => p.actual > 0 ? bar(p, i) : onSelectWeekday && (
+              {points.map((p, i) => p.actual > 0 ? (
+                <g key={p.date} data-column={i} className={departmentColumns ? undefined : 'production-column'}
+                  style={departmentColumns ? { transformOrigin: `0 ${bottom}px` } : {
+                    transformOrigin: `${cx(i)}px ${actualYs[i]}px`,
+                    transform: trend ? 'scale(0.12, 0.04)' : 'scale(1)',
+                    opacity: trend ? 0 : 1,
+                  }}>
+                  {bar(p, i)}
+                </g>
+              ) : onSelectWeekday && (
                 <line key={p.date} className="dh-chart__bar" x1={cx(i) - barW / 2} x2={cx(i) + barW / 2}
                   y1={bottom} y2={bottom} stroke={token.colorTextTertiary} strokeDasharray={p.dateCount ? undefined : '2 3'} />
               ))}
               <path
+                className="production-target"
                 d={targetPath}
                 fill="none"
                 stroke={mode === 'trend' ? targetColor : token.colorTextSecondary}
@@ -552,8 +605,8 @@ const TargetActualChart: React.FC<{
                 strokeLinecap={mode === 'trend' ? 'round' : undefined}
                 strokeLinejoin="round"
               />
-              {mode === 'trend' && (
-                <>
+              {!departmentColumns && (
+                <g className="production-wave" style={waveStyle}>
                   <path
                     d={curve}
                     fill="none"
@@ -563,7 +616,7 @@ const TargetActualChart: React.FC<{
                     strokeLinejoin="round"
                   />
                   {points.map(node)}
-                </>
+                </g>
               )}
             </g>
             {average !== null && (
@@ -572,6 +625,19 @@ const TargetActualChart: React.FC<{
                 <text x={onSelectWeekday ? plotRight : plotRight + 8} textAnchor={onSelectWeekday ? 'end' : 'start'}
                   y={y(average) + 4} className="dh-chart__average">{averageText}</text>
               </>
+            )}
+            {active && hovered !== null && active.dateCount !== 0 && (
+              <g pointerEvents="none" transform={`translate(${cx(hovered)}, 0)`}>
+                <line y1={top} y2={bottom} stroke={token.colorPrimary} strokeWidth={1.5}
+                  strokeDasharray="4 3" strokeOpacity={0.85} />
+                {[targetYs[hovered], actualYs[hovered]].map((cy, i) => {
+                  const color = i ? lineColor : targetColor;
+                  return (
+                    <circle key={i} cy={cy} r={5} fill={color} stroke={token.colorBgContainer} strokeWidth={2}
+                      style={{ filter: `drop-shadow(0 0 4px ${color})` }} />
+                  );
+                })}
+              </g>
             )}
             {points.map(periodLabel)}
             {points.map((p, i) => {
@@ -628,8 +694,15 @@ const TargetActualChart: React.FC<{
             ))}
           </svg>
           {active && hovered !== null && (
-            <div ref={tipRef} className="dh-chart__tip" style={{ maxWidth: boxWidth - 8 }}>
-              <b>
+            <div ref={tipRef} className="dh-chart__tip" style={{
+              maxWidth: boxWidth - 8, minWidth: Math.min(176, boxWidth - 8), pointerEvents: 'none',
+              borderRadius: token.borderRadiusLG, boxShadow: token.boxShadowSecondary,
+              borderColor: `color-mix(in srgb, ${token.colorPrimary} 28%, ${token.colorBorderSecondary})`,
+            }}>
+              <b style={{
+                borderRadius: 999, padding: '4px 10px', color: token.colorText,
+                background: `color-mix(in srgb, ${token.colorPrimary} 12%, ${token.colorBgElevated})`,
+              }}>
                 {onSelectWeekday ? active.date : bucketName(active.date, grouping)}
                 {hovered === peak && <em style={{ background: token.colorWarning, color: accentInk(token.colorWarning) }}>Peak</em>}
               </b>

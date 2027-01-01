@@ -66,7 +66,7 @@ interface Props {
   loading: boolean;
 }
 
-function ShareRing({ share, color, index }: { share: number; color: string; index: number }) {
+function ShareRing({ share, color }: { share: number; color: string }) {
   const { token } = theme.useToken();
   const arc = useRef<SVGCircleElement>(null);
   const label = useRef<HTMLElement>(null);
@@ -78,12 +78,11 @@ function ShareRing({ share, color, index }: { share: number; color: string; inde
     if (!token.motion || !circle?.animate || !text
       || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
 
-    const delay = index * 100;
     const animation = circle.animate([
       { strokeDasharray: '0 100', opacity: 0 },
       { opacity: 1, offset: 0.01 },
       { strokeDasharray: `${share} 100`, opacity: 1 },
-    ], { delay, duration: 1800, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'backwards' });
+    ], { duration: 1800, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'backwards' });
 
     // Read the arc's eased timing, avoiding a second clock or dashboard re-renders.
     text.textContent = '0.0%';
@@ -98,17 +97,16 @@ function ShareRing({ share, color, index }: { share: number; color: string; inde
       if (text.textContent !== value) text.textContent = value;
       frame = requestAnimationFrame(tick);
     };
-    const timer = window.setTimeout(tick, delay);
+    frame = requestAnimationFrame(tick);
     return () => {
-      window.clearTimeout(timer);
       cancelAnimationFrame(frame);
       animation.cancel();
       text.textContent = finalText;
     };
-  }, [share, finalText, index, token.motion]);
+  }, [share, finalText, token.motion]);
 
   return (
-    <div style={{ position: 'relative', display: 'grid', placeItems: 'center',
+    <div className="customer-share-ring" style={{ position: 'relative', display: 'grid', placeItems: 'center',
       width: 'min(100%, 98px)', aspectRatio: '1', margin: '0 auto', marginBottom: token.marginXS }}>
       <svg aria-hidden="true" viewBox="0 0 100 100" width="100%" height="100%"
         style={{ position: 'absolute', inset: 0 }} fill="none" strokeWidth={9}>
@@ -152,7 +150,6 @@ export default function CustomerShareRingsCard({ filters, period, loading }: Pro
     `color-mix(in srgb, ${token.gold5} 60%, ${token.orange6})`,
   ];
 
-  let ringIndex = 0;
   return (
     <SectionCard title={`Customer Share ${period || 'for Selected Period'}`}
       subtitle={['Dispatch volume', dashboardPeriod(dateFrom, dateTo)].filter(Boolean).join(' · ')}>
@@ -165,6 +162,23 @@ export default function CustomerShareRingsCard({ filters, period, loading }: Pro
       ) : (
         <div role="region" aria-label="Customer shares by dispatch volume" tabIndex={0}
           style={{ maxHeight: 404, overflowY: 'auto', fontVariantNumeric: 'tabular-nums' }}>
+          <style>{`
+            .customer-share-items > li:is(:hover, :focus-visible) .customer-share-ring {
+              filter: drop-shadow(0 0 5px color-mix(in srgb, var(--ring-color) 36%, transparent));
+            }
+            .customer-share-items:has(> li:is(:hover, :focus-visible)) > li:not(:hover, :focus-visible) {
+              opacity: 0.65;
+            }
+          `}</style>
+          {token.motion && <style>{`
+            @media (prefers-reduced-motion: no-preference) {
+              .customer-share-items > li { transition: opacity 220ms ease-out; }
+              .customer-share-ring { transition: transform 260ms ease-out, filter 220ms ease-out; }
+              .customer-share-items > li:is(:hover, :focus-visible) .customer-share-ring {
+                transform: scale(1.04);
+              }
+            }
+          `}</style>}
           {groups.map(({ unit, customers, total }) => (
             <section key={unit} style={{ paddingBottom: token.paddingSM }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap',
@@ -172,14 +186,16 @@ export default function CustomerShareRingsCard({ filters, period, loading }: Pro
                 <span>{customers.length} {customers.length === 1 ? 'customer' : 'customers'}</span>
                 <strong style={{ color: token.colorText }}>{fmtFigure(total, 2)} {unit}</strong>
               </div>
-              <ul style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(112px, 100%), 1fr))',
+              <ul className="customer-share-items" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(112px, 100%), 1fr))',
                 gap: `${token.marginLG}px ${token.marginSM}px`, listStyle: 'none', margin: 0, padding: 0 }}>
                 {customers.map(({ id, name, volume }, index) => {
                   const share = volume / total * 100;
                   const color = colors[index % colors.length];
                   return (
-                    <li key={id} style={{ textAlign: 'center', minWidth: 0, color: token.colorText }}>
-                      <ShareRing share={share} color={color} index={ringIndex++} />
+                    <li key={id} tabIndex={0} style={{
+                      '--ring-color': color, textAlign: 'center', minWidth: 0, color: token.colorText,
+                    } as React.CSSProperties}>
+                      <ShareRing share={share} color={color} />
                       <div style={{ fontWeight: 600, overflowWrap: 'anywhere', lineHeight: token.lineHeightSM }}>{name}</div>
                       <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM, marginTop: token.marginXXS }}>
                         {fmtFigure(volume, 2)} {unit}

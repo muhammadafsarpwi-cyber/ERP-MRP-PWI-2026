@@ -32,15 +32,10 @@ type View = 'output' | 'scrap' | 'weekday' | 'trend';
 // Both scrap segments grow together, preserving their relative share throughout.
 const entryMotion = `
   @keyframes productionDepartmentFill { from { width: 0; } }
-  @keyframes productionDepartmentRise { from { transform: scaleY(0); } }
   @media (prefers-reduced-motion: no-preference) {
     .production-department-rows .dh-bar > span {
-      animation: productionDepartmentFill 750ms cubic-bezier(0.22, 1, 0.36, 1) var(--row-delay) backwards;
-    }
-    .production-department-columns .dh-chart__bar {
-      transform-box: fill-box;
-      transform-origin: center bottom;
-      animation: productionDepartmentRise 750ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+      animation: productionDepartmentFill 650ms ease-out backwards;
+      transition: width 650ms ease-out;
     }
   }
 `;
@@ -93,6 +88,7 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
   const overview = weekday && !detail;
   const trendView = { ...daily, points: detail ? detail.days : overview ? weekdays : daily.points };
   const maxScrap = Math.max(0, ...rows.map((r) => r.rejectedKg + r.cuttingKg));
+  const scrapWidth = (kg: number) => maxScrap > 0 ? 100 * kg / maxScrap : 0;
   const gradient = (from: string, to: string) =>
     `linear-gradient(90deg, color-mix(in srgb, ${from} 85%, ${to}), color-mix(in srgb, ${to} 85%, ${from}))`;
   const fills = [
@@ -169,7 +165,6 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
             <TrendLegend view={trendView} grouping={overview ? 'weekday' : 'day'} />
             {detail && !detail.days.length ? <EmptyState title="No records for this weekday" /> : (
               <TargetActualChart
-                key={`${detail?.date ?? view}-${unit}`}
                 departmentColumns
                 view={trendView}
                 unit={unit}
@@ -184,35 +179,34 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
       ) : rows.length === 0 ? (
         <EmptyState title="No production recorded in this period" desc="Departments appear once entries are recorded" />
       ) : (
-        <ul key={view} className="dh-depts production-department-rows" style={{
+        <ul className="dh-depts production-department-rows" style={{
           display: 'flex', flexDirection: 'column', justifyContent: 'flex-start',
           gap: 14, paddingBlock: token.paddingXS,
         }}>
-          {rows.map((r, index) => (
-            <li key={r.id} title={`${fmtInt(r.entries)} entries`} style={{
-              padding: 0, rowGap: token.marginXS, '--row-delay': `${Math.min(index, 8) * 45}ms`,
-            } as React.CSSProperties}>
-              <span className="dh-depts__name" style={{ ...heading, overflowWrap: 'anywhere' }}>{r.name}</span>
-              {view === 'output' ? (
-                <>
-                  <span className="dh-depts__pct" style={heading}>{r.target > 0 ? fmtPct(r.pct) : '—'}</span>
-                  <DepartmentTrack>
-                    <span style={{
-                      width: `${Math.max(0, Math.min(100, r.pct))}%`, borderRadius: 'inherit',
-                      background: fills[index % fills.length],
-                      transition: `width ${token.motionDurationSlow} ${token.motionEaseInOut}`,
-                    }} />
-                  </DepartmentTrack>
-                  <span className="dh-depts__qty" style={{
-                    color: token.colorTextSecondary, fontSize: token.fontSizeSM,
-                    lineHeight: token.lineHeightSM, fontVariantNumeric: 'tabular-nums',
-                  }}>
-                    {fmtInt(r.actual)} of {fmtInt(r.target)} {r.unit}
-                  </span>
-                </>
-              ) : <ScrapMetrics row={r} max={maxScrap} {...scrapWeights(r, data, divisionId, divisionCode)} />}
-            </li>
-          ))}
+          {rows.map((r, index) => {
+            const scrap = view === 'scrap' ? scrapWeights(r, data, divisionId, divisionCode) : null;
+            const primary = scrap ? scrapWidth(scrap.rejectedKg ?? 0) : Math.max(0, Math.min(100, r.pct));
+            return (
+              <li key={r.id} title={`${fmtInt(r.entries)} entries`} style={{ padding: 0, rowGap: token.marginXS }}>
+                <span className="dh-depts__name" style={{ ...heading, overflowWrap: 'anywhere' }}>{r.name}</span>
+                <DepartmentTrack>
+                  <span style={{ width: `${primary}%`, background: scrap ? token.colorPrimary : fills[index % fills.length] }} />
+                  <span style={{ width: `${scrap ? scrapWidth(r.cuttingKg) : 0}%`, background: token.colorWarning }} />
+                </DepartmentTrack>
+                {!scrap ? (
+                  <>
+                    <span className="dh-depts__pct" style={heading}>{r.target > 0 ? fmtPct(r.pct) : '—'}</span>
+                    <span className="dh-depts__qty" style={{
+                      color: token.colorTextSecondary, fontSize: token.fontSizeSM,
+                      lineHeight: token.lineHeightSM, fontVariantNumeric: 'tabular-nums',
+                    }}>
+                      {fmtInt(r.actual)} of {fmtInt(r.target)} {r.unit}
+                    </span>
+                  </>
+                ) : <ScrapMetrics row={r} {...scrap} />}
+              </li>
+            );
+          })}
         </ul>
       )}
       {view === 'scrap' && rows.length > 0 && (
@@ -237,17 +231,12 @@ function DepartmentTrack({ children }: React.PropsWithChildren) {
   );
 }
 
-function ScrapMetrics({ row, max, outputKg, rejectedKg }: {
-  row: ProductionRow; max: number; outputKg: number | null; rejectedKg: number | null;
+function ScrapMetrics({ row, outputKg, rejectedKg }: {
+  row: ProductionRow; outputKg: number | null; rejectedKg: number | null;
 }) {
   const { token } = theme.useToken();
-  const width = (kg: number) => max > 0 ? `${100 * kg / max}%` : '0%';
   return (
     <>
-      <DepartmentTrack>
-        <span style={{ width: width(rejectedKg ?? 0), background: token.colorPrimary }} />
-        <span style={{ width: width(row.cuttingKg), background: token.colorWarning }} />
-      </DepartmentTrack>
       <span className="dh-depts__qty" style={{
         display: 'flex', flexWrap: 'wrap', gap: `${token.marginXXS}px ${token.marginLG}px`,
         fontVariantNumeric: 'tabular-nums', fontWeight: 600,

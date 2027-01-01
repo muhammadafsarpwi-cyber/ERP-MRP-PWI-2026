@@ -115,7 +115,8 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
                             contentStyle={{ background: token.colorBgElevated, color: token.colorText,
                               borderColor: token.colorBorderSecondary, borderRadius: token.borderRadius, boxShadow: token.boxShadowSecondary }} />
                           <Bar dataKey="value" fill={i % 2 ? token.colorSuccess : token.colorPrimary}
-                            maxBarSize={40} radius={[3, 3, 0, 0]} isAnimationActive={false}>
+                            maxBarSize={40} radius={[3, 3, 0, 0]} isAnimationActive={token.motion ? 'auto' : false}
+                            animationBegin={0} animationDuration={650} animationEasing="ease-out">
                             <LabelList dataKey="value" content={({ value, viewBox }) => {
                               if (!Number(value) || !viewBox || !('x' in viewBox)) return null;
                               const x = Number(viewBox.x) + Number(viewBox.width) / 2;
