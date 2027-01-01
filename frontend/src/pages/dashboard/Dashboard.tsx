@@ -1003,9 +1003,9 @@ const DashboardContent: React.FC = () => {
               <Link to="/sales/orders">View Full Queue <span aria-hidden="true">→</span></Link>
             </footer>
           </section>
-          <MachinePerformance items={machinePerf} unitByDepartment={unitByDepartment} loading={secondaryLoading} nav={navigate} />
           <OtherWarehousesCard inventory={inventory} loading={secondaryLoading}
             divisionId={appliedFilters.divisionId} divisionCode={activeDivision?.divisionCode} />
+          <MachinePerformance items={machinePerf} unitByDepartment={unitByDepartment} loading={secondaryLoading} nav={navigate} />
         </div>
       </div>
 
