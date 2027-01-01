@@ -79,20 +79,132 @@
   background: var(--theme-accent);
   border-color: var(--theme-accent);
   color: var(--theme-on-accent);
-  box-shadow: 0 2px 8px var(--theme-accent-soft);
+  box-shadow: var(--erp-button-rim), 0 2px 8px var(--theme-accent-soft);
 }
 
 .ant-btn.ant-btn-primary.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled):where(:not([style*='background']):not(.ant-btn-dangerous):not(.ant-btn-background-ghost)):hover {
   background: var(--theme-accent-hover);
   border-color: var(--theme-accent-hover);
   color: var(--theme-on-accent);
-  box-shadow: 0 4px 14px var(--theme-accent-ring);
+  box-shadow: var(--erp-button-rim), 0 4px 14px var(--theme-accent-ring);
 }
 
 .ant-btn.ant-btn-primary.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled):where(:not([style*='background']):not(.ant-btn-dangerous):not(.ant-btn-background-ghost)):active {
   background: var(--theme-accent-active);
   border-color: var(--theme-accent-active);
   color: var(--theme-on-accent);
+}
+
+/* Keep the two light effects inside the button without clipping focus rings or badges. */
+@property --erp-beam-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+:root {
+  --erp-button-rim: inset 0 1px 0 color-mix(in srgb, var(--erp-button-light) 42%, transparent);
+}
+
+.ant-btn:is(.ant-btn-default, .ant-btn-primary):where(:not(:disabled, .ant-btn-disabled)) {
+  box-shadow: var(--erp-button-rim);
+}
+
+:is(.ant-btn.ant-btn-default, .erp-header-extra .ant-btn-text, [role='toolbar'] .ant-btn-text):where(
+  :not(:disabled, .ant-btn-disabled, .ant-btn-dangerous, .ant-btn-background-ghost, [style*='background'])
+) {
+  background-color: color-mix(in srgb, var(--theme-surface) 78%, transparent);
+  -webkit-backdrop-filter: blur(12px) saturate(125%);
+  backdrop-filter: blur(12px) saturate(125%);
+  box-shadow: var(--erp-button-rim), 0 2px 6px color-mix(in srgb, var(--theme-accent) 7%, transparent);
+}
+
+:is(.ant-btn.ant-btn-default, .erp-header-extra .ant-btn-text, [role='toolbar'] .ant-btn-text):not(
+  :disabled, .ant-btn-disabled, .ant-btn-loading, .ant-btn-dangerous, .ant-btn-background-ghost
+):hover {
+  box-shadow: var(--erp-button-rim), 0 3px 14px color-mix(in srgb, var(--theme-accent) 21%, transparent);
+}
+
+.ant-segmented .ant-segmented-item,
+.ant-segmented .ant-segmented-thumb {
+  border-radius: 999px;
+}
+
+.ant-segmented :is(.ant-segmented-thumb, .ant-segmented-item-selected) {
+  box-shadow: var(--erp-button-rim), 0 2px 7px color-mix(in srgb, var(--theme-accent) 18%, transparent);
+  background-image: linear-gradient(color-mix(in srgb, var(--theme-accent) 9%, transparent), transparent);
+}
+
+/* Ant measures variable-width items and supplies the translation and width. */
+.ant-tabs .ant-tabs-ink-bar { border-radius: 999px; }
+.ant-tabs-top[class*='filter' i] > .ant-tabs-nav .ant-tabs-ink-bar,
+[class*='filter' i] > .ant-tabs-top > .ant-tabs-nav .ant-tabs-ink-bar {
+  height: 100%;
+  background: color-mix(in srgb, var(--theme-accent) 13%, transparent);
+  pointer-events: none;
+}
+
+@keyframes erp-button-beam {
+  to { --erp-beam-angle: 360deg; }
+}
+@keyframes erp-button-idle {
+  0%, 83% { background-position: 130% 0; }
+  100% { background-position: -30% 0; }
+}
+@keyframes erp-button-sweep {
+  from { background-position: 130% 0; }
+  to { background-position: -30% 0; }
+}
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  .ant-btn-primary:not(:disabled, .ant-btn-disabled, .ant-btn-dangerous, .ant-btn-loading, .ant-btn-background-ghost)::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background: linear-gradient(115deg, transparent 43%,
+      color-mix(in srgb, var(--erp-button-light) 21%, transparent) 50%, transparent 57%) 130% 0 / 260% 100% no-repeat;
+    animation: erp-button-idle 8s linear infinite;
+  }
+  .ant-btn-primary:not(:disabled, .ant-btn-disabled, .ant-btn-loading):hover::after {
+    animation: erp-button-sweep 680ms ease-out both;
+  }
+  @supports (mask-composite: exclude) {
+    .ant-btn-primary:not(:disabled, .ant-btn-disabled, .ant-btn-dangerous, .ant-btn-loading, .ant-btn-background-ghost)::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      padding: 1px;
+      background: conic-gradient(from var(--erp-beam-angle), transparent 68%,
+        color-mix(in srgb, var(--erp-button-light) 78%, transparent) 94%, transparent);
+      mask: linear-gradient(currentColor 0 0) content-box, linear-gradient(currentColor 0 0);
+      mask-composite: exclude;
+      animation: erp-button-beam 5s linear infinite;
+    }
+  }
+  :is(button, .ant-btn):not(:disabled, .ant-btn-disabled, [aria-disabled='true'], .ant-btn-loading):active {
+    transform: translateY(1px) scale(0.975) !important;
+    transition-duration: 80ms;
+  }
+  :is(button, .ant-btn) :is(.anticon-arrow-right, .anticon-arrow-up-right, .anticon-export, .anticon-right, .erp-welcome-enter-arrow) {
+    transition: transform var(--erp-motion-fast) var(--erp-motion-ease);
+  }
+  :is(button, .ant-btn):not(:disabled, .ant-btn-disabled, .ant-btn-loading):hover
+    :is(.anticon-arrow-right, .anticon-arrow-up-right, .anticon-export, .anticon-right, .erp-welcome-enter-arrow) {
+    transform: translateX(3px);
+  }
+  .ant-segmented .ant-segmented-thumb-motion-appear-active,
+  .ant-tabs .ant-tabs-ink-bar-animated {
+    transition-duration: var(--erp-motion-slow);
+    transition-timing-function: var(--erp-motion-ease);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ant-segmented .ant-segmented-thumb-motion-appear-active,
+  .ant-tabs .ant-tabs-ink-bar-animated { transition: none; }
 }
 
 /* ── Opt-outs ─────────────────────────────────────────────────────────── */

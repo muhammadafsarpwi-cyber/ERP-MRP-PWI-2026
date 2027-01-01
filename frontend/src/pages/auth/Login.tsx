@@ -10,7 +10,7 @@ import apiService, { API_BASE_URL } from '../../services/api';
 import { partySessionKey } from '../portal/PartyLedgerPortal';
 import { prefetchAllLookups } from '../../services/lookupsCache';
 import AuthError from '../../components/auth/AuthError';
-import { WorkspaceLoader } from '../../components/auth/WorkspaceTransition';
+import { LoginProgress } from '../../components/auth/WorkspaceTransition';
 import CosmicStarfieldBackground from '../../components/auth/CosmicStarfieldBackground';
 import PasswordField from '../../components/auth/PasswordField';
 import ThemeToggle from '../../components/auth/ThemeToggle';
@@ -688,12 +688,11 @@ const LoginScreen: React.FC = () => {
   const navigate = useNavigate();
   useEffect(() => {
     if (!verifiedDestination) return;
-    const timer = window.setTimeout(() => {
-      navigate(verifiedDestination, {
-        replace: true,
-        state: verifiedDestination === '/dashboard' ? { openingWorkspace: true } : null,
-      });
-    }, 420);
+    if (verifiedDestination === '/dashboard') {
+      navigate('/dashboard', { replace: true, state: { openingWorkspace: true } });
+      return;
+    }
+    const timer = window.setTimeout(() => navigate(verifiedDestination, { replace: true }), 500);
     return () => window.clearTimeout(timer);
   }, [navigate, verifiedDestination]);
   const location = useLocation();
@@ -748,21 +747,8 @@ const LoginScreen: React.FC = () => {
     document.title =
       'Manufacturing & Operations Platform | Pakistan Wire Industries (Pvt.) LTD.';
 
-    // If starting a fresh session without passing the Welcome screen first, redirect to Welcome (/)
-    if (process.env.NODE_ENV !== 'test') {
-      try {
-        const welcomePassed = sessionStorage.getItem('pwi_welcome_passed');
-        if (!welcomePassed && !scanReturn && redirect?.split('?')[0] !== '/portal/ledger') {
-          navigate('/', { replace: true });
-          return;
-        }
-      } catch {
-        /* ignore */
-      }
-    }
-
     if (redirecting) {
-      navigate(scanReturn ?? '/dashboard', { replace: true });
+      setVerifiedDestination(scanReturn ?? '/dashboard');
     } else if (process.env.NODE_ENV !== 'test') {
       // Pre-warm backend container and reflect real health status
       apiService
@@ -770,7 +756,7 @@ const LoginScreen: React.FC = () => {
         .then(() => setServerOnline(true))
         .catch(() => setServerOnline(false));
     }
-  }, [redirecting, navigate, scanReturn, redirect]);
+  }, [redirecting, scanReturn]);
 
   // A returning user only needs the password; refresh their name and photo quietly.
   useEffect(() => {
@@ -867,8 +853,9 @@ const LoginScreen: React.FC = () => {
     setVerifiedDestination(destination);
   };
 
+  const busy = redirecting || loading || passkeyBusy !== null || Boolean(verifiedDestination);
   const onPasskeySignIn = async (enrollment?: DeviceEnrollment) => {
-    if (loading || passkeyBusy) return;
+    if (busy) return;
     setPasskeyBusy(enrollment?.credentialId ?? ANY_PASSKEY);
     setError(null);
     setQuickError(null);
@@ -890,6 +877,7 @@ const LoginScreen: React.FC = () => {
   };
 
   const onFinish = async (values: LoginFormValues) => {
+    if (busy) return;
     setLoading(true);
     setError(null);
     setQuickError(null);
@@ -912,7 +900,7 @@ const LoginScreen: React.FC = () => {
         sessionStorage.setItem(partySessionKey + '_until', String(Date.now() + 30 * 60_000));
         const destination = scanReturn || (redirect?.split('?')[0] === '/portal/ledger' ? redirect : '');
         const query = destination ? new URL(destination, window.location.origin).search : '';
-        navigate('/portal/ledger' + query, { replace: true });
+        setVerifiedDestination('/portal/ledger' + query);
         return;
       }
       const response = await apiService.post<PasskeySession>('/auth/login', {
@@ -939,14 +927,9 @@ const LoginScreen: React.FC = () => {
     }
   };
 
-  if (redirecting) {
-    return null;
-  }
-
   // The one-second clock above re-renders this screen, which drives the countdown.
   const cooldownSeconds = Math.ceil((cooldownUntil - Date.now()) / 1000);
   const showQuickShift = passkeySupport.supported && enrollments.length > 0;
-  const busy = loading || passkeyBusy !== null || Boolean(verifiedDestination);
   const serverStatus =
     serverOnline === null ? 'Checking server' : serverOnline ? 'Server online' : 'Server not responding';
 
@@ -964,6 +947,7 @@ const LoginScreen: React.FC = () => {
     '--pl-link': token.colorLink,
     '--pl-on-accent': accentInk(token.colorPrimary),
     '--pl-accent-bg': token.colorPrimaryBg,
+    '--pl-success': token.colorSuccess,
     '--pl-warning': token.colorWarning,
     '--pl-error': token.colorError,
     // Ant Design's default base text is true black; the active palette's flips in Dark.
@@ -986,11 +970,11 @@ const LoginScreen: React.FC = () => {
       <ArtFills />
       <CosmicStarfieldBackground />
 
-      <aside className="pwi-login-brand-panel" aria-label="Pakistan Wire Industries (Pvt.) Ltd">
+      <aside className="pwi-login-brand-panel" aria-label="Pakistan Wire Industries (Pvt.) Ltd.">
         <div className="erp-auth-panel-brand pwi-login-brand" data-testid="login-organization">
           <GearEmblem />
           <div>
-            <p className="pwi-login-company">Pakistan Wire Industries (Pvt.) Ltd</p>
+            <p className="pwi-login-company">Pakistan Wire Industries (Pvt.) Ltd.</p>
             <p className="pwi-login-scope" data-testid="login-core-tagline">
               Enterprise Resource Planning
             </p>
@@ -1151,8 +1135,16 @@ const LoginScreen: React.FC = () => {
               <Link to="/forgot-password">Forgot password?</Link>
             </div>
 
-            <Button className="pwi-login-submit" htmlType="submit" block loading={loading}>
-              {verifiedDestination ? 'Signed in' : loading ? 'Signing in' : activate ? 'Save password and sign in' : 'Sign in'}
+            <Button
+              className="pwi-login-submit"
+              htmlType="submit"
+              block
+              type="primary"
+              icon={busy && <LoginProgress complete={Boolean(verifiedDestination && verifiedDestination !== '/dashboard')} />}
+              aria-live="polite"
+              aria-busy={busy && !verifiedDestination}
+            >
+              {verifiedDestination ? 'Signed in' : busy ? 'Signing in' : activate ? 'Save password and sign in' : 'Sign in'}
             </Button>
 
             <PasskeyLoginButton
@@ -1163,7 +1155,6 @@ const LoginScreen: React.FC = () => {
             />
           </Form>
         </section>
-        {verifiedDestination === '/dashboard' && <WorkspaceLoader verifying />}
 
         <Link className="pwi-login-back" to="/">
           Back to the welcome screen

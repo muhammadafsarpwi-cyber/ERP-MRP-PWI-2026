@@ -410,6 +410,7 @@ const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
     // trivially inspectable in devtools.
     root.setAttribute('data-glass', draft.glass ? 'on' : 'off');
     root.setAttribute('data-corner-style', draft.cornerStyle);
+    root.style.setProperty('--erp-button-light', antdTheme.getDesignToken().colorWhite);
     applyCssVars(buildCssVars(resolvedMode, roles, draft.paletteId, Boolean(draft.customAccent)));
     // Marks the shared white panels in theme.css that should use the palette's cards.
     root.toggleAttribute('data-studio', Boolean(roles.studio));

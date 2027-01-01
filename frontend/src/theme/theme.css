@@ -753,45 +753,33 @@ html[data-theme='dark'] .erp-theme-popover .ant-popover-inner {
   align-items: center !important;
 }
 
-/* Header extra buttons & toolbar:
-   Purple / Accent outline border by default.
-   On mouse hover: fills with purple background and text / icons turn white. */
-.erp-header-extra .ant-btn,
-.erp-toolbar-action-btn {
-  background: transparent !important;
-  border: 1.5px solid var(--theme-accent, #6366f1) !important;
-  color: var(--theme-accent, #6366f1) !important;
+/* Header and toolbar actions share a frosted surface and readable accent ink. */
+:is(.erp-header-extra .ant-btn, .erp-toolbar-action-btn):where(
+  :not(.ant-btn-dangerous, .ant-btn-background-ghost, [style*='background'])
+) {
+  background: color-mix(in srgb, var(--theme-surface) 78%, transparent) !important;
+  -webkit-backdrop-filter: blur(12px) saturate(125%);
+  backdrop-filter: blur(12px) saturate(125%);
+  border: 1px solid color-mix(in srgb, var(--theme-accent) 52%, var(--theme-border)) !important;
+  color: var(--theme-link) !important;
   font-weight: 600 !important;
   border-radius: 6px !important;
-  transition: all 0.22s ease-in-out !important;
-  box-shadow: none !important;
+  box-shadow: var(--erp-button-rim) !important;
   flex-shrink: 0 !important;
   white-space: nowrap !important;
 }
 
-.erp-header-extra .ant-btn .anticon,
-.erp-header-extra .ant-btn svg,
-.erp-toolbar-action-btn .anticon,
-.erp-toolbar-action-btn svg {
-  color: var(--theme-accent, #6366f1) !important;
-  fill: currentColor !important;
-  transition: all 0.22s ease-in-out !important;
+:is(.erp-header-extra .ant-btn, .erp-toolbar-action-btn):not(
+  :disabled, .ant-btn-disabled, .ant-btn-loading, .ant-btn-dangerous, .ant-btn-background-ghost, [style*='background']
+):hover {
+  background: var(--theme-accent) !important;
+  color: var(--theme-on-accent) !important;
+  border-color: var(--theme-accent) !important;
+  box-shadow: var(--erp-button-rim), 0 4px 14px color-mix(in srgb, var(--theme-accent) 26%, transparent) !important;
 }
 
-.erp-header-extra .ant-btn:hover,
-.erp-toolbar-action-btn:hover {
-  background: var(--theme-accent, #6366f1) !important;
-  color: #ffffff !important;
-  border-color: var(--theme-accent, #6366f1) !important;
-  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35) !important;
-}
-
-.erp-header-extra .ant-btn:hover .anticon,
-.erp-header-extra .ant-btn:hover svg,
-.erp-toolbar-action-btn:hover .anticon,
-.erp-toolbar-action-btn:hover svg {
-  color: #ffffff !important;
-  fill: #ffffff !important;
+:is(.erp-header-extra .ant-btn, .erp-toolbar-action-btn) .anticon {
+  color: inherit;
 }
 
 /* Viewport Lock & Theme Studio Responsive Constraints */

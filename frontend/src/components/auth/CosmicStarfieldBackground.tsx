@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 
 /**
  * Night sky behind the login page: a slowly turning dome of stars, the North
@@ -441,76 +441,86 @@ function findStage(ctx: CanvasRenderingContext2D, width: number, height: number)
   return stage;
 }
 
+function startSky(canvases: HTMLCanvasElement[]) {
+  const [sky, stars] = canvases.map((canvas) => canvas?.getContext('2d') ?? null);
+  if (!sky || !stars) return undefined;
+
+  const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let dome: Dome | undefined;
+  let groups: StarGroup[] = [];
+  let frame = 0;
+  let seconds = 0;
+  let last = 0;
+
+  const tick = (now: number) => {
+    // Browsers stop calling this in a hidden tab; the cap lets the sky carry on where it was.
+    seconds += Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (dome) drawFrame(stars, dome, groups, seconds, true);
+    frame = window.requestAnimationFrame(tick);
+  };
+
+  const start = () => {
+    window.cancelAnimationFrame(frame);
+    if (!dome) return;
+    if (motionQuery.matches) {
+      drawFrame(stars, dome, groups, seconds, false);
+      return;
+    }
+    last = performance.now();
+    frame = window.requestAnimationFrame(tick);
+  };
+
+  const resize = () => {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    // A hidden pane can report 0; it sends a resize once it is shown.
+    if (!width || !height) return;
+    const sharpest = Math.max(1, Math.sqrt(MAX_CANVAS_PIXELS / (width * height)));
+    const scale = Math.min(window.devicePixelRatio || 1, 2, sharpest);
+    canvases.forEach((canvas) => {
+      canvas!.width = Math.round(width * scale);
+      canvas!.height = Math.round(height * scale);
+    });
+    sky.setTransform(scale, 0, 0, scale, 0, 0);
+    stars.setTransform(scale, 0, 0, scale, 0, 0);
+    dome = createDome(width, height, findStage(stars, width, height));
+    groups = createStars(dome);
+    drawSky(sky, dome);
+    start();
+  };
+
+  resize();
+  window.addEventListener('resize', resize);
+  motionQuery.addEventListener('change', start);
+  return () => {
+    window.cancelAnimationFrame(frame);
+    window.removeEventListener('resize', resize);
+    motionQuery.removeEventListener('change', start);
+  };
+}
+
+// React swaps the login and workspace hosts in one commit. Transfer the live
+// canvases before paint and release them if no host takes over.
+let liveSky: { canvases: HTMLCanvasElement[]; stop?: () => void } | undefined;
+
 const CosmicStarfieldBackground: React.FC = () => {
-  const skyRef = useRef<HTMLCanvasElement>(null);
-  const starsRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    const canvases = [skyRef.current, starsRef.current];
-    const [sky, stars] = canvases.map((canvas) => canvas?.getContext('2d') ?? null);
-    if (!sky || !stars) return undefined;
-
-    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-    let dome: Dome | undefined;
-    let groups: StarGroup[] = [];
-    let frame = 0;
-    let seconds = 0;
-    let last = 0;
-
-    const tick = (now: number) => {
-      // Browsers stop calling this in a hidden tab; the cap lets the sky carry on where it was.
-      seconds += Math.min(0.05, (now - last) / 1000);
-      last = now;
-      if (dome) drawFrame(stars, dome, groups, seconds, true);
-      frame = window.requestAnimationFrame(tick);
-    };
-
-    const start = () => {
-      window.cancelAnimationFrame(frame);
-      if (!dome) return;
-      if (motionQuery.matches) {
-        drawFrame(stars, dome, groups, seconds, false);
-        return;
-      }
-      last = performance.now();
-      frame = window.requestAnimationFrame(tick);
-    };
-
-    const resize = () => {
-      const width = window.innerWidth;
-      const height = window.innerHeight;
-      // A hidden pane can report 0; it sends a resize once it is shown.
-      if (!width || !height) return;
-      const sharpest = Math.max(1, Math.sqrt(MAX_CANVAS_PIXELS / (width * height)));
-      const scale = Math.min(window.devicePixelRatio || 1, 2, sharpest);
-      canvases.forEach((canvas) => {
-        canvas!.width = Math.round(width * scale);
-        canvas!.height = Math.round(height * scale);
-      });
-      sky.setTransform(scale, 0, 0, scale, 0, 0);
-      stars.setTransform(scale, 0, 0, scale, 0, 0);
-      dome = createDome(width, height, findStage(stars, width, height));
-      groups = createStars(dome);
-      drawSky(sky, dome);
-      start();
-    };
-
-    resize();
-    window.addEventListener('resize', resize);
-    motionQuery.addEventListener('change', start);
+  const host = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const container = host.current!;
+    const canvases = liveSky?.canvases ?? [document.createElement('canvas'), document.createElement('canvas')];
+    container.append(...canvases);
+    liveSky ??= { canvases, stop: startSky(canvases) };
     return () => {
-      window.cancelAnimationFrame(frame);
-      window.removeEventListener('resize', resize);
-      motionQuery.removeEventListener('change', start);
+      queueMicrotask(() => {
+        if (container.isConnected || canvases[0].parentNode !== container || liveSky?.canvases !== canvases) return;
+        liveSky.stop?.();
+        liveSky = undefined;
+      });
     };
   }, []);
 
-  return (
-    <div className="pwi-login-sky" data-testid="login-starfield" aria-hidden="true">
-      <canvas ref={skyRef} />
-      <canvas ref={starsRef} />
-    </div>
-  );
+  return <div ref={host} className="pwi-login-sky" data-testid="login-starfield" aria-hidden="true" />;
 };
 
 export default CosmicStarfieldBackground;

@@ -38,7 +38,6 @@ const Welcome: React.FC = () => {
   const { config, welcomePortal, divisions } = useCompanyWelcomeConfig();
   // The hook filters into a new array on every render; keep one until the settings change.
   const enabledDivisions = useMemo(() => divisions.filter((d) => d.enabled), [divisions]);
-  const [exiting, setExiting] = useState(false);
   const leavingRef = useRef(false);
   const [activeDivisionIdx, setActiveDivisionIdx] = useState(0);
   const [activeStageIdx, setActiveStageIdx] = useState(0);
@@ -135,19 +134,7 @@ const Welcome: React.FC = () => {
     if (useMusicStore.getState().isPlaying) {
       useMusicStore.getState().pause();
     }
-    setExiting(true);
-
-    try {
-      sessionStorage.setItem('pwi_welcome_passed', 'true');
-    } catch {
-      /* ignore */
-    }
-
-    if (process.env.NODE_ENV === 'test') {
-      navigate('/login', { replace: true });
-    } else {
-      window.setTimeout(() => navigate('/login', { replace: true }), 380);
-    }
+    navigate('/login', { replace: true });
   }, [navigate]);
 
   useEffect(() => {
@@ -170,7 +157,7 @@ const Welcome: React.FC = () => {
   }, [handleEnter, handleNextDivision, handlePrevDivision]);
 
   return (
-    <div className={`erp-welcome-root${exiting ? ' is-exiting' : ''}`}>
+    <div className="erp-welcome-root">
       {/* Top Corporate Ribbon: Brand Identity, Dynamic Division Marquee, Install App, Theme & Audio Controls */}
       <WelcomeTopRibbon />
       <div className="erp-welcome-gear" style={GEAR_COLORS}>

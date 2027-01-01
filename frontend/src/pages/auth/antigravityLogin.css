@@ -131,9 +131,13 @@ html[data-theme='light'] .erp-auth-root.is-antigravity {
    --------------------------------------------------------------------- */
 /* Soft-tactile surfaces: one light source at the top left. The shade carries a
    little of the theme accent; its strength depends on Light or Dark mode. */
+.pwi-workspace-loader,
 .pwi-login {
-  --pl-sky-top: #030712;
-  --pl-sky-low: #071326;
+  --pl-sky-top: color-mix(in srgb, var(--pl-crystal-blue) 10%, var(--pl-black));
+  --pl-sky-low: color-mix(in srgb, var(--pl-crystal-blue) 20%, var(--pl-black));
+}
+
+.pwi-login {
   --pl-sky-steel: var(--pl-accent);
   --pl-sky-ink: color-mix(in srgb, var(--pl-white) 94%, var(--pl-sky-steel));
   --pl-sky-ink-soft: color-mix(in srgb, var(--pl-white) 74%, var(--pl-sky-low));
@@ -683,7 +687,7 @@ html[data-theme='dark'] .pwi-login-slide li + li::before {
 }
 
 .pwi-login-card.is-verified {
-  --frame-light: #10B981;
+  --frame-light: color-mix(in srgb, var(--pl-success) 65%, var(--pl-crystal));
   --frame-edge: var(--frame-light);
   --frame-warm: var(--frame-light);
   border-color: var(--frame-light);
@@ -856,30 +860,19 @@ html[data-theme='dark'] .pwi-login-slide li + li::before {
   box-shadow: inset 1px 1px 3px var(--pl-shade);
 }
 
-/* Raised at rest, solid accent on hover, focus, press and while signing in */
+/* Use the shared primary surface until the form locks during sign-in. */
 .pwi-login-card .pwi-login-submit.ant-btn {
   height: 46px;
   border: 0;
   border-radius: 12px;
-  background: var(--pl-soft);
-  box-shadow: var(--pl-raised);
-  color: var(--pl-link);
   font-size: 15px;
   font-weight: 700;
-  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
 }
 
-.pwi-login-card .pwi-login-submit.ant-btn:not(:disabled):hover,
-.pwi-login-card .pwi-login-submit.ant-btn:not(:disabled):focus-visible,
-.pwi-login-card .pwi-login-submit.ant-btn:not(:disabled):active,
-.pwi-login-card .pwi-login-submit.ant-btn.ant-btn-loading {
-  background: var(--pl-accent);
-  box-shadow: inset 0 -3px 0 var(--pl-amber), var(--pl-raised);
-  color: var(--pl-on-accent);
-}
-
-.pwi-login-card .pwi-login-submit.ant-btn:not(:disabled):active {
-  box-shadow: inset 3px 3px 6px var(--pl-shade);
+.pwi-login-card .pwi-login-submit.ant-btn:disabled {
+  background: var(--pl-soft);
+  color: var(--pl-ink);
+  box-shadow: var(--pl-recessed);
 }
 
 /* BiometricLogin styles this button inline, so the overrides need !important. */
@@ -899,7 +892,6 @@ html[data-theme='dark'] .pwi-login-slide li + li::before {
   box-shadow: var(--pl-recessed);
 }
 
-.pwi-login-card .pwi-login-submit.ant-btn:disabled:not(.ant-btn-loading),
 .pwi-login-card [data-testid='passkey-login-button']:disabled:not(.ant-btn-loading) {
   box-shadow: none;
   opacity: 0.5;

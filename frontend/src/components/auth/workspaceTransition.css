@@ -1,74 +1,77 @@
 .pwi-workspace-loader {
-  --ice: #86efff;
-  --azure: #3088ee;
   position: fixed;
   inset: 0;
-  z-index: 10000;
+  isolation: isolate;
   width: 100%;
   height: 100%;
   max-width: none;
   max-height: none;
   margin: 0;
-  padding: 0;
+  padding: 20px;
   border: 0;
-  color: #f0fbff;
-  background: radial-gradient(ellipse at center, rgb(14 43 75 / 93%), rgb(3 7 18 / 98%));
-  -webkit-backdrop-filter: blur(26px);
-  backdrop-filter: blur(26px);
+  color: var(--pl-ink);
+  background: linear-gradient(var(--pl-sky-top), var(--pl-sky-low));
   transition: opacity 220ms ease;
 }
 
 .pwi-workspace-loader::backdrop { background: transparent; }
 .pwi-workspace-loader[open] { display: grid; place-items: center; }
-.pwi-workspace-loader[data-verifying="true"] {
-  background: rgb(3 7 18 / 28%);
-  -webkit-backdrop-filter: blur(2px);
-  backdrop-filter: blur(2px);
-}
 .pwi-workspace-loader[data-leaving="true"] { opacity: 0; }
-.pwi-workspace-loader > div {
+.pwi-workspace-loader [role="status"] {
   display: grid;
   justify-items: center;
-  max-width: calc(100vw - 40px);
-  box-sizing: border-box;
+  gap: 12px;
   padding: 32px clamp(20px, 5vw, 48px);
-  background: linear-gradient(135deg, rgb(46 90 130 / 65%), rgb(7 22 42 / 86%));
-  border: 1px solid rgb(134 239 255 / 32%);
+  background: color-mix(in srgb, var(--pl-surface) 86%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pl-crystal) 40%, transparent);
   border-radius: 6px 24px;
-  box-shadow: inset 0 1px rgb(255 255 255 / 14%), 0 22px 72px rgb(0 0 0 / 26%);
+  box-shadow: inset 0 1px color-mix(in srgb, var(--pl-white) 32%, transparent),
+    0 22px 72px color-mix(in srgb, var(--pl-accent) 22%, transparent);
   -webkit-backdrop-filter: blur(22px);
   backdrop-filter: blur(22px);
   text-align: center;
 }
 .pwi-workspace-loader strong {
-  margin-top: 28px;
   font-size: clamp(18px, 2.4vw, 26px);
-  font-weight: 700;
   line-height: 1.3;
   text-wrap: balance;
 }
-.pwi-workspace-loader small {
-  margin-top: 8px;
-  color: rgb(240 251 255 / 76%);
-  font-size: 14px;
-  line-height: 22px;
+.pwi-workspace-loader small { font-size: 14px; }
+.pwi-login-progress {
+  width: 1.35em;
+  height: 1.35em;
+  vertical-align: middle;
+  transition: color 200ms ease, filter 240ms ease;
 }
-.pwi-workspace-loader span {
-  width: 72px;
-  height: 72px;
-  filter: drop-shadow(0 0 14px rgb(48 136 238 / 60%));
-  animation: pwi-crystal-turn 2.4s linear infinite;
+.pwi-workspace-loader .pwi-login-progress {
+  width: 64px;
+  height: 64px;
+  color: var(--pl-accent);
 }
-.pwi-workspace-loader span::before {
-  content: '';
-  display: block;
-  height: 100%;
-  clip-path: polygon(50% 0, 93% 25%, 93% 75%, 50% 100%, 7% 75%, 7% 25%);
-  background: conic-gradient(var(--ice) 60deg, var(--azure) 60deg 120deg,
-    #184caa 120deg 180deg, #52b7f9 180deg 240deg, #e3fdff 240deg 300deg, #609ded 300deg);
+.pwi-login-progress circle {
+  transform-origin: center;
+  stroke-dasharray: 68 100;
+  animation: pwi-login-spin 780ms linear infinite;
+  transition: stroke-dasharray 180ms ease, opacity 220ms ease;
 }
-@keyframes pwi-crystal-turn { to { transform: rotate(1turn); } }
+.pwi-login-progress path {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  transition: stroke-dashoffset 280ms 80ms ease-out;
+}
+.pwi-login-progress[data-complete="true"] {
+  color: color-mix(in srgb, var(--pl-success) 65%, var(--pl-crystal));
+  filter: drop-shadow(0 0 6px color-mix(in srgb, currentColor 65%, transparent));
+}
+.pwi-login-progress[data-complete="true"] circle {
+  stroke-dasharray: 100 100;
+  opacity: 0.32;
+  animation-play-state: paused;
+}
+.pwi-login-progress[data-complete="true"] path { stroke-dashoffset: 0; }
+@keyframes pwi-login-spin { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) {
-  .pwi-workspace-loader span { animation: none; }
-  .pwi-workspace-loader, .pwi-login-card.is-verified { transition: none; }
+  .pwi-login-progress circle { animation: none; }
+  .pwi-login-progress, .pwi-login-progress *, .pwi-workspace-loader,
+  .pwi-login-card.is-verified { transition: none; }
 }
