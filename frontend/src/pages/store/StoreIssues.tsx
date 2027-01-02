@@ -139,7 +139,16 @@ async function allSinPages<T extends { id: string }>(path: string, params: Recor
   }
 }
 
+const issueRoutes = {
+  MAINTENANCE_TEAM: 'Maintenance Team',
+  PRODUCTION_DIRECT: 'Production Direct',
+} as const;
+type IssueRoute = keyof typeof issueRoutes;
+const routeLabel = (route?: IssueRoute | null) => route ? issueRoutes[route] : 'Not recorded';
+const routeText = (route?: IssueRoute | null) => 'Issued Through: ' + routeLabel(route);
+
 interface MaterialIssue {
+  issuedThrough?: IssueRoute | null;
   lineCount?: number;
   id: string;
   issueNumber: string;
@@ -839,6 +848,7 @@ const StoreIssues: React.FC = () => {
       issueNumber: '',
       issueDate: dayjs(),
       machineSelection: undefined,
+      issuedThrough: 'PRODUCTION_DIRECT',
       issuedByName: currentUserDisplayName,
     });
     setDestDivisionId(startDivision);
@@ -897,17 +907,19 @@ const StoreIssues: React.FC = () => {
         setMachines([]);
       }
 
-      let matchedMachineId = 'OTHER_GENERAL';
-      if (d.referenceDocument && d.referenceDocument.toLowerCase().includes('machine:')) {
-        const refText = d.referenceDocument.replace(/^Machine:\s*/i, '').trim();
-        const codePart = refText.split('—')[0].trim().toLowerCase();
-        const foundMachine = loadedMachines.find(
-          (m) => m.machineCode?.toLowerCase() === codePart || refText.toLowerCase().includes(m.machineCode?.toLowerCase() || ''),
-        );
-        if (foundMachine) {
-          matchedMachineId = foundMachine.id;
-        }
+      const rawLines = Array.isArray(d.lines) ? d.lines : [];
+      const savedMachineId: string | undefined = rawLines.find(line => line.machineId)?.machineId;
+      const reference = d.referenceDocument?.trim() || '';
+      const legacyRef = /^Machine:\s*/i.test(reference) ? reference.replace(/^Machine:\s*/i, '') : '';
+      const savedCode = legacyRef.split('—')[0].trim();
+      // A saved UUID remains authoritative even if the machine has since become inactive.
+      if (savedMachineId && !loadedMachines.some(m => m.id === savedMachineId)) {
+        const saved = { id: savedMachineId, machineCode: legacyRef || savedMachineId, machineName: '', machineType: 'Saved machine' };
+        setMachines([saved, ...loadedMachines]);
       }
+      const matchedMachineId = savedMachineId || (legacyRef
+        ? loadedMachines.find(m => m.machineCode?.trim().toLowerCase() === savedCode.toLowerCase())?.id
+        : 'OTHER_GENERAL');
 
       const existingBookNo = extractSinBookNo(d.issueNumber);
       setSinNumberSynced(Boolean(existingBookNo));
@@ -920,6 +932,7 @@ const StoreIssues: React.FC = () => {
         sectionId: d.sectionId || undefined,
         departmentId: deptId,
         machineSelection: matchedMachineId,
+        issuedThrough: d.issuedThrough ?? record.issuedThrough ?? undefined,
         operatorName: d.operatorName || undefined,
         shiftInchargeName: d.shiftInchargeName || undefined,
         issuedByName: d.issuedByName || currentUserDisplayName,
@@ -927,7 +940,6 @@ const StoreIssues: React.FC = () => {
         remarks: d.remarks || undefined,
       });
 
-      const rawLines = Array.isArray(d.lines) ? d.lines : [];
       const origQtyMap: Record<string, number> = {};
       if (st === 'POSTED') {
         rawLines.forEach((l: any) => {
@@ -1165,6 +1177,7 @@ const StoreIssues: React.FC = () => {
         sectionId: values.sectionId || undefined,
         departmentId: values.departmentId || undefined,
         issuedToDepartmentId: values.departmentId || undefined,
+        issuedThrough: values.issuedThrough,
         purpose: values.purpose || undefined,
         referenceDocument: machineRef,
         remarks: values.remarks || undefined,
@@ -1317,7 +1330,8 @@ const StoreIssues: React.FC = () => {
       shiftInchargeName: d.shiftInchargeName || record.shiftInchargeName || undefined,
       issuedByName: d.issuedByName || record.issuedByName || currentUserDisplayName,
       purpose: d.purpose || record.purpose || undefined,
-      remarks: d.remarks || record.remarks || undefined,
+      // The shared voucher prints remarks in the preview, HTML and PDF.
+      remarks: [routeText(d.issuedThrough ?? record.issuedThrough), d.remarks || record.remarks].filter(Boolean).join(' · '),
       lines: lines.map((l: any, idx: number) => ({
         key: l.id || idx,
         lineNumber: idx + 1,
@@ -1483,8 +1497,8 @@ const StoreIssues: React.FC = () => {
         sinNumber: source.issueNumber || record.issueNumber,
         date: source.issueDate || record.issueDate,
         divisionName: divId ? divisionMap[divId] : undefined,
-        sectionName: secId ? sectionMap[secId] : deptId ? deptMap[deptId] : undefined,
-        machineName: machineLabel,
+        sectionName: [secId && sectionMap[secId], deptId && deptMap[deptId]].filter(Boolean).join(' · '),
+        machineName: machineLabel + '\n*' + routeText(source.issuedThrough ?? record.issuedThrough) + '*',
         operatorName: source.operatorName || record.operatorName,
         shiftInchargeName: source.shiftInchargeName || record.shiftInchargeName,
         issuedByName: source.issuedByName || record.issuedByName || currentUserDisplayName,
@@ -1547,8 +1561,8 @@ const StoreIssues: React.FC = () => {
       sinNumber: values.issueNumber || 'DRAFT',
       date: values.issueDate ? values.issueDate.format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
       divisionName: divId ? divisionMap[divId] : undefined,
-      sectionName: secId ? sectionMap[secId] : deptId ? deptMap[deptId] : undefined,
-      machineName: machineLabel,
+      sectionName: [secId && sectionMap[secId], deptId && deptMap[deptId]].filter(Boolean).join(' · '),
+      machineName: machineLabel + '\n*' + routeText(values.issuedThrough) + '*',
       operatorName: values.operatorName ? String(values.operatorName).trim() : undefined,
       shiftInchargeName: values.shiftInchargeName ? String(values.shiftInchargeName).trim() : undefined,
       issuedByName: values.issuedByName ? String(values.issuedByName).trim() : currentUserDisplayName,
@@ -1902,7 +1916,7 @@ const StoreIssues: React.FC = () => {
       ),
     },
     {
-      title: 'Destination Dept & Machine',
+      title: 'Target Department & Machine',
       key: 'destination',
       width: 245,
       className: 'pwi-sin-nowrap-cell',
@@ -1922,6 +1936,9 @@ const StoreIssues: React.FC = () => {
                 {secName ? `${secName} · ${deptName}` : deptName}
               </Typography.Text>
             </Space>
+            <Typography.Text type="secondary" style={{ fontSize: token.fontSizeSM }}>
+              {routeText(r.issuedThrough)}
+            </Typography.Text>
             {isSpecificMachine ? (
               <Tag icon={<SettingOutlined />} style={badgeStyle()}>
                 {machineRef.replace(/^Machine:\s*/i, '')}
@@ -2197,7 +2214,8 @@ const StoreIssues: React.FC = () => {
             {field('Division', divisionMap[divisionId])}
             {field('Source Store', issue.storeName || storeMap[issue.storeId])}
             {field('Destination Section', sectionMap[sectionId])}
-            {field('Department', deptMap[departmentId])}
+            {field('Target Department', deptMap[departmentId])}
+            {field('Issued Through', routeLabel(issue.issuedThrough))}
             {field('Machine / Allocation', (issue.referenceDocument || 'General / Plant Allocation').replace(/^Machine:\s*/i, ''), true)}
           </>)}
           {card(<UserOutlined />, 'Personnel & Purpose', <>
@@ -2840,6 +2858,15 @@ const StoreIssues: React.FC = () => {
                       <h3><ApartmentOutlined />Destination &amp; Personnel</h3>
                       <div className="sheet-fields sin-header-fields">
                         <Form.Item
+                          name="issuedThrough"
+                          className="sin-wide"
+                          label="Issued Through (Who Drew From Store)"
+                          rules={[{ required: !editingIssueId, message: "Select who drew the items from the store" }]}
+                        >
+                          <Select placeholder="Not recorded" options={Object.entries(issueRoutes).map(([value, label]) => ({ value, label }))} />
+                        </Form.Item>
+
+                        <Form.Item
                           name="sectionId"
                           label="Destination Section"
                         >
@@ -2861,8 +2888,9 @@ const StoreIssues: React.FC = () => {
                         <Form.Item
                           name="departmentId"
                           className="sheet-required"
-                          label="Issued To Department"
-                          rules={[{ required: true, message: 'Please select destination department' }]}
+                          label="Target Department"
+                          tooltip="Where the part is installed or consumed"
+                          rules={[{ required: true, message: 'Please select the target department' }]}
                         >
                           <Select
                             showSearch

@@ -373,6 +373,10 @@ export class CreateMaterialIssueDto {
   issuedToDepartmentId?: string;
 
   @IsOptional()
+  @IsIn(['MAINTENANCE_TEAM', 'PRODUCTION_DIRECT'])
+  issuedThrough?: 'MAINTENANCE_TEAM' | 'PRODUCTION_DIRECT';
+
+  @IsOptional()
   @IsUUID()
   issuedToEmployeeId?: string;
 
@@ -701,6 +705,10 @@ export class UpdateMaterialIssuelinesDto {
   @IsOptional()
   @IsUUID()
   issuedToDepartmentId?: string;
+
+  @IsOptional()
+  @IsIn(['MAINTENANCE_TEAM', 'PRODUCTION_DIRECT'])
+  issuedThrough?: 'MAINTENANCE_TEAM' | 'PRODUCTION_DIRECT';
 
   @IsOptional()
   @IsString()

@@ -2325,6 +2325,7 @@ export class StoreService implements OnModuleInit {
     const generatedSin = `SIN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
     const issue = this.materialIssueRepo.create({
       ...dto,
+      issuedThrough: dto.issuedThrough ?? 'PRODUCTION_DIRECT',
       issueNumber: dto.issueNumber?.trim() || generatedSin,
       issuedBy: userId || null,
       lines: undefined,
@@ -2396,6 +2397,7 @@ export class StoreService implements OnModuleInit {
       if (payload.divisionId !== undefined) headerUpdates.divisionId = payload.divisionId || null;
       if (payload.sectionId !== undefined) headerUpdates.sectionId = payload.sectionId || null;
       if (payload.departmentId !== undefined) headerUpdates.departmentId = payload.departmentId || null;
+      if (payload.issuedThrough != null) headerUpdates.issuedThrough = payload.issuedThrough;
       if (payload.issuedToDepartmentId !== undefined) headerUpdates.issuedToDepartmentId = payload.issuedToDepartmentId || null;
       if (payload.purpose !== undefined) headerUpdates.purpose = payload.purpose || null;
       if (payload.referenceDocument !== undefined) headerUpdates.referenceDocument = payload.referenceDocument || null;

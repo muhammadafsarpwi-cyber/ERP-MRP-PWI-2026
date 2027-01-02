@@ -38,6 +38,9 @@ export class MaterialIssue {
   @Column({ name: 'request_id', type: 'uuid', nullable: true })
   requestId!: string | null;
 
+  @Column({ name: 'issued_through', type: 'varchar', length: 40, nullable: true, default: 'PRODUCTION_DIRECT' })
+  issuedThrough!: 'MAINTENANCE_TEAM' | 'PRODUCTION_DIRECT' | null;
+
   @Column({ name: 'issued_to_department_id', type: 'uuid', nullable: true })
   issuedToDepartmentId!: string | null;
 
