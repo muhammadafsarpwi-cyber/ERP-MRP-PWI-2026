@@ -824,7 +824,7 @@ const DashboardContent: React.FC = () => {
         .erp-dash-home .dh-achievement-tiles {
           grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
         }
-        /* Keep six stages balanced when the alert column narrows the grid. */
+        /* Keep six stages balanced on narrower screens. */
         @container (min-width: 550px) and (max-width: 899px) {
           .dh-achievement-tiles:has(> :nth-child(6):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         }
@@ -891,7 +891,7 @@ const DashboardContent: React.FC = () => {
         onQuickAction={() => navigate('/customers/analytics')}
       />
 
-      <div className="dh-command-row">
+      <div className="dh-command-row" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
         <DepartmentPerformance
           data={prodSummary}
           loading={loading}
@@ -900,7 +900,6 @@ const DashboardContent: React.FC = () => {
           divisionId={appliedFilters.divisionId}
           divisionCode={activeDivision?.divisionCode}
         />
-        <AlertCenter alerts={alerts} loading={secondaryLoading} />
       </div>
 
       {/* Production trend and customer dispatch shares */}
@@ -952,8 +951,11 @@ const DashboardContent: React.FC = () => {
         </div>
       </div>
 
-      <MaintenanceSnapshot divisionId={appliedFilters.divisionId}
-        production={prodSummary} maintenance={execKpis?.maintenance} loading={loading || secondaryLoading} />
+      <div className="dh-command-row">
+        <MaintenanceSnapshot divisionId={appliedFilters.divisionId}
+          production={prodSummary} maintenance={execKpis?.maintenance} loading={loading || secondaryLoading} />
+        <AlertCenter alerts={alerts} loading={secondaryLoading} />
+      </div>
 
       {/* ━━━ IMPORTED NIPPLE + PE LINER LEAD-TIME ALERTS (HALF WIDTH EACH) ━━━ */}
       <div className="dh-pair">
