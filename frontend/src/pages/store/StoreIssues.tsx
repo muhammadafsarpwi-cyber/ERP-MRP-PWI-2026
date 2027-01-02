@@ -18,6 +18,7 @@ import {
   Form,
   Input,
   Select,
+  Radio,
   Tag,
   App,
   Popconfirm,
@@ -114,14 +115,14 @@ interface PageInfo {
   total?: number;
 }
 
-async function allSinPages<T extends { id: string }>(path: string, params: Record<string, string>, refresh: boolean) {
+async function allSinPages<T extends { id: string }>(path: string, params: Record<string, string>, refresh: boolean, silent = false) {
   const result = new Map<string, T>();
   const limit = path === '/store/material-issues' ? 100 : 500;
   let totalPages: number | undefined;
   let total: number | undefined;
   for (let page = 1; ; page++) {
     const response = await apiService.get<T[] | (PageInfo & { data: T[]; meta?: PageInfo; pagination?: PageInfo })>(path,
-      { ...params, limit, page, ...(refresh ? { nocache: '1' } : {}) }, { useEtag: !refresh });
+      { ...params, limit, page, ...(refresh ? { nocache: '1' } : {}) }, { useEtag: !refresh, silent });
     const batch = Array.isArray(response) ? response : response.data;
     if (!Array.isArray(batch)) throw new Error('Invalid Store Issue Note lookup response.');
     const before = result.size;
@@ -146,6 +147,29 @@ const issueRoutes = {
 type IssueRoute = keyof typeof issueRoutes;
 const routeLabel = (route?: IssueRoute | null) => route ? issueRoutes[route] : 'Not recorded';
 const routeText = (route?: IssueRoute | null) => 'Issued Through: ' + routeLabel(route);
+
+interface SinJob {
+  id: string;
+  jobCardNo: string;
+  complaint: string;
+  description?: string;
+  machine?: MachineOption & { name?: string };
+}
+
+// Only the trailing marker belongs to this form. Keep the user's own remarks separate.
+function readJob(remarks = '') {
+  const match = /(?:^|\r?\n)\[Job Card #([^\]\r\n]+)\]\s*$/.exec(remarks);
+  return { linkedJob: match?.[1], remarks: match ? remarks.slice(0, match.index) : remarks };
+}
+
+function attribution(route: IssueRoute | undefined, section: string, department: string, machine: string, job?: string) {
+  const lines = [routeText(route)];
+  if (route === 'MAINTENANCE_TEAM') {
+    if (job) lines.push('Job Card #' + job);
+    lines.push('Installed At: ' + [section, department].filter(Boolean).join(' / ') + ' — Machine: ' + machine);
+  }
+  return lines;
+}
 
 interface MaterialIssue {
   issuedThrough?: IssueRoute | null;
@@ -524,6 +548,11 @@ const StoreIssues: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [form] = Form.useForm();
   const watchedMachineSelection = Form.useWatch('machineSelection', form);
+  const maintenance = Form.useWatch('issuedThrough', form) === 'MAINTENANCE_TEAM';
+  const linkedJob = Form.useWatch('linkedJob', form);
+  const [jobs, setJobs] = useState<SinJob[]>([]);
+  const [jobState, setJobState] = useState<'loading' | 'ready' | 'unavailable'>('ready');
+  const machineRequest = React.useRef(0);
   const watchedIssueDate = Form.useWatch('issueDate', form);
   const watchedBookNo = Form.useWatch('bookNo', form);
   /** False for legacy SIN numbers that do not follow `SIN-YYYYMMDD-<BookNo>`: those stay untouched on edit. */
@@ -692,8 +721,10 @@ const StoreIssues: React.FC = () => {
   }, [fetchData]);
 
   // 3. Dynamic machine loader when Destination Department changes (cached)
-  const loadMachinesForDepartment = useCallback(async (deptId?: string) => {
+  const loadMachinesForDepartment = useCallback(async (deptId?: string, selected?: MachineOption) => {
+    const request = ++machineRequest.current;
     if (!deptId || !isValidUUID(deptId)) {
+      setLoadingMachines(false);
       setMachines([]);
       return;
     }
@@ -715,11 +746,13 @@ const StoreIssues: React.FC = () => {
         },
         storeIssuesCache.ttls.lookup,
       );
-      setMachines(list);
+      if (request === machineRequest.current) {
+        setMachines(selected && !list.some((m: MachineOption) => m.id === selected.id) ? [selected, ...list] : list);
+      }
     } catch {
-      setMachines([]);
+      if (request === machineRequest.current) setMachines(selected ? [selected] : []);
     } finally {
-      setLoadingMachines(false);
+      if (request === machineRequest.current) setLoadingMachines(false);
     }
   }, []);
 
@@ -760,11 +793,10 @@ const StoreIssues: React.FC = () => {
   }, [sections, destDivisionId, stores]);
 
   // Cascaded operational/production departments based on destination division & section (excluding Store & unrelated office departments)
-  const filteredDepartments = useMemo(() => {
+  const divisionDepartments = useMemo(() => {
     const storeDeptIds = new Set(stores.map((st) => st.departmentId).filter(Boolean));
     return departments.filter((d) => {
       if (destDivisionId && d.divisionId !== destDivisionId) return false;
-      if (destSectionId && d.sectionId !== destSectionId) return false;
       const dName = String(d.name || d.departmentName || '').toLowerCase();
       if (
         storeDeptIds.has(d.id) ||
@@ -775,7 +807,36 @@ const StoreIssues: React.FC = () => {
       }
       return true;
     });
-  }, [departments, destDivisionId, destSectionId, stores]);
+  }, [departments, destDivisionId, stores]);
+  const filteredDepartments = divisionDepartments.filter(d => !destSectionId || d.sectionId === destSectionId);
+  const workshop = filteredSections.find(s => (s.sectionCode || s.code) === 'SEC-014');
+  const companyId = currentUser?.defaultCompanyId;
+  useEffect(() => {
+    setJobs([]);
+    if (!modalOpen || !maintenance || !destDivisionId || !companyId) return;
+    let active = true;
+    setJobState('loading');
+    allSinPages<SinJob>('/master-data/maintenance/job-cards', {
+      companyId, divisionId: destDivisionId, statuses: 'OPEN,IN_PROGRESS',
+    }, false, true).then(rows => {
+      if (!active) return;
+      setJobs(rows);
+      setJobState('ready');
+    }).catch(() => {
+      if (active) setJobState('unavailable');
+    });
+    return () => { active = false; };
+  }, [modalOpen, maintenance, destDivisionId, companyId]);
+
+  // The machine owns the installation location. The job's assigned team may be Maintenance.
+  const jobTargets = jobs.flatMap(job => {
+    const machine = job.machine;
+    if (!machine?.id || !job.jobCardNo || (machine.divisionId && machine.divisionId !== destDivisionId)) return [];
+    const department = divisionDepartments.find(d => d.id === machine.departmentId);
+    const sectionId = department?.sectionId || machine.sectionId;
+    if (!department || !sectionId || !filteredSections.some(s => s.id === sectionId)) return [];
+    return [{ job, machine, department, sectionId }];
+  });
 
   // Filtered stores strictly based on active division
   const filteredStores = useMemo(() => {
@@ -937,7 +998,8 @@ const StoreIssues: React.FC = () => {
         shiftInchargeName: d.shiftInchargeName || undefined,
         issuedByName: d.issuedByName || currentUserDisplayName,
         purpose: d.purpose || undefined,
-        remarks: d.remarks || undefined,
+        ...((d.issuedThrough ?? record.issuedThrough) === 'MAINTENANCE_TEAM'
+          ? readJob(d.remarks || '') : { remarks: d.remarks, linkedJob: undefined }),
       });
 
       const origQtyMap: Record<string, number> = {};
@@ -977,8 +1039,38 @@ const StoreIssues: React.FC = () => {
     }
   };
 
+  const unlinkJob = () => {
+    const number = linkedJob;
+    if (!number) return;
+    const job = jobs.find(j => j.jobCardNo === number);
+    if (job && form.getFieldValue('purpose') === (job.complaint || job.description)) {
+      form.setFieldValue('purpose', '');
+    }
+    form.setFieldValue('linkedJob', undefined);
+  };
+
+  const selectJob = (number?: string) => {
+    if (!number) return unlinkJob();
+    const target = jobTargets.find(t => t.job.jobCardNo === number);
+    if (!target) return;
+    const { job, machine, department, sectionId } = target;
+    const selected = { ...machine, machineName: machine.machineName || machine.name || '' };
+    setDestSectionId(sectionId);
+    setDestDepartmentId(department.id);
+    form.setFieldsValue({
+      sectionId, departmentId: department.id, machineSelection: machine.id,
+      purpose: job.complaint || job.description || 'Maintenance for job card #' + number,
+    });
+    // Machines being repaired may be absent from the active-machine lookup.
+    setMachines([selected]);
+    void loadMachinesForDepartment(department.id, selected);
+  };
+
   // When Primary Division changes
   const handleDivisionChange = (divId?: string) => {
+    unlinkJob();
+    machineRequest.current++;
+    setLoadingMachines(false);
     setActiveDivisionId(divId);
     setDestDivisionId(divId);
     setDestSectionId(undefined);
@@ -1012,6 +1104,9 @@ const StoreIssues: React.FC = () => {
   };
 
   const handleSectionChange = (secId?: string) => {
+    unlinkJob();
+    machineRequest.current++;
+    setLoadingMachines(false);
     setDestSectionId(secId);
     setDestDepartmentId(undefined);
     form.setFieldsValue({ departmentId: undefined, machineSelection: undefined });
@@ -1019,6 +1114,7 @@ const StoreIssues: React.FC = () => {
   };
 
   const handleDepartmentChange = (deptId?: string) => {
+    unlinkJob();
     setDestDepartmentId(deptId);
     const deptObj = departments.find((d) => d.id === deptId);
     if (deptObj?.sectionId && !destSectionId) {
@@ -1178,9 +1274,11 @@ const StoreIssues: React.FC = () => {
         departmentId: values.departmentId || undefined,
         issuedToDepartmentId: values.departmentId || undefined,
         issuedThrough: values.issuedThrough,
-        purpose: values.purpose || undefined,
+        purpose: values.purpose || (editingIssueId ? '' : undefined),
         referenceDocument: machineRef,
-        remarks: values.remarks || undefined,
+        remarks: values.issuedThrough === 'MAINTENANCE_TEAM' && values.linkedJob
+          ? [values.remarks, '[Job Card #' + values.linkedJob + ']'].filter(Boolean).join('\n')
+          : values.remarks || (editingIssueId ? '' : undefined),
         operatorName: values.operatorName ? String(values.operatorName).trim() : undefined,
         shiftInchargeName: values.shiftInchargeName ? String(values.shiftInchargeName).trim() : undefined,
         issuedByName: values.issuedByName ? String(values.issuedByName).trim() : currentUserDisplayName,
@@ -1312,6 +1410,11 @@ const StoreIssues: React.FC = () => {
     const lines = Array.isArray(d.lines) ? d.lines : [];
     const refDoc = d.referenceDocument || record.referenceDocument || '';
     const machineName = refDoc.replace(/^Machine:\s*/i, '') || 'General / Plant Allocation';
+    const route = d.issuedThrough ?? record.issuedThrough;
+    const section = sectionMap[d.sectionId || record.sectionId || ''];
+    const department = deptMap[d.issuedToDepartmentId || d.departmentId || record.issuedToDepartmentId || record.departmentId || ''];
+    const notes = d.remarks ?? record.remarks ?? '';
+    const job = route === 'MAINTENANCE_TEAM' ? readJob(notes) : { remarks: notes, linkedJob: undefined };
     return {
       type: 'MIV',
       documentNumber: d.issueNumber || record.issueNumber,
@@ -1319,19 +1422,15 @@ const StoreIssues: React.FC = () => {
       status: d.status || record.status,
       divisionName: (d.divisionId || record.divisionId) ? divisionMap[d.divisionId || record.divisionId!] : undefined,
       storeName: record.storeName || ((d.storeId || record.storeId) ? storeMap[d.storeId || record.storeId] : undefined),
-      sectionName: (d.sectionId || record.sectionId) ? sectionMap[d.sectionId || record.sectionId!] : undefined,
-      departmentName: (d.issuedToDepartmentId || record.issuedToDepartmentId)
-        ? deptMap[d.issuedToDepartmentId || record.issuedToDepartmentId!]
-        : (d.departmentId || record.departmentId)
-          ? deptMap[d.departmentId || record.departmentId!]
-          : undefined,
+      sectionName: section,
+      departmentName: department,
       machineName,
       operatorName: d.operatorName || record.operatorName || undefined,
       shiftInchargeName: d.shiftInchargeName || record.shiftInchargeName || undefined,
       issuedByName: d.issuedByName || record.issuedByName || currentUserDisplayName,
       purpose: d.purpose || record.purpose || undefined,
       // The shared voucher prints remarks in the preview, HTML and PDF.
-      remarks: [routeText(d.issuedThrough ?? record.issuedThrough), d.remarks || record.remarks].filter(Boolean).join(' · '),
+      remarks: [...attribution(route, section, department, machineName, job.linkedJob), job.remarks].filter(Boolean).join('\u2028'),
       lines: lines.map((l: any, idx: number) => ({
         key: l.id || idx,
         lineNumber: idx + 1,
@@ -1492,18 +1591,21 @@ const StoreIssues: React.FC = () => {
       const secId = source.sectionId || record.sectionId;
       const refDoc = source.referenceDocument || record.referenceDocument || '';
       const machineLabel = refDoc.replace(/^Machine:\s*/i, '') || 'General / Plant Allocation';
+      const route = source.issuedThrough ?? record.issuedThrough;
+      const notes = source.remarks ?? record.remarks ?? '';
+      const job = route === 'MAINTENANCE_TEAM' ? readJob(notes) : { remarks: notes, linkedJob: undefined };
 
       shareStoreIssueOnWhatsApp({
         sinNumber: source.issueNumber || record.issueNumber,
         date: source.issueDate || record.issueDate,
         divisionName: divId ? divisionMap[divId] : undefined,
         sectionName: [secId && sectionMap[secId], deptId && deptMap[deptId]].filter(Boolean).join(' · '),
-        machineName: machineLabel + '\n*' + routeText(source.issuedThrough ?? record.issuedThrough) + '*',
+        machineName: [machineLabel, ...attribution(route, sectionMap[secId], deptMap[deptId], machineLabel, job.linkedJob)].join('\n'),
         operatorName: source.operatorName || record.operatorName,
         shiftInchargeName: source.shiftInchargeName || record.shiftInchargeName,
         issuedByName: source.issuedByName || record.issuedByName || currentUserDisplayName,
         purpose: source.purpose || record.purpose,
-        remarks: source.remarks || record.remarks,
+        remarks: job.remarks,
         lines: lines.map((l: any) => ({
           itemCode: l.itemCode,
           itemName: l.itemName || l.itemId,
@@ -1562,7 +1664,7 @@ const StoreIssues: React.FC = () => {
       date: values.issueDate ? values.issueDate.format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
       divisionName: divId ? divisionMap[divId] : undefined,
       sectionName: [secId && sectionMap[secId], deptId && deptMap[deptId]].filter(Boolean).join(' · '),
-      machineName: machineLabel + '\n*' + routeText(values.issuedThrough) + '*',
+      machineName: [machineLabel, ...attribution(values.issuedThrough, sectionMap[secId], deptMap[deptId], machineLabel, values.linkedJob)].join('\n'),
       operatorName: values.operatorName ? String(values.operatorName).trim() : undefined,
       shiftInchargeName: values.shiftInchargeName ? String(values.shiftInchargeName).trim() : undefined,
       issuedByName: values.issuedByName ? String(values.issuedByName).trim() : currentUserDisplayName,
@@ -2860,11 +2962,42 @@ const StoreIssues: React.FC = () => {
                         <Form.Item
                           name="issuedThrough"
                           className="sin-wide"
-                          label="Issued Through (Who Drew From Store)"
+                          label={<strong>Issued Through (Who Drew From Store)</strong>}
                           rules={[{ required: !editingIssueId, message: "Select who drew the items from the store" }]}
                         >
-                          <Select placeholder="Not recorded" options={Object.entries(issueRoutes).map(([value, label]) => ({ value, label }))} />
+                          <Radio.Group optionType="button" buttonStyle="solid"
+                            style={{ display: 'flex', flexWrap: 'wrap' }}
+                            options={Object.entries(issueRoutes).map(([value, label]) => ({ value, label }))}
+                            onChange={event => {
+                              if (event.target.value !== 'MAINTENANCE_TEAM') unlinkJob();
+                              else if (workshop && destSectionId === workshop.id) handleSectionChange();
+                            }}
+                          />
                         </Form.Item>
+
+                        {maintenance && (
+                          <Form.Item name="linkedJob" className="sin-wide" label="Linked Job Card (Optional)"
+                            extra={jobState === 'unavailable' ? 'Job cards are unavailable. Select the installation location manually.'
+                              : linkedJob ? 'The job card number will be saved in Remarks. Changing the location removes the link.'
+                              : 'Select a job card to fill in the installation location and purpose.'}>
+                            <Select showSearch allowClear optionFilterProp="label"
+                              loading={jobState === 'loading'} disabled={!destDivisionId || !companyId}
+                              placeholder="Search open or in-progress job cards"
+                              notFoundContent="No matching job cards for this division"
+                              onChange={selectJob}
+                              options={jobTargets.map(({ job, machine, department }) => ({
+                                value: job.jobCardNo,
+                                label: [job.jobCardNo, machine.machineCode, deptMap[department.id], job.complaint].filter(Boolean).join(' · '),
+                              }))} />
+                          </Form.Item>
+                        )}
+
+                        {maintenance && (
+                          <Alert showIcon type="info" style={{ gridColumn: '1 / -1' }}
+                            message={workshop && destSectionId === workshop.id
+                              ? 'For workshop tools, choose Facility Maintenance and General / Plant Allocation.'
+                              : 'Choose the production department and machine where the part will be installed. Use Maintenance only for workshop tools.'} />
+                        )}
 
                         <Form.Item
                           name="sectionId"
@@ -2888,7 +3021,7 @@ const StoreIssues: React.FC = () => {
                         <Form.Item
                           name="departmentId"
                           className="sheet-required"
-                          label="Target Department"
+                          label={maintenance ? <strong style={{ color: token.colorPrimaryText }}>Target Department (Where Part Will Be Installed)</strong> : 'Target Department'}
                           tooltip="Where the part is installed or consumed"
                           rules={[{ required: true, message: 'Please select the target department' }]}
                         >
@@ -2912,7 +3045,7 @@ const StoreIssues: React.FC = () => {
                           label={
                             <Space size={6}>
                               <SettingOutlined style={{ color: token.colorPrimary }} />
-                              <span>Machine / Equipment Selection</span>
+                              {maintenance ? <strong style={{ color: token.colorPrimaryText }}>Target Machine</strong> : <span>Machine / Equipment Selection</span>}
                             </Space>
                           }
                           tooltip="Pick the factory machine receiving the items, or General / Plant Allocation for non-machine issues."
@@ -2922,7 +3055,8 @@ const StoreIssues: React.FC = () => {
                             showSearch
                             loading={loadingMachines}
                             popupMatchSelectWidth={false}
-                            placeholder="Select a machine or general allocation"
+                            placeholder={maintenance ? 'Select a target machine, e.g. SPK-05' : 'Select a machine or general allocation'}
+                            onChange={unlinkJob}
                             optionFilterProp="label"
                             options={[
                               {
