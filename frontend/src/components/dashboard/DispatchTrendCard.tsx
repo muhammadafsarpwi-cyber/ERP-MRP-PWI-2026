@@ -10,6 +10,8 @@ import { EmptyState, fmtCompact, SectionCard, SkeletonChart } from './dashboardS
 type Period = 'Daily' | 'Monthly' | 'Quarterly';
 type Trend = { asOf: string; days: { day: string; paired?: Paired; units: Record<string, number> }[] };
 const plotHeight = 195;
+const dailyFormat = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+const periodFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 
 function buildSeries(data: Trend, period: Period) {
   const today = dayjs(data.asOf);
@@ -45,7 +47,10 @@ function buildSeries(data: Trend, period: Period) {
       .map(({ label, values, pairs }) => {
         const value = values.get(unit) ?? 0;
         const paired = combine(pairs);
-        return { label, value, paired, caption: dual(value, unit, paired) };
+        const breakdown = dual(value, unit, paired).split(' · ');
+        const primary = value < 0.1 ? breakdown[0] : `${(daily ? dailyFormat : periodFormat).format(value)} ${unit}`;
+        const lines = daily ? [primary] : [primary, ...breakdown.slice(1)];
+        return { label, value, paired, breakdown, lines };
       })
       .filter(({ value }) => !daily || value > 0);
     return points.length ? [{ unit, points }] : [];
@@ -55,7 +60,6 @@ function buildSeries(data: Trend, period: Period) {
 export default function DispatchTrendCard({ divisionId, loading }: { divisionId?: string; loading: boolean }) {
   const { token } = theme.useToken();
   const [period, setPeriod] = useState<Period>('Daily');
-  const [chartWidth, setChartWidth] = useState(0);
   const [data, setData] = useState<Trend>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -79,7 +83,8 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
   const tick = { fill: token.colorTextSecondary, fontSize: token.fontSizeSM };
   const axisWidth = 54;
   const rightMargin = 8;
-  const minSlot = token.fontSizeSM + 5;
+  const lineHeight = token.fontSizeSM + 3;
+  const lineColors = [token.colorText, token.colorTextSecondary, token.colorTextTertiary];
   return (
     <ConfigProvider card={{ styles: {
       header: { flexWrap: 'wrap', height: 'auto' },
@@ -100,11 +105,10 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
             </span>
             {!series.length && <EmptyState title="No dispatches in this period" />}
             {series.map(({ unit, points }, i) => {
-              // Reserve room for the longest formatted value, including separators and decimals.
-              const characters = Math.max(...points.map(p => p.caption.length));
-              const labelWidth = Math.ceil(characters * token.fontSizeSM * 0.7) + 8;
-              const vertical = (chartWidth - axisWidth - rightMargin) / points.length < labelWidth;
-              const top = vertical ? labelWidth : token.fontSizeSM + 10;
+              // Scroll narrow plots instead of turning labels sideways or overlapping adjacent dates.
+              const characters = Math.max(...points.flatMap(p => p.lines.map(line => line.length)));
+              const minSlot = Math.ceil(characters * token.fontSizeSM * 0.7) + 8;
+              const top = Math.max(...points.map(p => p.lines.length)) * lineHeight + 6;
               return (
                 <div key={unit} style={{ minWidth: 0 }}>
                   <strong style={{ fontSize: token.fontSizeSM }}>
@@ -112,13 +116,18 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
                   </strong>
                   <div style={{ overflowX: 'auto' }}>
                     <div style={{ minWidth: axisWidth + rightMargin + points.length * minSlot }}>
-                      <ResponsiveContainer width="100%" height={plotHeight + top} onResize={width => setChartWidth(width)}>
+                      <ResponsiveContainer width="100%" height={plotHeight + top}>
                         <BarChart data={points} margin={{ top, right: rightMargin, bottom: 0, left: 0 }}>
                           <CartesianGrid vertical={false} stroke={token.colorSplit} strokeDasharray="3 3" />
                           <XAxis dataKey="label" interval="preserveStartEnd" minTickGap={12} tick={tick}
                             tickLine={false} axisLine={false} />
                           <YAxis tick={tick} tickFormatter={fmtCompact} width={axisWidth} tickCount={4} tickLine={false} axisLine={false} />
-                          <Tooltip cursor={{ fill: token.colorFillAlter }} formatter={(value, _name, entry) => [entry.payload?.caption ?? dual(Number(value), unit), 'Dispatched']}
+                          <Tooltip cursor={{ fill: token.colorFillAlter }} formatter={(value, _name, entry) => [
+                            <span style={{ display: 'inline-grid', verticalAlign: 'top', fontVariantNumeric: 'tabular-nums' }}>
+                              {(entry.payload?.breakdown ?? [dual(Number(value), unit)]).map((line: string) => (
+                                <span key={line}>{line}</span>
+                              ))}
+                            </span>, 'Dispatched']}
                             contentStyle={{ background: token.colorBgElevated, color: token.colorText,
                               borderColor: token.colorBorderSecondary, borderRadius: token.borderRadius, boxShadow: token.boxShadowSecondary }} />
                           <Bar key={period} dataKey="value" fill={i % 2 ? token.colorSuccess : token.colorPrimary}
@@ -128,15 +137,17 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
                                 color={i % 2 ? token.colorSuccess : token.colorPrimary} index={index} />
                             )}>
                             <LabelList dataKey="value" content={({ value, viewBox, index }) => {
-                              if (!Number(value) || !viewBox || !('x' in viewBox)) return null;
+                              const lines = points[Number(index)]?.lines;
+                              if (!lines || !Number(value) || !viewBox || !('x' in viewBox)) return null;
                               const x = Number(viewBox.x) + Number(viewBox.width) / 2;
-                              const y = Number(viewBox.y) - 5;
+                              const y = Number(viewBox.y) - 6 - (lines.length - 1) * lineHeight;
                               return (
-                                <text transform={`translate(${x},${y}) rotate(${vertical ? -90 : 0})`}
-                                  textAnchor={vertical ? 'start' : 'middle'} dominantBaseline={vertical ? 'central' : 'auto'}
-                                  fill={token.colorText} fontSize={token.fontSizeSM} fontWeight={token.fontWeightStrong}
+                                <text textAnchor="middle" fontSize={token.fontSizeSM}
                                   style={{ fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' }}>
-                                  {points[Number(index)]?.caption ?? dual(Number(value), unit)}
+                                  {lines.map((line, row) => (
+                                    <tspan key={line} x={x} y={y + row * lineHeight} fill={lineColors[row]}
+                                      fontWeight={row === 0 ? token.fontWeightStrong : row === 1 ? 500 : 400}>{line}</tspan>
+                                  ))}
                                 </text>
                               );
                             }} />
