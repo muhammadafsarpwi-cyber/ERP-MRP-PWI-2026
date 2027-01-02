@@ -19,6 +19,7 @@ const GROUPINGS: Array<{ value: TrendGrouping; label: string }> = [
   { value: 'quarter', label: 'Quarter' },
 ];
 const MODES: Array<{ value: TrendMode; label: React.ReactNode }> = [
+  { value: 'blocks', label: 'Blocks' },
   { value: 'bar', label: <><BarChartOutlined /> Bar</> },
   { value: 'trend', label: <><LineChartOutlined /> Trend</> },
 ];
@@ -52,7 +53,7 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
   const [selectedDeptId, setSelectedDeptId] = useState<string>('ALL');
   const [pickedUnit, setPickedUnit] = useState<ProductionUnit>();
   const [pickedGrouping, setPickedGrouping] = useState<TrendGrouping>('month');
-  const [mode, setMode] = useState<TrendMode>('bar');
+  const [mode, setMode] = useState<TrendMode>('blocks');
 
   // Canonical floor departments sorted in shop-floor sequence
   const floorDeptList = useMemo(() => {

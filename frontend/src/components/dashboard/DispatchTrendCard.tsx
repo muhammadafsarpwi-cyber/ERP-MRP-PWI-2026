@@ -2,7 +2,8 @@ import { combine, dual, type Paired } from './productionUnits';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Button, ConfigProvider, Segmented, theme } from 'antd';
 import dayjs from 'dayjs';
-import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { BlockColumn, blockMotion } from './TargetActualChart';
+import { type BarShapeProps, Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import apiService from '../../services/api';
 import { EmptyState, fmtCompact, SectionCard, SkeletonChart } from './dashboardShared';
 
@@ -84,6 +85,7 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
       header: { flexWrap: 'wrap', height: 'auto' },
       body: { display: 'flex', flexDirection: 'column', gap: token.marginXS },
     } }}>
+      {token.motion && <style>{blockMotion}</style>}
       <SectionCard scope={period === 'Daily' ? 'This Month' : period === 'Monthly' ? 'Last 12 Months' : 'Last 8 Quarters'} title="Dispatch Trend"
         style={{ flex: '0 0 auto', minWidth: 0, fontVariantNumeric: 'tabular-nums' }}
         extra={<Segmented<Period> size="small" aria-label="Dispatch interval" value={period}
@@ -119,9 +121,12 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
                           <Tooltip cursor={{ fill: token.colorFillAlter }} formatter={(value, _name, entry) => [entry.payload?.caption ?? dual(Number(value), unit), 'Dispatched']}
                             contentStyle={{ background: token.colorBgElevated, color: token.colorText,
                               borderColor: token.colorBorderSecondary, borderRadius: token.borderRadius, boxShadow: token.boxShadowSecondary }} />
-                          <Bar dataKey="value" fill={i % 2 ? token.colorSuccess : token.colorPrimary}
-                            maxBarSize={40} radius={[3, 3, 0, 0]} isAnimationActive={token.motion ? 'auto' : false}
-                            animationBegin={0} animationDuration={650} animationEasing="ease-out">
+                          <Bar key={period} dataKey="value" fill={i % 2 ? token.colorSuccess : token.colorPrimary}
+                            maxBarSize={40} isAnimationActive={false}
+                            shape={({ x, y, width, height, index }: BarShapeProps) => (
+                              <BlockColumn x={x} bottom={y + height} width={width} actual={height}
+                                color={i % 2 ? token.colorSuccess : token.colorPrimary} index={index} />
+                            )}>
                             <LabelList dataKey="value" content={({ value, viewBox, index }) => {
                               if (!Number(value) || !viewBox || !('x' in viewBox)) return null;
                               const x = Number(viewBox.x) + Number(viewBox.width) / 2;

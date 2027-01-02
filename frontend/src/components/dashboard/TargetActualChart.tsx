@@ -28,7 +28,51 @@ export interface TrendSegment { paired?: ProductionPairs; id: string; name: stri
 export interface TrendPoint { paired?: ProductionPairs; date: string; dateCount?: number; dailyAverage?: number | null; target: number; actual: number; entries: number; segments: TrendSegment[] }
 
 export type TrendGrouping = 'day' | 'month' | 'quarter';
-export type TrendMode = 'bar' | 'trend';
+export type TrendMode = 'blocks' | 'bar' | 'trend';
+
+export const blockMotion = `
+  @media (prefers-reduced-motion: no-preference) {
+    @keyframes dashboard-block-rise {
+      from { opacity: 0; transform: translateY(3px) scaleY(0.4); }
+      to { opacity: 1; transform: none; }
+    }
+    .dashboard-block {
+      transform-box: fill-box;
+      transform-origin: center bottom;
+      animation: dashboard-block-rise 300ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    }
+  }
+`;
+
+/** Keep the top edge exact and split the boundary block at the actual value. */
+export function BlockColumn({ x, bottom, width, actual, target = 0, color, index }: {
+  x: number; bottom: number; width: number; actual: number; target?: number; color: string; index: number;
+}) {
+  const id = useId().replace(/:/g, '');
+  const height = Math.max(actual, target);
+  if (!(height > 0 && width > 0)) return null;
+  const gap = 2;
+  const count = Math.max(1, Math.round((height + gap) / 10));
+  const size = (height + gap) / count - gap;
+  const muted = `color-mix(in srgb, ${color} 19%, transparent)`;
+  const split = actual > 0 && actual < height;
+  const fill = split ? `url(#${id})` : actual > 0 ? color : muted;
+  return (
+    <g fill={fill}>
+      {split && <defs>
+        <linearGradient id={id} gradientUnits="userSpaceOnUse" x1={x} x2={x} y1={bottom} y2={bottom - height}>
+          <stop offset={actual / height} stopColor={color} />
+          <stop offset={actual / height} stopColor={muted} />
+        </linearGradient>
+      </defs>}
+      {Array.from({ length: count }, (_, row) => (
+        <rect key={row} className="dashboard-block" rx={2} x={x} width={width}
+          y={bottom - size - row * (size + gap)} height={size}
+          style={{ animationDelay: Math.min(index * 22, 220) + row * 32 + 'ms' }} />
+      ))}
+    </g>
+  );
+}
 
 const fiscalQuarter = (date: string) => {
   const [year, month] = date.split('-');
@@ -170,7 +214,7 @@ export const useTrendView = (
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const departments = useMemo(() => trendDepartments(trend, unit, only), [trend, unit, only]);
   const visible = useMemo(() => {
-    // Both chart modes compare the same visible departments.
+    // All chart modes compare the same visible departments.
     const shown = departments.filter((d) => !hidden.includes(d.id));
     // Hiding the last one, or picking a hidden department's own pill, shows everything again.
     return shown.length > 0 ? shown : departments;
@@ -305,6 +349,7 @@ const TargetActualChart: React.FC<{
   const colorOf = useDepartmentColor();
   const { actual: lineColor, target: targetColor } = useTrendColors();
   const { mode, points, highlighted } = view;
+  const blocks = mode === 'blocks';
   const boxRef = useRef<HTMLDivElement>(null);
   const seriesRef = useRef<SVGGElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
@@ -354,7 +399,7 @@ const TargetActualChart: React.FC<{
   useLayoutEffect(() => {
     setHovered(null);
     const series = seriesRef.current;
-    if (!points.length || !token.motion || !series?.animate
+    if (blocks || !points.length || !token.motion || !series?.animate
       || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     if (departmentColumns) {
       // Match slots by their relative position when switching between seven weekdays and daily dates.
@@ -388,7 +433,7 @@ const TargetActualChart: React.FC<{
       ? { duration: 650, easing: 'ease-out' }
       : { duration: 1800, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
     return () => entry.cancel();
-  }, [points, unit, grouping, departmentColumns, token.motion, plotH, max]);
+  }, [points, unit, grouping, departmentColumns, token.motion, plotH, max, blocks]);
   const plotRight = width - padRight;
   const barW = departmentColumns ? Math.min(72, step * 0.76) : Math.min(grouping === 'day' ? 42 : 72, step * 0.68);
   const y = (v: number) => bottom - (Math.max(0, v) / max) * plotH;
@@ -546,7 +591,7 @@ const TargetActualChart: React.FC<{
 
   return (
     <div className={departmentColumns ? 'dh-chart production-department-columns' : 'dh-chart'} onMouseLeave={() => setHovered(null)}>
-      {token.motion && <style>{chartMotion}</style>}
+      {token.motion && <style>{chartMotion}{blocks && blockMotion}</style>}
       <div ref={boxRef} className="dh-chart__scroll">
         <div className="dh-chart__plot" style={{ width }}>
           <svg width={width} height={chartHeight} role={onSelectWeekday ? 'group' : 'img'} aria-label={label}>
@@ -589,7 +634,13 @@ const TargetActualChart: React.FC<{
                   <path d={area(curve)} fill={`url(#${id}area1)`} />
                 </g>
               )}
-              {points.map((p, i) => p.actual > 0 ? (
+              {blocks ? points.map((p, i) => (
+                <g key={p.date} className={hovered !== null && hovered !== i ? 'dh-chart__bar dh-chart__bar--dimmed' : 'dh-chart__bar'}>
+                  <BlockColumn key={p.actual + '/' + p.target} index={i} x={cx(i) - barW / 2}
+                    bottom={bottom} width={barW} actual={bottom - actualYs[i]} target={bottom - targetYs[i]}
+                    color={token.colorPrimary} />
+                </g>
+              )) : points.map((p, i) => p.actual > 0 ? (
                 <g key={p.date} data-column={i} className={departmentColumns ? undefined : 'production-column'}
                   style={departmentColumns ? { transformOrigin: `0 ${bottom}px` } : {
                     transformOrigin: `${cx(i)}px ${actualYs[i]}px`,
@@ -602,7 +653,7 @@ const TargetActualChart: React.FC<{
                 <line key={p.date} className="dh-chart__bar" x1={cx(i) - barW / 2} x2={cx(i) + barW / 2}
                   y1={bottom} y2={bottom} stroke={token.colorTextTertiary} strokeDasharray={p.dateCount ? undefined : '2 3'} />
               ))}
-              <path
+              {!blocks && <path
                 className="production-target"
                 d={targetPath}
                 fill="none"
@@ -611,7 +662,7 @@ const TargetActualChart: React.FC<{
                 strokeWidth={mode === 'trend' ? 3 : 1.5}
                 strokeLinecap={mode === 'trend' ? 'round' : undefined}
                 strokeLinejoin="round"
-              />
+              />}
               {!departmentColumns && (
                 <g className="production-wave" style={waveStyle}>
                   <path
@@ -757,12 +808,14 @@ export const TrendLegend: React.FC<{ view: TrendView; grouping?: TrendGrouping |
   const colorOf = useDepartmentColor();
   const { mode, visible, toggle, setHighlighted } = view;
   const { actual: lineColor, target: targetColor } = useTrendColors();
+  const { token } = theme.useToken();
   const departments = view.departments;
   return (
     <span className="dh-legend">
       {mode === 'trend' && (
         <span><i className="dh-legend__line dh-legend__line--actual" style={{ borderColor: lineColor }} />Actual Output</span>
       )}
+      {mode === 'blocks' && <span><i className="dh-legend__bar" style={{ background: token.colorPrimary }} />Actual</span>}
       {mode === 'bar' && departments.length === 0 && <span><i className="dh-legend__bar" />Actual</span>}
       {mode === 'bar' && departments.length === 1 && (
         <span><i className="dh-legend__bar" style={{ background: colorOf(departments[0].name) }} />{departments[0].name}</span>
@@ -786,8 +839,10 @@ export const TrendLegend: React.FC<{ view: TrendView; grouping?: TrendGrouping |
           </button>
         );
       })}
+      {mode === 'blocks' ? <span><i className="dh-legend__bar"
+        style={{ background: `color-mix(in srgb, ${token.colorPrimary} 19%, transparent)` }} />Target</span> :
       <span><i className="dh-legend__line dh-legend__line--target"
-        style={mode === 'trend' ? { borderColor: targetColor, borderTopWidth: 3, opacity: 1 } : undefined} />Target</span>
+        style={mode === 'trend' ? { borderColor: targetColor, borderTopWidth: 3, opacity: 1 } : undefined} />Target</span>}
       <span title={`Average of the ${grouping}s with output`}><i className="dh-legend__line dh-legend__line--dashed" />Average</span>
     </span>
   );
