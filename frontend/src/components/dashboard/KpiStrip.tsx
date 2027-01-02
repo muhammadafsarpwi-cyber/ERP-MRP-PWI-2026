@@ -1,10 +1,10 @@
 import React from 'react';
 import { Select } from 'antd';
 import { CalendarOutlined, ClockCircleOutlined, BarChartOutlined, InboxOutlined, ShoppingCartOutlined, ToolOutlined, TruckOutlined } from '@ant-design/icons';
-import { DATE_RANGE_PRESET_OPTIONS, type DateRangePreset } from './dashboardShared';
-import { fmtFigure, fmtInt, fmtPct, toneClass } from './dashboardHomeUi';
+import { ScopeBadge, DATE_RANGE_PRESET_OPTIONS, type DateRangePreset } from './dashboardShared';
+import { fmtInt, fmtPct, toneClass } from './dashboardHomeUi';
 import { CompletionRing, Sparkline, SplitBar, type MarkTone } from './kpiVisuals';
-import { percentOf, type ProductionUnit } from './productionUnits';
+import { dual, pairs, quantityParts, type Paired, percentOf, type ProductionUnit } from './productionUnits';
 import { PriorityTierBadge, PRIORITY_TIER_OPTIONS, type PriorityTier } from '../shared/PriorityTier';
 import type { DashboardSummary, ExecutiveKpis, ExecutiveUnitTotals, ProductionTrendDay } from '../../services/dashboardService';
 
@@ -51,7 +51,6 @@ interface KpiCard {
 
 /** API unit keys → the units people read. */
 const UNIT_LABEL: Record<string, string> = { MTR: 'M', COIL: 'Coils' };
-const PIECES_PER_GRS = 144;
 
 const presentUnits = (kind: ExecutiveKpis['divisionKind'], ...totals: ExecutiveUnitTotals[]): string[] => {
   const keys = ['PCS', 'MTR', 'COIL', ...totals.flatMap((t) => Object.keys(t))];
@@ -59,11 +58,8 @@ const presentUnits = (kind: ExecutiveKpis['divisionKind'], ...totals: ExecutiveU
   return used.length > 0 ? used : [kind === 'CABLE' ? 'MTR' : 'PCS'];
 };
 
-/** Pieces are dispatched and stocked in GRS. Every other unit keeps its own name. */
-const dispatchFigure = (key: string, value: number, cartons?: number): Figure =>
-  key === 'PCS'
-    ? { value: fmtInt(value / PIECES_PER_GRS), unit: 'GRS', note: cartons ? `${fmtInt(cartons)} CTN` : undefined }
-    : { value: fmtFigure(value, 0), unit: UNIT_LABEL[key] ?? key };
+const dispatchFigure = (key: string, value: number, q?: Paired) =>
+  key === 'PCS' ? quantityParts(value / 144, 'GRS', q) : quantityParts(value, UNIT_LABEL[key] ?? key, q);
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${fmtInt(n)} ${n === 1 ? one : many}`;
 
@@ -74,6 +70,8 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, t
   const kind = k?.divisionKind ?? 'ALL';
 
   const production = k?.production;
+  const output = pairs(production);
+  const sales = pairs<{ dispatched: Paired; readyStock: Paired }>(k?.dispatch);
   const produced = production?.units ?? {};
   const producedUnits = presentUnits(
     kind,
@@ -112,13 +110,11 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, t
         const pct = percentOf(actual, target);
         const unit = UNIT_LABEL[u] ?? u;
         return {
-          value: fmtInt(actual),
-          unit,
-          note: u === 'PCS' ? `${fmtInt(actual / PIECES_PER_GRS)} GRS` : undefined,
+          ...quantityParts(actual, unit, output?.actual),
           spark: i === 0 && <Sparkline values={daily} label={`Daily output in ${trendUnit}`} />,
           bar: target > 0 && <SplitBar parts={[{ value: Math.min(actual, target), tone: 'accent' }]} total={target} />,
           fact: target > 0
-            ? { text: `${fmtPct(pct)} of ${fmtInt(target)} ${unit} target`, tone: toneClass(pct) }
+            ? { text: `${fmtPct(pct)} of ${dual(target, unit, output?.target)} target`, tone: toneClass(pct) }
             : { text: `No ${unit} target set` },
         };
       }),
@@ -134,11 +130,11 @@ const buildCards = (k: ExecutiveKpis | null, summary: DashboardSummary | null, t
       icon: <TruckOutlined />,
       accent: 'success',
       figures: dispatchUnits.map((u) => {
-        const inStock = dispatchFigure(u, ready[u] ?? 0);
+        const inStock = dispatchFigure(u, ready[u] ?? 0, sales?.readyStock);
         return {
-          ...dispatchFigure(u, dispatched[u] ?? 0, k?.dispatch.cartons),
+          ...dispatchFigure(u, dispatched[u] ?? 0, sales?.dispatched),
           bar: <SplitBar parts={[{ value: dispatched[u] ?? 0, tone: 'accent' }, { value: ready[u] ?? 0, tone: 'soft' }]} />,
-          fact: { text: `${inStock.value} ${inStock.unit} ready stock now`, mark: 'soft' as const },
+          fact: { text: `Ready stock now · ${[inStock.value + ' ' + inStock.unit, inStock.note].filter(Boolean).join(' · ')}`, mark: 'soft' as const },
         };
       }),
       facts: [
@@ -244,13 +240,14 @@ const KpiStrip: React.FC<KpiStripProps> = ({ kpis, showDispatchBacklog, summary,
   const period = DATE_RANGE_PRESET_OPTIONS.find((o) => o.value === dateRangePreset)?.label ?? 'Selected Period';
 
   return (
-    <div className="dh-kpis" role="list" aria-label={`Key figures, ${divisionLabel ?? 'All Divisions'}, ${period}`}>
+    <div className="dh-kpis" style={{ fontVariantNumeric: 'tabular-nums' }} role="list" aria-label={`Key figures, ${divisionLabel ?? 'All Divisions'}, ${period}`}>
       {buildCards(kpis, summary, trend, lowStockTier).map((card) => (
         <div key={card.key} role="listitem">
           <KpiShell card={card} nav={nav}>
-            <span className="dh-kpi__head">
+            <span className="dh-kpi__head" style={{ flexWrap: 'wrap' }}>
               <span className="dh-capsule">{card.icon}</span>
               <span className="dh-label">{card.label}</span>
+              {card.key === 'lowstock' && <ScopeBadge>Current Stock</ScopeBadge>}
             </span>
             {card.key === 'lowstock' && kpis?.lowStock.byTier && (
               <span className="dh-kpi__tier">

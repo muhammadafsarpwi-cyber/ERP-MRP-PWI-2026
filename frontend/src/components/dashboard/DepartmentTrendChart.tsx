@@ -1,3 +1,4 @@
+import { combine, combineProduction, dual, variance } from './productionUnits';
 import React, { useState, useMemo, useEffect } from 'react';
 import { BarChartOutlined, LineChartOutlined } from '@ant-design/icons';
 import { Select } from 'antd';
@@ -5,7 +6,7 @@ import dayjs from 'dayjs';
 import type { ProductionTrendDay } from '../../services/dashboardService';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
 import { type DateRangePreset, EmptyState, SectionCard, SkeletonChart } from './dashboardShared';
-import { dashboardPeriod, fmtInt, fmtPct, PillTrack, ReportActions, toneClass, type ReportScope } from './dashboardHomeUi';
+import { dashboardPeriod, fmtPct, PillTrack, ReportActions, toneClass, type ReportScope } from './dashboardHomeUi';
 import { isStoreDepartment, percentOf, type ProductionUnit } from './productionUnits';
 import TargetActualChart, {
   averageOutput, bucketName, groupTrend, TrendLegend, trendDepartments, trendPoints, trendUnits, useTrendView,
@@ -89,6 +90,8 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
   const target = points.reduce((sum, p) => sum + p.target, 0);
   const pct = percentOf(actual, target);
   const average = averageOutput(points);
+  const paired = combineProduction(points.map(p => p.paired));
+  const worked = points.filter(p => p.actual > 0);
   const scopeName = currentDept?.name ?? 'All Departments';
   const partly = visible.length < shownDepartments.length;
 
@@ -106,10 +109,18 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
           { title: `Target (${u})`, format: 'qty' as const, total: 'sum' as const },
           { title: `Actual (${u})`, format: 'qty' as const, total: 'sum' as const },
           { title: 'Achievement', format: 'pct' as const },
+          { title: 'Target with equivalents' }, { title: 'Actual with equivalents' }, { title: 'Variance' },
+          ...split.map(d => ({ title: d.name + ' with equivalents' })),
         ],
         rows: trendPoints(series, u, depts).map((p) => [
           grouping === 'day' ? p.date : bucketName(p.date, grouping), ...split.map((d) => p.segments.find((x) => x.id === d.id)?.actual ?? 0),
           p.target, p.actual, p.target > 0 ? percentOf(p.actual, p.target) : '',
+          dual(p.target, u, p.paired?.target), dual(p.actual, u, p.paired?.actual),
+          variance(p.actual, p.target, u, p.paired),
+          ...split.map(d => {
+            const segment = p.segments.find(x => x.id === d.id);
+            return dual(segment?.actual ?? 0, u, segment?.paired?.actual);
+          }),
         ]),
       };
     }),
@@ -152,10 +163,10 @@ export const DepartmentTrendChart: React.FC<DepartmentTrendChartProps> = ({
       ) : (
         <>
           <div className="dh-moment__head">
-            <span className="dh-figure dh-figure--hero">{fmtInt(actual)} <small>{unit}</small></span>
+          <span className="dh-figure dh-figure--hero" style={{ whiteSpace: 'normal' }}>{dual(actual, unit, paired.actual)}</span>
             <span className="dh-muted">
-              {target > 0 && <><strong className={toneClass(pct)}>{fmtPct(pct)}</strong> of {fmtInt(target)} {unit} target</>}
-              {average !== null && <>{target > 0 && ' · '}{REPORT_TITLE[grouping]} average {fmtInt(average)} {unit}</>}
+              {target > 0 && <><strong className={toneClass(pct)}>{fmtPct(pct)}</strong> of {dual(target, unit, paired.target)} target</>}
+              {average !== null && <>{target > 0 && ' · '}{REPORT_TITLE[grouping]} average {dual(average, unit, combine(worked.map(p => p.paired?.actual), worked.length))}</>}
             </span>
             <span className="dh-legend-line">
               <TrendLegend view={view} grouping={grouping} />

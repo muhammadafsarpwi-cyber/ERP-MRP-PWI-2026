@@ -3,60 +3,25 @@ import { Button, theme } from 'antd';
 import usePermission from '../../hooks/usePermission';
 import apiService from '../../services/api';
 import type { DashboardFilters } from '../../services/dashboardService';
-import { normalizeQty } from '../../utils/quantityUnits';
-import { dashboardPeriod, fmtFigure } from './dashboardHomeUi';
+import { amount, combine, dual, type Paired } from './productionUnits';
+import { dashboardPeriod } from './dashboardHomeUi';
 import { EmptyState, SectionCard, SkeletonChart } from './dashboardShared';
 
-interface Delivery {
-  id: string;
-  deliveryDate: string;
-  status: string;
-  stockPostingPending?: boolean;
-  customerId: string;
-  customer?: { companyName?: string; customerCode?: string };
-  lines: { quantity: number | string; uom?: { code?: string }; uomCode?: string }[];
-}
-
-interface CustomerVolume { id: string; name: string; volume: number }
+interface CustomerVolume { id: string; name: string; volume: number; paired: Paired }
 interface UnitGroup { unit: string; total: number; customers: CustomerVolume[] }
-const dispatched = new Set(['CONFIRMED', 'SHIPPED', 'DISPATCHED', 'DELIVERED']);
 
-// The dashboard ranking only returns three customers. Read posted deliveries in
-// descending date order and stop as soon as the selected period is exhausted.
 async function loadShares({ dateFrom, dateTo, divisionId }: DashboardFilters, signal: AbortSignal): Promise<UnitGroup[]> {
-  const byUnit = new Map<string, Map<string, CustomerVolume>>();
-  const seen = new Set<string>();
-  const limit = 200;
-  for (let page = 1; ; page++) {
-    const result = await apiService.get<{ success: boolean; data: Delivery[]; total: number }>(
-      '/sales/deliveries', { divisionId, page, limit, sortField: 'deliveryDate', sortOrder: 'DESC' }, { signal },
-    );
-    if (!result.success || !Array.isArray(result.data)) throw new Error('Unable to load deliveries');
-    for (const delivery of result.data) {
-      const date = delivery.deliveryDate?.slice(0, 10);
-      if (!date || (dateFrom && date < dateFrom) || (dateTo && date > dateTo) || seen.has(delivery.id)) continue;
-      seen.add(delivery.id);
-      if (delivery.stockPostingPending || !dispatched.has(delivery.status.trim().toUpperCase())) continue;
-      const name = delivery.customer?.companyName?.trim() || delivery.customer?.customerCode || 'Unknown customer';
-      if (/safety stock/i.test(name)) continue;
-      const id = delivery.customerId || name;
-      for (const line of delivery.lines) {
-        const { unit, quantity } = normalizeQty(line.quantity, line.uom?.code || line.uomCode);
-        if (!(quantity > 0)) continue;
-        const customers = byUnit.get(unit) ?? new Map<string, CustomerVolume>();
-        const customer = customers.get(id) ?? { id, name, volume: 0 };
-        customer.volume += quantity;
-        customers.set(id, customer);
-        byUnit.set(unit, customers);
-      }
-    }
-    const last = result.data[result.data.length - 1];
-    if (!last || page * limit >= result.total || (dateFrom && last.deliveryDate < dateFrom)) break;
-  }
-  // A customer's share always uses the entire dispatch volume of that unit.
-  return Array.from(byUnit, ([unit, values]) => {
-    const customers = Array.from(values.values()).sort((a, b) => b.volume - a.volume || a.name.localeCompare(b.name));
-    return { unit, customers, total: customers.reduce((sum, c) => sum + c.volume, 0) };
+  type Customer = Omit<CustomerVolume, 'volume'>;
+  const result = await apiService.get<{ success: boolean; data: { customerShares: Customer[] } }>(
+    '/dashboard/sales/top-customers', { divisionId, dateFrom, dateTo }, { signal, useEtag: true },
+  );
+  if (!result.success || !Array.isArray(result.data?.customerShares)) throw new Error('Unable to load customer shares');
+  // Use the entire customer population in each unit, independent of the top-three ranking.
+  return ['GRS', 'M', 'KG'].flatMap(unit => {
+    const customers = result.data.customerShares.map(c => ({ ...c, volume: amount(c.paired, unit) }))
+      .filter(c => c.volume > 0).sort((a, b) => b.volume - a.volume || a.name.localeCompare(b.name));
+    const total = customers.reduce((sum, c) => sum + c.volume, 0);
+    return total ? [{ unit, customers, total }] : [];
   });
 }
 
@@ -184,11 +149,11 @@ export default function CustomerShareRingsCard({ filters, period, loading }: Pro
               <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap',
                 gap: token.marginXS, color: token.colorTextSecondary, marginBottom: token.marginMD }}>
                 <span>{customers.length} {customers.length === 1 ? 'customer' : 'customers'}</span>
-                <strong style={{ color: token.colorText }}>{fmtFigure(total, 2)} {unit}</strong>
+                <strong style={{ color: token.colorText }}>{dual(total, unit, combine(customers.map(c => c.paired)))}</strong>
               </div>
               <ul className="customer-share-items" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(112px, 100%), 1fr))',
                 gap: `${token.marginLG}px ${token.marginSM}px`, listStyle: 'none', margin: 0, padding: 0 }}>
-                {customers.map(({ id, name, volume }, index) => {
+                {customers.map(({ id, name, volume, paired }, index) => {
                   const share = volume / total * 100;
                   const color = colors[index % colors.length];
                   return (
@@ -198,7 +163,7 @@ export default function CustomerShareRingsCard({ filters, period, loading }: Pro
                       <ShareRing share={share} color={color} />
                       <div style={{ fontWeight: 600, overflowWrap: 'anywhere', lineHeight: token.lineHeightSM }}>{name}</div>
                       <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM, marginTop: token.marginXXS }}>
-                        {fmtFigure(volume, 2)} {unit}
+                      {dual(volume, unit, paired)}
                       </div>
                     </li>
                   );

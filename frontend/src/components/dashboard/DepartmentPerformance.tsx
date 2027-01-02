@@ -1,9 +1,10 @@
+import { amount, dual, pairs, quantityParts, rejectedAmount, type ProductionPairs } from './productionUnits';
 import React, { useMemo } from 'react';
 import { Button, Dropdown } from 'antd';
 import { MoreOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { SectionCard, SkeletonRows, EmptyState } from './dashboardShared';
-import { fmtFigure, fmtInt, fmtPct, ReportActions, ThinBar, toneClass, type ReportScope } from './dashboardHomeUi';
+import { fmtFigure, fmtPct, ReportActions, ThinBar, toneClass, type ReportScope } from './dashboardHomeUi';
 import { departmentUnit, isSpokeScope, isStoreDepartment, SPOKE_DIVISION_ID } from './productionUnits';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
 import type { ProductionSummary } from '../../services/dashboardService';
@@ -19,6 +20,8 @@ interface DepartmentPerformanceProps {
 }
 
 interface ScorecardDeptRow {
+  paired?: ProductionPairs;
+  processKg?: number;
   id: string;
   name: string;
   poCode?: string;
@@ -64,17 +67,15 @@ const isMetres = (uom: string): boolean => METRE_UOMS.includes((uom || '').toUpp
 const isKilograms = (uom: string): boolean => (uom || '').toUpperCase() === 'KG';
 
 /** Quantity in the department's reporting unit, with its second unit when the master defines one. */
-function toUnitFigure(qty: number, d: ScorecardDeptRow): UnitFigure {
-  const reporting = (d.reportingUom || 'PCS').toUpperCase();
-  const secondary = (d.secondaryUom || 'NONE').toUpperCase();
-  if (reporting === 'GRS') return { value: qty / 144, unit: 'GRS', also: `${fmtInt(qty)} PCS` };
-  if (isKilograms(reporting)) {
-    return { value: qty, unit: 'KG', also: isMetres(secondary) ? `${fmtInt(qty / d.avgWeightPerMeter)} M` : undefined };
+function toUnitFigure(qty: number, d: ScorecardDeptRow, field: 'actual' | 'target' = 'actual'): UnitFigure {
+  const unit = isMetres(d.reportingUom) ? 'M' : d.reportingUom.toUpperCase();
+  const value = unit === 'GRS' ? qty / 144 : qty;
+  const also = quantityParts(value, unit, d.paired?.[field]).note;
+  if (unit === 'KG' && isMetres(d.secondaryUom) && d.avgWeightPerMeter > 0) {
+    return { value, unit, also: dual(qty / d.avgWeightPerMeter, 'M') };
   }
-  if (isMetres(reporting)) {
-    return { value: qty, unit: 'M', also: isKilograms(secondary) ? `${fmtFigure(qty * d.avgWeightPerMeter)} KG` : undefined };
-  }
-  return { value: qty, unit: reporting };
+  const weight = unit === 'M' && isKilograms(d.secondaryUom) ? dual(qty * d.avgWeightPerMeter, 'KG') : '';
+  return { value, unit, also: [also, weight].filter(Boolean).join(' · ') };
 }
 
 const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
@@ -107,8 +108,10 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
       const avgWeightPerMeter = Number(d.avgWeightPerMeter) || 0.035;
       const avgWeightPerPiece = Number(d.avgWeightPerPiece) || 0.008;
 
-      const target = Number(d.targetQuantity || 0);
-      const actual = Number(d.actualQuantity || 0);
+      const paired = pairs(d);
+      const physicalUnit = isKilograms(reportingUom) ? 'KG' : departmentUnit(d);
+      const target = amount(paired?.target, physicalUnit, Number(d.targetQuantity || 0));
+      const actual = amount(paired?.actual, physicalUnit, Number(d.actualQuantity || 0));
 
       // Cable Packing is set up in PCS but records metres.
       if (reportingUom.toUpperCase() === 'PCS') reportingUom = departmentUnit(d);
@@ -124,21 +127,16 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
       // ── Scrap / Rejection in PCS ──
       const scrapPcs = isWeightBased
         ? 0
-        : Math.round(Number(d.productRejectionPieces ?? d.productRejection ?? d.scrapQuantity ?? 0));
+        : rejectedAmount(d, physicalUnit);
       // Rejection % strictly calculated against production PCS
       const scrapPcsPct = actualPcs > 0 ? Math.round((scrapPcs / actualPcs) * 10000) / 100 : 0.0;
 
       // ── Scrap / Rejection in KG ──
-      let scrapKg = 0;
-      if (isWeightBased) {
-        scrapKg = Math.round(Number(d.scrapQuantity || 0) * 10) / 10;
-      } else {
-        const procCuttingScrap = Number(d.processCuttingScrap ?? d.processScrapKg ?? 0);
-        const partRejKg = isMetres(reportingUom)
-          ? scrapPcs * (Number(d.rejectedWeightPerMeter) || unitWeight)
-          : Number(d.productRejectionKg ?? (scrapPcs * unitWeight));
-        scrapKg = Math.round((procCuttingScrap + partRejKg) * 10) / 10;
-      }
+      const processKg = Number(d.processScrapKg ?? d.processCuttingScrap ?? 0);
+      const rejectionKg = paired?.productRejectionKg ?? (isWeightBased ? Number(d.scrapQuantity || 0)
+        : isMetres(reportingUom) ? scrapPcs * (Number(d.rejectedWeightPerMeter) || unitWeight)
+        : Number(d.productRejectionKg ?? scrapPcs * unitWeight));
+      const scrapKg = processKg + rejectionKg;
       // Scrap % strictly calculated against production KG
       const scrapKgPct = actualKg > 0 ? Math.round((scrapKg / actualKg) * 10000) / 100 : 0.0;
 
@@ -151,6 +149,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
       const eff = target > 0 ? Math.round((actual / target) * 1000) / 10 : 0.0;
 
       return {
+        paired, processKg,
         id: d.departmentId || d.id,
         name,
         divisionId: d.divisionId,
@@ -284,14 +283,19 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
         { title: 'Running (h)', format: 'qty' as const, total: 'sum' as const },
         { title: 'Down (h)', format: 'qty' as const, total: 'sum' as const },
         { title: 'Overtime (h)', format: 'qty' as const, total: 'sum' as const },
+        { title: 'Target with equivalents' }, { title: 'Output with equivalents' },
+        { title: 'Rejected with equivalents' }, { title: 'Process scrap (KG)', format: 'qty' as const },
       ],
       rows: rows.map((d) => {
-        const target = toUnitFigure(d.target, d);
+        const target = toUnitFigure(d.target, d, 'target');
         const weighed = isKilograms(d.reportingUom);
         return [
           d.name, target.unit, target.value, toUnitFigure(d.actual, d).value, d.target > 0 ? d.eff : '',
           weighed ? '' : d.scrapPcs, weighed ? '' : isMetres(d.reportingUom) ? 'M' : 'PCS',
-          d.scrapKg, d.runningHours, d.downHours, d.otHours,
+          d.paired?.rejectionWeightAvailable === false ? '' : d.scrapKg, d.runningHours, d.downHours, d.otHours,
+          dual(target.value, target.unit, d.paired?.target),
+          dual(toUnitFigure(d.actual, d).value, target.unit, d.paired?.actual),
+          weighed ? '' : dual(d.scrapPcs, isMetres(d.reportingUom) ? 'M' : 'PCS', d.paired?.rejectedQty), d.processKg ?? 0,
         ];
       }),
     });
@@ -307,7 +311,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
 
   const quantity = (f: UnitFigure) => (
     <td className="is-num dh-dept-metric">
-      {fmtFigure(f.value, f.unit === 'KG' ? 1 : 0)} <small>{f.unit}</small>
+      {fmtFigure(f.value, 2)} <small>{f.unit}</small>
       {f.also && <small className="dh-sub">{f.also}</small>}
     </td>
   );
@@ -316,7 +320,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
     <SectionCard
       className="dh-flush"
       title="Department Performance"
-      subtitle="Production filters · In floor order"
+      scope="Selected Period"
       extra={<ReportActions build={buildReport} scope={reportScope} disabled={deptMatrix.length === 0} />}
     >
       {loading && !data ? (
@@ -349,7 +353,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
                       <span className="dh-strong">{d.name}</span>
                       {d.poCode && <small className="dh-sub">PO {d.poCode}</small>}
                     </td>
-                    {quantity(toUnitFigure(d.target, d))}
+                    {quantity(toUnitFigure(d.target, d, 'target'))}
                     {quantity(
                       {
                         ...toUnitFigure(d.actual, d),
@@ -364,14 +368,15 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
                     <td className="is-num dh-dept-metric">
                       {weighed ? '—' : (
                         <>
-                          {fmtInt(d.scrapPcs)} <small>{isMetres(d.reportingUom) ? 'M' : 'PCS'}</small>
+                        {dual(d.scrapPcs, isMetres(d.reportingUom) ? 'M' : 'PCS', d.paired?.rejectedQty)}
                           <small className="dh-sub">{fmtFigure(d.scrapPcsPct, 2)}%</small>
                         </>
                       )}
                     </td>
                     <td className="is-num dh-dept-metric" title={isStoreDepartment(d.name) ? 'Returned to supplier' : undefined}>
-                      {fmtFigure(d.scrapKg)} <small>KG</small>
-                      <small className="dh-sub">{fmtFigure(d.scrapKgPct, 2)}%{isStoreDepartment(d.name) ? ' returned' : ''}</small>
+                      {d.paired?.rejectionWeightAvailable === false ? 'Weight unavailable' : <>{fmtFigure(d.scrapKg, 2)} <small>KG</small></>}
+                      {!!d.processKg && <small className="dh-sub">Process scrap {fmtFigure(d.processKg, 2)} KG</small>}
+                      {d.paired?.rejectionWeightAvailable !== false && <small className="dh-sub">{fmtFigure(d.scrapKgPct, 2)}%{isStoreDepartment(d.name) ? ' returned' : ''}</small>}
                     </td>
                     <td className="is-num dh-dept-metric">
                       {fmtFigure(d.runningHours)} / {fmtFigure(d.downHours)} <small>h</small>

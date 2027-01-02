@@ -2,6 +2,95 @@ import type { ProductionSummary } from '../../services/dashboardService';
 import { isRawMaterialName } from '../../utils/rawMaterialName';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
 
+/** Dashboard response extensions. Cached responses may predate paired quantities. */
+export interface Paired {
+  pcs: number;
+  meters: number;
+  kg: number;
+  cartons: number | null;
+  equivalentCoils: number | null;
+  coilLengthAvailable?: boolean;
+}
+
+export interface ProductionPairs {
+  actual?: Paired;
+  target?: Paired;
+  rejectedQty?: Paired;
+  productRejectionKg?: number;
+  rejectionWeightAvailable?: boolean;
+}
+
+export function pairs<T = ProductionPairs>(source: unknown): T | undefined {
+  return (source as { paired?: T } | null)?.paired;
+}
+
+export function amount(q: Paired | undefined, unit: string, fallback = 0) {
+  if (!q) return fallback;
+  switch (unit) {
+    case 'PCS': return q.pcs ?? fallback;
+    case 'GRS': return q.pcs == null ? fallback : q.pcs / 144;
+    case 'MTR': case 'M': return q.meters ?? fallback;
+    case 'KG': return q.kg ?? fallback;
+    default: return fallback;
+  }
+}
+
+const formatter = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const packFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
+export function quantityParts(value: number, code: string, q?: Paired) {
+  const unit = code === 'MTR' ? 'M' : code;
+  const notes: string[] = [];
+  if (unit === 'PCS' || unit === 'GRS') {
+    const pcs = unit === 'PCS' ? value : q?.pcs ?? value * 144;
+    notes.push(unit === 'PCS' ? formatter.format(pcs / 144) + ' GRS' : formatter.format(pcs) + ' PCS');
+    if (q?.cartons != null) notes.push(packFormat.format(q.cartons) + ' CTN');
+    if (unit === 'GRS') value = pcs / 144;
+  } else if (unit === 'M' && q?.equivalentCoils != null && q.coilLengthAvailable !== false) {
+    notes.push(packFormat.format(q.equivalentCoils) + (q.equivalentCoils === 1 ? ' Coil' : ' Coils'));
+  }
+  return { value: formatter.format(value), unit, note: notes.join(' · ') };
+}
+
+export function dual(value: number, unit: string, q?: Paired) {
+  const parts = quantityParts(value, unit, q);
+  return [(parts.value + ' ' + parts.unit).trim(), parts.note].filter(Boolean).join(' · ');
+}
+
+// Combine only server-calculated equivalents. One unconvertible contribution
+// makes the corresponding total unknown, including for averages and variances.
+export function combine(values: (Paired | undefined)[], divisor = 1): Paired | undefined {
+  const rows = values.filter((q): q is Paired => !!q);
+  if (!rows.length || !divisor) return undefined;
+  const sum = (key: keyof Omit<Paired, 'coilLengthAvailable'>) =>
+    rows.reduce((total, q) => total + (q[key] ?? 0), 0) / divisor;
+  return {
+    pcs: sum('pcs'), meters: sum('meters'), kg: sum('kg'),
+    cartons: rows.some(q => q.cartons != null) && !rows.some(q => q.pcs && q.cartons == null)
+      ? sum('cartons') : null,
+    equivalentCoils: rows.some(q => q.equivalentCoils != null) &&
+      !rows.some(q => q.meters && (q.equivalentCoils == null || q.coilLengthAvailable === false))
+      ? sum('equivalentCoils') : null,
+  };
+}
+
+export function combineProduction(rows: (ProductionPairs | undefined)[]): ProductionPairs {
+  return {
+    actual: combine(rows.map(r => r?.actual)), target: combine(rows.map(r => r?.target)),
+    rejectedQty: combine(rows.map(r => r?.rejectedQty)),
+    rejectionWeightAvailable: !rows.some(r => r?.rejectionWeightAvailable === false),
+  };
+}
+
+export function variance(actual: number, target: number, unit: string, q?: ProductionPairs) {
+  const delta = q?.actual && q.target ? combine([q.actual, combine([q.target], -1)]) : undefined;
+  return dual(actual - target, unit, delta);
+}
+
+export function rejectedAmount(d: ProductionDepartment, unit: ProductionUnit) {
+  const legacy = unit === 'PCS' ? d.productRejectionPieces : undefined;
+  return amount(pairs(d)?.rejectedQty, unit, Number(legacy ?? d.scrapQuantity ?? d.productRejection) || 0);
+}
+
 export type ProductionUnit = 'PCS' | 'M' | 'KG';
 export type ProductionDepartment = ProductionSummary['departments'][number];
 
@@ -44,7 +133,7 @@ export const lossRate = (loss: number, output: number | null): string =>
     ? `${(100 * loss / output).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`
     : '—';
 
-/** Cutting scrap in KG. Packing and plating have none: the API reports theirs as part rejection. */
+/** Process scrap stays in kilograms, separate from rejected output. */
 export const cuttingScrapKg = (d: Pick<ProductionDepartment, 'processScrapKg' | 'processCuttingScrap'>): number =>
   Number(d.processScrapKg ?? d.processCuttingScrap) || 0;
 
@@ -54,7 +143,12 @@ export interface UnitOutput { unit: ProductionUnit; target: number; actual: numb
 export const productionByUnit = (data: ProductionSummary | null): UnitOutput[] => {
   const totals = new Map<ProductionUnit, { target: number; actual: number }>();
   const byUom = data?.summary.byUom;
-  if (byUom) {
+  const paired = pairs(data?.summary);
+  if (paired?.actual && paired.target) {
+    PRODUCTION_UNITS.forEach(unit => totals.set(unit, {
+      target: amount(paired.target, unit), actual: amount(paired.actual, unit),
+    }));
+  } else if (byUom) {
     PRODUCTION_UNITS.forEach((unit) => {
       const row = byUom[unit];
       if (row) totals.set(unit, { target: Number(row.target) || 0, actual: Number(row.actual) || 0 });
@@ -75,6 +169,7 @@ export const productionByUnit = (data: ProductionSummary | null): UnitOutput[] =
 };
 
 export interface ProductionRow {
+  paired?: ProductionPairs;
   id: string;
   name: string;
   spoke: boolean;
@@ -98,10 +193,12 @@ const rejectionKg = (d: ProductionDepartment, unit: ProductionUnit, rejected: nu
 
 const toRow = (d: ProductionDepartment, spokeScope: boolean, scoped: boolean): ProductionRow => {
   const unit = departmentUnit(d);
-  const target = Number(d.targetQuantity) || 0;
-  const actual = Number(d.actualQuantity) || 0;
-  const rejected = Number(unit === 'KG' ? d.scrapQuantity : d.productRejectionPieces ?? d.productRejection ?? d.scrapQuantity) || 0;
+  const paired = pairs(d);
+  const target = amount(paired?.target, unit, Number(d.targetQuantity) || 0);
+  const actual = amount(paired?.actual, unit, Number(d.actualQuantity) || 0);
+  const rejected = rejectedAmount(d, unit);
   return {
+    paired,
     id: d.departmentId,
     name: d.departmentName || 'Unknown',
     spoke: spokeScope || (!scoped && (d.divisionId ? d.divisionId === SPOKE_DIVISION_ID : stageRank(d.departmentName ?? '') < 5)),
@@ -110,7 +207,7 @@ const toRow = (d: ProductionDepartment, spokeScope: boolean, scoped: boolean): P
     actual,
     pct: percentOf(actual, target),
     rejected,
-    rejectedKg: rejectionKg(d, unit, rejected),
+    rejectedKg: paired?.productRejectionKg ?? rejectionKg(d, unit, rejected),
     cuttingKg: cuttingScrapKg(d),
     entries: Number(d.entryCount) || 0,
   };
@@ -142,6 +239,7 @@ export const productionRows = (
       }
       if (packing && packing.unit === row.unit) {
         packing.target += row.target;
+        packing.paired = combineProduction([packing.paired, row.paired]);
         packing.actual += row.actual;
         packing.pct = percentOf(packing.actual, packing.target);
         packing.rejected += row.rejected;

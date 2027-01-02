@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { fetchNippleImportAlerts, type NippleImportAlert } from '../../services/nippleAlertsService';
-import { fmtInt } from './dashboardHomeUi';
+import { dual } from './productionUnits';
 import ImportAlertCard, { coverText } from './ImportAlertCard';
 
 /**
@@ -30,12 +30,12 @@ const NippleAlertCard: React.FC<{ nav: (path: string) => void }> = ({ nav }) => 
     <ImportAlertCard
       title="Imported Nipple Lead-Time Alert"
       subtitle={`${rows.length} nipple ${rows.length === 1 ? 'item' : 'items'}`}
-      total={<>{fmtInt(total)} <small>GRS</small></>}
+      total={dual(total, 'GRS')}
       rows={rows.map((a) => ({
         key: a.itemId || a.itemCode,
         name: a.itemName,
         detail: a.itemCode,
-        quantity: `${fmtInt(a.orderTodayQty)} GRS`,
+        quantity: dual(a.orderTodayQty, 'GRS'),
         cover: coverText(a.coverageMonths, a.projectedStockoutDate),
         late: Number(a.coverageMonths) < Number(a.importLeadTimeMonths),
       }))}

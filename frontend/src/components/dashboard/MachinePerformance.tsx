@@ -1,3 +1,4 @@
+import { amount, dual, pairs } from './productionUnits';
 import React, { useMemo, useState } from 'react';
 import { Button, Select } from 'antd';
 import { RightOutlined } from '@ant-design/icons';
@@ -43,7 +44,9 @@ const MachinePerformance: React.FC<MachinePerformanceProps> = ({ items, unitByDe
         <ul className={`dh-rows${topCount > 8 ? ' dh-rows--scroll' : ''}`}>
           {ranked.map((m) => {
             const pct = Number.isFinite(m.avgAchievement) ? m.avgAchievement : 0;
-            const unit = unitByDepartment?.get(m.departmentName ?? '') ?? '';
+              const q = pairs(m);
+              const unit = unitByDepartment?.get(m.departmentName ?? '') ??
+                (q?.actual?.meters || q?.target?.meters ? 'M' : q?.actual?.kg || q?.target?.kg ? 'KG' : 'PCS');
             return (
               <li key={m.id}>
                 <button type="button" className="dh-row dh-row--machine" title={m.machineName} onClick={() => nav('/production/machines')}>
@@ -54,8 +57,8 @@ const MachinePerformance: React.FC<MachinePerformanceProps> = ({ items, unitByDe
                   <ThinBar pct={pct} />
                   <span className={`dh-depts__pct ${toneClass(pct, m.targetQuantity > 0)}`}>{m.targetQuantity > 0 ? fmtPct(pct) : '—'}</span>
                   <span className="dh-row__side">
-                    <span>{fmtFigure(m.actualQuantity)} of {fmtFigure(m.targetQuantity)} {unit}</span>
-                    <span className="dh-muted">{fmtFigure(m.scrapQuantity)} {unit} rejected · {fmtInt(m.entryCount)} entries</span>
+                      <span>{dual(amount(q?.actual, unit, m.actualQuantity), unit, q?.actual)} of {dual(amount(q?.target, unit, m.targetQuantity), unit, q?.target)}</span>
+                      <span className="dh-muted">{dual(amount(q?.rejectedQty, unit, m.scrapQuantity), unit, q?.rejectedQty)} rejected · {fmtFigure(m.processScrapKg ?? 0)} KG process scrap · {fmtInt(m.entryCount)} entries</span>
                   </span>
                 </button>
               </li>

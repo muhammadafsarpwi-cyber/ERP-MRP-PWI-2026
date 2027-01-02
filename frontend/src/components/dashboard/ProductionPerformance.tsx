@@ -1,3 +1,4 @@
+import { amount, combine, dual, rejectedAmount, variance } from './productionUnits';
 import React, { useMemo, useState } from 'react';
 import { Button, theme } from 'antd';
 import { RightOutlined } from '@ant-design/icons';
@@ -53,11 +54,11 @@ function scrapWeights(row: ProductionRow, data: ProductionSummary | null, divisi
       && !isStoreDepartment(d.departmentName) && departmentUnit(d) === row.unit;
   });
   let outputKg: number | null = 0;
-  let rejectedKg: number | null = row.rejectedKg;
+  let rejectedKg: number | null = row.paired?.rejectionWeightAvailable === false ? null : row.rejectedKg;
   for (const d of departments) {
     const weight = Number(row.unit === 'M' ? d.avgWeightPerMeter : d.avgWeightPerPiece);
     if (!(weight > 0)) {
-      if (row.unit === 'M' && Number(d.productRejectionPieces ?? d.productRejection ?? d.scrapQuantity) > 0) rejectedKg = null;
+      if (row.unit === 'M' && rejectedAmount(d, row.unit) > 0) rejectedKg = null;
       if (Number(d.actualQuantity) > 0) outputKg = null;
     } else if (outputKg !== null) {
       outputKg += Number(d.actualQuantity) * weight;
@@ -103,7 +104,19 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
     fontVariantNumeric: 'tabular-nums',
   };
 
-  const buildReport = () => ({
+  const buildReport = () => (weekday || view === 'trend') && unit ? {
+    tabTitle: overview ? 'Weekday Production' : 'Daily Production',
+    sections: [{
+      columns: [{ title: overview ? 'Weekday' : 'Date' }, { title: 'Actual' }, { title: 'Target' },
+        { title: 'Variance' }, { title: 'Average per recorded day' }, { title: 'Rejected' }],
+      rows: trendView.points.map(p => [
+        p.date, dual(p.actual, unit, p.paired?.actual), dual(p.target, unit, p.paired?.target),
+        variance(p.actual, p.target, unit, p.paired),
+        p.dailyAverage == null ? '' : dual(p.dailyAverage, unit, combine([p.paired?.actual], p.dateCount)),
+        p.paired?.rejectedQty ? dual(amount(p.paired.rejectedQty, unit), unit, p.paired.rejectedQty) : '',
+      ]),
+    }],
+  } : ({
     tabTitle: 'Production Performance',
     sections: [{
       columns: [
@@ -117,10 +130,14 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
         { title: 'Part Rejection (KG)', format: 'qty' as const, total: 'sum' as const },
         { title: 'Cutting Scrap (KG)', format: 'qty' as const, total: 'sum' as const },
         { title: 'Entries', format: 'int' as const, total: 'sum' as const },
+        { title: 'Target with equivalents' }, { title: 'Output with equivalents' },
+        { title: 'Variance with equivalents' }, { title: 'Rejected with equivalents' },
       ],
       rows: rows.map((r) => [
         r.name, r.unit, r.target, r.actual, r.actual - r.target, r.target > 0 ? percentOf(r.actual, r.target) : '',
-        r.rejected, r.rejectedKg, r.cuttingKg, r.entries,
+        r.rejected, r.paired?.rejectionWeightAvailable === false ? '' : r.rejectedKg, r.cuttingKg, r.entries,
+        dual(r.target, r.unit, r.paired?.target), dual(r.actual, r.unit, r.paired?.actual),
+        variance(r.actual, r.target, r.unit, r.paired), dual(r.rejected, r.unit, r.paired?.rejectedQty),
       ]),
     }],
   });
@@ -130,7 +147,7 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
       title="Production by Department"
       extra={
         <span className="dh-actions">
-          <ReportActions build={buildReport} scope={reportScope} disabled={rows.length === 0} />
+          <ReportActions build={buildReport} scope={reportScope} disabled={weekday || view === 'trend' ? !trendView.points.length : !rows.length} />
           <Button size="small" type="link" className="dh-link" onClick={() => nav('/production')}>View All <RightOutlined /></Button>
         </span>
       }
@@ -200,7 +217,7 @@ export const ProductionPerformance: React.FC<ProductionPerformanceProps> = ({
                       color: token.colorTextSecondary, fontSize: token.fontSizeSM,
                       lineHeight: token.lineHeightSM, fontVariantNumeric: 'tabular-nums',
                     }}>
-                      {fmtInt(r.actual)} of {fmtInt(r.target)} {r.unit}
+                      {dual(r.actual, r.unit, r.paired?.actual)} of {dual(r.target, r.unit, r.paired?.target)}
                     </span>
                   </>
                 ) : <ScrapMetrics row={r} {...scrap} />}
@@ -242,7 +259,7 @@ function ScrapMetrics({ row, outputKg, rejectedKg }: {
         fontVariantNumeric: 'tabular-nums', fontWeight: 600,
       }}>
         <span style={{ color: token.colorPrimary }}>
-          Part Rejection: {row.unit !== 'KG' && `${fmtFigure(row.rejected, 2)} ${row.unit} · `}
+        Part Rejection: {row.unit !== 'KG' && dual(row.rejected, row.unit, row.paired?.rejectedQty) + ' · '}
           {rejectedKg == null ? '—' : fmtFigure(rejectedKg, 2)} KG ({lossRate(row.rejected, row.actual)})
         </span>
         <span style={{ color: token.colorWarning }}>

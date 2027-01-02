@@ -1,3 +1,4 @@
+import { combine, dual, type Paired } from './productionUnits';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Button, ConfigProvider, Segmented, theme } from 'antd';
 import dayjs from 'dayjs';
@@ -6,8 +7,7 @@ import apiService from '../../services/api';
 import { EmptyState, fmtCompact, SectionCard, SkeletonChart } from './dashboardShared';
 
 type Period = 'Daily' | 'Monthly' | 'Quarterly';
-type Trend = { asOf: string; days: { day: string; units: Record<string, number> }[] };
-const format = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+type Trend = { asOf: string; days: { day: string; paired?: Paired; units: Record<string, number> }[] };
 const plotHeight = 195;
 
 function buildSeries(data: Trend, period: Period) {
@@ -20,15 +20,16 @@ function buildSeries(data: Trend, period: Period) {
     const date = start.add(index * (quarterly ? 3 : 1), daily ? 'day' : 'month');
     const label = quarterly ? `Q${Math.floor(date.month() / 3) + 1} ${date.year()}` :
       date.locale('en').format(daily ? 'DD MMM' : 'MMM YYYY');
-    return { label, values: new Map<string, number>() };
+    return { label, pairs: [] as (Paired | undefined)[], values: new Map<string, number>() };
   });
   const units = new Set<string>();
-  for (const { day, units: quantities } of data.days) {
+  for (const { day, paired, units: quantities } of data.days) {
     if (day > data.asOf) continue;
     const date = dayjs(day);
     const index = daily ? date.diff(start, 'day') : Math.floor(date.startOf('month').diff(start, 'month') / (quarterly ? 3 : 1));
     const bucket = buckets[index];
     if (!bucket) continue;
+    bucket.pairs.push(paired);
     for (const [code, amount] of Object.entries(quantities)) {
       const unit = code === 'PCS' ? 'GRS' : code === 'MTR' ? 'M' : code;
       const value = code === 'PCS' ? amount / 144 : amount;
@@ -40,7 +41,11 @@ function buildSeries(data: Trend, period: Period) {
     const first = daily ? 0 : buckets.findIndex(bucket => (bucket.values.get(unit) ?? 0) !== 0);
     if (first < 0) return [];
     const points = buckets.slice(first)
-      .map(({ label, values }) => ({ label, value: values.get(unit) ?? 0 }))
+      .map(({ label, values, pairs }) => {
+        const value = values.get(unit) ?? 0;
+        const paired = combine(pairs);
+        return { label, value, paired, caption: dual(value, unit, paired) };
+      })
       .filter(({ value }) => !daily || value > 0);
     return points.length ? [{ unit, points }] : [];
   });
@@ -79,7 +84,7 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
       header: { flexWrap: 'wrap', height: 'auto' },
       body: { display: 'flex', flexDirection: 'column', gap: token.marginXS },
     } }}>
-      <SectionCard title="Dispatch Trend"
+      <SectionCard scope={period === 'Daily' ? 'This Month' : period === 'Monthly' ? 'Last 12 Months' : 'Last 8 Quarters'} title="Dispatch Trend"
         style={{ flex: '0 0 auto', minWidth: 0, fontVariantNumeric: 'tabular-nums' }}
         extra={<Segmented<Period> size="small" aria-label="Dispatch interval" value={period}
           options={['Daily', 'Monthly', 'Quarterly']} onChange={setPeriod} />}>
@@ -94,30 +99,30 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
             {!series.length && <EmptyState title="No dispatches in this period" />}
             {series.map(({ unit, points }, i) => {
               // Reserve room for the longest formatted value, including separators and decimals.
-              const characters = Math.max(...points.map(p => format.format(p.value).length));
+              const characters = Math.max(...points.map(p => p.caption.length));
               const labelWidth = Math.ceil(characters * token.fontSizeSM * 0.7) + 8;
               const vertical = (chartWidth - axisWidth - rightMargin) / points.length < labelWidth;
               const top = vertical ? labelWidth : token.fontSizeSM + 10;
               return (
                 <div key={unit} style={{ minWidth: 0 }}>
                   <strong style={{ fontSize: token.fontSizeSM }}>
-                    {format.format(points.reduce((sum, p) => sum + p.value, 0))} {unit}
+              {dual(points.reduce((sum, p) => sum + p.value, 0), unit, combine(points.map(p => p.paired)))}
                   </strong>
                   <div style={{ overflowX: 'auto' }}>
                     <div style={{ minWidth: axisWidth + rightMargin + points.length * minSlot }}>
-                      <ResponsiveContainer width="100%" height={plotHeight} onResize={width => setChartWidth(width)}>
+                      <ResponsiveContainer width="100%" height={plotHeight + top} onResize={width => setChartWidth(width)}>
                         <BarChart data={points} margin={{ top, right: rightMargin, bottom: 0, left: 0 }}>
                           <CartesianGrid vertical={false} stroke={token.colorSplit} strokeDasharray="3 3" />
                           <XAxis dataKey="label" interval="preserveStartEnd" minTickGap={12} tick={tick}
                             tickLine={false} axisLine={false} />
                           <YAxis tick={tick} tickFormatter={fmtCompact} width={axisWidth} tickCount={4} tickLine={false} axisLine={false} />
-                          <Tooltip cursor={{ fill: token.colorFillAlter }} formatter={value => [format.format(Number(value)), unit]}
+                          <Tooltip cursor={{ fill: token.colorFillAlter }} formatter={(value, _name, entry) => [entry.payload?.caption ?? dual(Number(value), unit), 'Dispatched']}
                             contentStyle={{ background: token.colorBgElevated, color: token.colorText,
                               borderColor: token.colorBorderSecondary, borderRadius: token.borderRadius, boxShadow: token.boxShadowSecondary }} />
                           <Bar dataKey="value" fill={i % 2 ? token.colorSuccess : token.colorPrimary}
                             maxBarSize={40} radius={[3, 3, 0, 0]} isAnimationActive={token.motion ? 'auto' : false}
                             animationBegin={0} animationDuration={650} animationEasing="ease-out">
-                            <LabelList dataKey="value" content={({ value, viewBox }) => {
+                            <LabelList dataKey="value" content={({ value, viewBox, index }) => {
                               if (!Number(value) || !viewBox || !('x' in viewBox)) return null;
                               const x = Number(viewBox.x) + Number(viewBox.width) / 2;
                               const y = Number(viewBox.y) - 5;
@@ -126,7 +131,7 @@ export default function DispatchTrendCard({ divisionId, loading }: { divisionId?
                                   textAnchor={vertical ? 'start' : 'middle'} dominantBaseline={vertical ? 'central' : 'auto'}
                                   fill={token.colorText} fontSize={token.fontSizeSM} fontWeight={token.fontWeightStrong}
                                   style={{ fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' }}>
-                                  {format.format(Number(value))}
+                                  {points[Number(index)]?.caption ?? dual(Number(value), unit)}
                                 </text>
                               );
                             }} />

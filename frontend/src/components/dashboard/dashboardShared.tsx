@@ -1,5 +1,5 @@
 import React from 'react';
-import { Card } from 'antd';
+import { Card, theme } from 'antd';
 import type { DashboardFilters as DashboardFiltersType } from '../../services/dashboardService';
 import {
   getCurrentFiscalYearInfo,
@@ -203,9 +203,35 @@ export const levelColor = (level: AchLevel): string =>
   level === 'high' ? '#10b981' : level === 'medium' ? '#f59e0b' : '#ef4444';
 
 /* ── Section card (consistent dashboard panel shell) ──────────────────── */
+export function ScopeBadge({ children }: React.PropsWithChildren) {
+  const { token } = theme.useToken();
+  return <span style={{
+    color: token.colorTextSecondary, fontSize: token.fontSizeSM, fontWeight: 500,
+    lineHeight: token.lineHeightSM, borderRadius: token.borderRadiusLG, whiteSpace: 'nowrap',
+    padding: `2px ${token.paddingXS}px`, border: `1px solid ${token.colorBorderSecondary}`,
+    background: `color-mix(in srgb, ${token.colorPrimary} 5%, ${token.colorBgContainer})`,
+  }}>{children}</span>;
+}
+
+const cardScopes: Record<string, string> = {
+  'Dispatch Schedule': 'All Open Orders',
+  'Item Overview': 'Current Stock',
+  'Imported Nipple Lead-Time Alert': 'Current Stock',
+  'Imported PE Liner Lead-Time Alert': 'Current Stock',
+  'Main Store': 'Current Stock',
+  'Other Warehouses Stock': 'Current Stock',
+  'Purchase Orders': 'All Open Orders',
+  'Target vs Actual Production': 'Selected Period',
+  'Production by Department': 'Selected Period',
+  'Machine Performance': 'Selected Period',
+  'Achievement': 'Selected Period',
+  'Recent Activity': 'All Divisions',
+};
+
 interface SectionCardProps {
   icon?: React.ReactNode;
   title: string;
+  scope?: string;
   subtitle?: React.ReactNode;
   extra?: React.ReactNode;
   className?: string;
@@ -214,16 +240,17 @@ interface SectionCardProps {
 }
 
 export const SectionCard: React.FC<SectionCardProps> = ({
-  icon, title, subtitle, extra, className, style, children,
+  icon, title, scope = cardScopes[title], subtitle, extra, className, style, children,
 }) => (
   <Card
     size="small"
     className={className ? `erp-section-card ${className}` : 'erp-section-card'}
-    style={style}
+    style={{ fontVariantNumeric: 'tabular-nums', ...style }}
     title={
-      <span className="erp-sec-title">
+      <span className="erp-sec-title" style={{ flexWrap: 'wrap', whiteSpace: 'normal' }}>
         {icon && <span className="erp-sec-title__icon">{icon}</span>}
         {title}
+        {scope && <ScopeBadge>{scope}</ScopeBadge>}
         {subtitle != null && <span className="erp-sec-title__sub">{subtitle}</span>}
       </span>
     }

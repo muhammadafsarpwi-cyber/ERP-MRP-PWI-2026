@@ -5,9 +5,9 @@ import { useNavigate } from 'react-router-dom';
 import { matchesTabRefresh, TAB_REFRESH_EVENT } from '../../services/tabSessionCache';
 import { DateRangePreset, dateRangePresetToFilters } from './dashboardShared';
 import { getFiscalYearFromIso } from '../../utils/fiscalYear';
-import { fmtFigure, fmtInt } from './dashboardHomeUi';
+import { fmtFigure } from './dashboardHomeUi';
 import { SplitBar } from './kpiVisuals';
-import { joinQuantities } from '../../utils/quantityUnits';
+import { dual, pairs, type Paired } from './productionUnits';
 import dashboardService, {
   DashboardFilters,
   DashboardOrderLoadByUnit,
@@ -15,6 +15,7 @@ import dashboardService, {
 } from '../../services/dashboardService';
 
 export interface CustomerSalesItem {
+  paired?: Paired;
   id: string;
   name: string;
   code: string;
@@ -29,6 +30,7 @@ export interface CustomerSalesItem {
 
 /** Order load per unit, main unit first. Units are never added together. */
 export interface PeriodSummaryData {
+  paired?: Partial<Record<Exclude<keyof DashboardOrderLoadByUnit, 'unit'>, Paired>>;
   priorOpenOrdersCount: number;
   periodNewOrdersCount: number;
   units: DashboardOrderLoadByUnit[];
@@ -228,6 +230,7 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
       const s = data.summary;
       const mainUnit = s?.unit || 'GRS';
       setPeriodSummary({
+        paired: pairs<PeriodSummaryData['paired']>(s),
         priorOpenOrdersCount: Number(s?.priorOpenOrdersCount || 0),
         periodNewOrdersCount: Number(s?.periodNewOrdersCount || 0),
         units: s?.byUnit?.length ? s.byUnit : [{
@@ -241,6 +244,7 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
       });
 
       const formatted: CustomerSalesItem[] = (data.topCustomers || []).slice(0, 3).map((c, idx) => ({
+        paired: pairs<Paired>(c),
         id: c.id,
         name: c.name,
         code: c.code || '',
@@ -348,7 +352,7 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
         </Button>
       </div>
 
-      <div className="dh-customers__grid">
+      <div style={{ fontVariantNumeric: 'tabular-nums' }} className="dh-customers__grid">
         <button type="button" data-testid="total-order-load-card" className="dh-tile dh-tile--wide dh-accent--primary" onClick={handleViewAll}>
           <span className="dh-label">Total Order Load</span>
           {loads.map((u) => {
@@ -359,23 +363,23 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
                 className="dh-load"
                 title={`${periodSummary.priorOpenOrdersCount} orders open before this period and ${periodSummary.periodNewOrdersCount} new orders`}
               >
-                <strong className="dh-load__total">Ord: {fmtInt(u.totalOrderLoad)} {u.unit}</strong>
+                <strong className="dh-load__total">{dual(u.totalOrderLoad, u.unit, periodSummary.paired?.totalOrderLoad)}</strong>
                 <SplitBar parts={split ? [{ value: split.sold, tone: 'accent' }, { value: split.remaining, tone: 'soft' }] : []} />
                 <span className="dh-load__legend">
                   <span>
                     <i className="dh-dot dh-mark--accent" />
                     {split && <strong>{split.sold}%</strong>}
-                    <span>Sold: {fmtInt(u.totalSold)} {u.unit}</span>
+                    <span>Sold {dual(u.totalSold, u.unit, periodSummary.paired?.totalSold)}</span>
                   </span>
                   <span>
                     <i className="dh-dot dh-mark--soft" />
                     {split && <><strong>{split.remaining}%</strong> <span>Remaining</span></>}
-                    <span>Bal: {fmtInt(u.remainingBalance)} {u.unit}</span>
+                    <span>Balance {dual(u.remainingBalance, u.unit, periodSummary.paired?.remainingBalance)}</span>
                   </span>
                 </span>
                 <span className="dh-pills">
-                  <span className="dh-pill">Prior {fmtInt(u.priorOpenPending)} {u.unit}</span>
-                  <span className="dh-pill dh-pill--accent">New {fmtInt(u.periodNewOrders)} {u.unit}</span>
+                  <span className="dh-pill" style={{ whiteSpace: 'normal' }}>Prior {dual(u.priorOpenPending, u.unit, periodSummary.paired?.priorOpenPending)}</span>
+                  <span className="dh-pill dh-pill--accent" style={{ whiteSpace: 'normal' }}>New {dual(u.periodNewOrders, u.unit, periodSummary.paired?.periodNewOrders)}</span>
                 </span>
               </span>
             );
@@ -403,7 +407,7 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
                 {item.code && <span className="dh-muted">{item.code}</span>}
               </span>
               <span className="dh-tile__name" title={item.name}>{item.name}</span>
-              <span className="dh-figure dh-figure--next">{fmtInt(item.salesGross)} <small>{item.unit} sold</small></span>
+                <span className="dh-figure dh-figure--next" style={{ whiteSpace: 'normal' }}>{dual(item.salesGross, item.unit, item.paired)} <small>sold</small></span>
               {shareOf(item) > 0 && (
                 <span className="dh-tile__share">
                   <SplitBar parts={[{ value: shareOf(item), tone: 'accent' }]} total={100} />
@@ -411,10 +415,7 @@ export const TopCustomersRow: React.FC<TopCustomersRowProps> = ({
                 </span>
               )}
               <span className="dh-muted">
-                {[
-                  item.unit === 'GRS' && item.cartons > 0 && `${fmtInt(item.cartons)} CTN`,
-                  item.otherUnits.length > 0 && joinQuantities(item.otherUnits),
-                ].filter(Boolean).join(' · ')}
+                  {item.otherUnits.map(u => dual(u.quantity, u.unit, item.paired)).join(' · ')}
               </span>
             </button>
           ))

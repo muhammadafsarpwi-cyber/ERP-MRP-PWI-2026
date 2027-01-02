@@ -34,7 +34,7 @@ import {
 } from '../../components/dashboard/dashboardShared';
 import { fmtFigure, fmtInt, fmtPct, ThinBar, toneClass } from '../../components/dashboard/dashboardHomeUi';
 import {
-  cuttingScrapKg, departmentUnit, isStoreDepartment, lossRate, productionByUnit, PRODUCTION_UNITS,
+  dual, pairs, rejectedAmount, cuttingScrapKg, departmentUnit, isStoreDepartment, lossRate, productionByUnit, PRODUCTION_UNITS,
 } from '../../components/dashboard/productionUnits';
 import './dashboard.css';
 import './dashboardHome.css';
@@ -243,6 +243,7 @@ const AchievementCard: React.FC<{ data: ProductionSummary | null; loading: boole
   }
 
   const { summary } = data;
+  const paired = pairs(summary);
   const departments = data.departments.filter(d => !isStoreDepartment(d.departmentName));
   // Cutting scrap is rated against the output of the departments that recorded it, as in
   // Production by Department. Other stages would only dilute the rate.
@@ -265,13 +266,14 @@ const AchievementCard: React.FC<{ data: ProductionSummary | null; loading: boole
     let rejected = 0;
     let rejectedKg = 0;
     for (const d of rows) {
-      const quantity = Number(unit === 'KG' ? d.scrapQuantity : d.productRejectionPieces ?? d.productRejection ?? d.scrapQuantity) || 0;
+      const quantity = rejectedAmount(d, unit);
       const weight = unit === 'KG' ? 1
         : Number(unit === 'M' ? d.rejectedWeightPerMeter || d.avgWeightPerMeter : d.avgWeightPerPiece);
       rejected += quantity;
       if (quantity) {
-        rejectedKg += unit === 'PCS' && d.productRejectionKg != null
-          ? Number(d.productRejectionKg) : weight > 0 ? quantity * weight : NaN;
+        const metrics = pairs(d);
+        rejectedKg += metrics?.rejectionWeightAvailable === false ? NaN : metrics?.productRejectionKg ??
+          (unit === 'PCS' && d.productRejectionKg != null ? Number(d.productRejectionKg) : weight > 0 ? quantity * weight : NaN);
       }
     }
     // Summary quantities are only meaningful in a single unit.
@@ -295,7 +297,7 @@ const AchievementCard: React.FC<{ data: ProductionSummary | null; loading: boole
               {u.target > 0 ? fmtPct(u.pct) : '—'} <small>of {u.unit} target</small>
             </span>
             <ThinBar pct={u.pct} />
-            <span className="dh-muted">{fmtInt(u.actual)} of {fmtInt(u.target)} {u.unit}</span>
+            <span className="dh-muted">{dual(u.actual, u.unit, paired?.actual)} of {dual(u.target, u.unit, paired?.target)}</span>
           </div>
         ))}
         <dl className="dh-list" style={{ fontVariantNumeric: 'tabular-nums' }}>
@@ -304,7 +306,7 @@ const AchievementCard: React.FC<{ data: ProductionSummary | null; loading: boole
             <dd style={{ textAlign: 'right', fontWeight: 700 }}>
               {losses.map(row => (
                 <div key={row.unit}>
-                  {row.unit !== 'KG' && <span style={{ whiteSpace: 'nowrap' }}>{fmtFigure(row.rejected, 2)} {row.unit} · </span>}
+                {row.unit !== 'KG' && <span>{dual(row.rejected, row.unit, paired?.rejectedQty)} · </span>}
                   <span style={{ whiteSpace: 'nowrap' }}>{kg(row.rejectedKg)} ({lossRate(row.rejected, row.actual)})</span>
                 </div>
               ))}

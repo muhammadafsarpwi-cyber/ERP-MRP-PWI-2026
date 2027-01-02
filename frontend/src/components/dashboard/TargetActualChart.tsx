@@ -7,10 +7,11 @@ import { accentInk } from '../../theme/colorUtils';
 import type { ProductionTrendDay } from '../../services/dashboardService';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
 import { fmtInt, fmtPct, toneClass } from './dashboardHomeUi';
-import { PRODUCTION_UNITS, percentOf, type ProductionUnit } from './productionUnits';
+import { combine, combineProduction, dual, variance, type ProductionPairs, PRODUCTION_UNITS, percentOf, type ProductionUnit } from './productionUnits';
 
 /** One department's output on one day, in one unit. */
 interface DepartmentOutput {
+  paired?: ProductionPairs;
   departmentId: string;
   name: string;
   code?: string | null;
@@ -20,11 +21,11 @@ interface DepartmentOutput {
   entries: number;
 }
 
-type TrendDay = Pick<ProductionTrendDay, 'date' | 'entryCount' | 'byUom'> & { byDepartment?: DepartmentOutput[] };
+type TrendDay = Pick<ProductionTrendDay, 'date' | 'entryCount' | 'byUom'> & { paired?: ProductionPairs; byDepartment?: DepartmentOutput[] };
 
 export interface TrendDepartment { id: string; name: string; code?: string | null }
-export interface TrendSegment { id: string; name: string; target: number; actual: number }
-export interface TrendPoint { date: string; dateCount?: number; dailyAverage?: number | null; target: number; actual: number; entries: number; segments: TrendSegment[] }
+export interface TrendSegment { paired?: ProductionPairs; id: string; name: string; target: number; actual: number }
+export interface TrendPoint { paired?: ProductionPairs; date: string; dateCount?: number; dailyAverage?: number | null; target: number; actual: number; entries: number; segments: TrendSegment[] }
 
 export type TrendGrouping = 'day' | 'month' | 'quarter';
 export type TrendMode = 'bar' | 'trend';
@@ -44,6 +45,7 @@ export const bucketName = (start: string, grouping: TrendGrouping): string =>
 export const groupTrend = (trend: TrendDay[], grouping: TrendGrouping): TrendDay[] => {
   if (grouping === 'day') return trend;
   const buckets = new Map<string, {
+    paired?: ProductionPairs;
     entryCount: number;
     byUom: NonNullable<TrendDay['byUom']>;
     departments: Map<string, DepartmentOutput>;
@@ -56,6 +58,7 @@ export const groupTrend = (trend: TrendDay[], grouping: TrendGrouping): TrendDay
       buckets.set(start, bucket);
     }
     bucket.entryCount += Number(day.entryCount) || 0;
+    bucket.paired = combineProduction([bucket.paired, day.paired]);
     for (const unit of PRODUCTION_UNITS) {
       const output = day.byUom?.[unit];
       if (!output) continue;
@@ -66,15 +69,16 @@ export const groupTrend = (trend: TrendDay[], grouping: TrendGrouping): TrendDay
     }
     for (const output of day.byDepartment ?? []) {
       const key = output.departmentId + '|' + output.unit;
-      const row = bucket.departments.get(key) ?? { ...output, target: 0, actual: 0, entries: 0 };
+      const row = bucket.departments.get(key) ?? { ...output, paired: undefined, target: 0, actual: 0, entries: 0 };
+      row.paired = combineProduction([row.paired, output.paired]);
       row.target += Number(output.target) || 0;
       row.actual += Number(output.actual) || 0;
       row.entries += Number(output.entries) || 0;
       bucket.departments.set(key, row);
     }
   }
-  return Array.from(buckets, ([date, { entryCount, byUom, departments }]) => ({
-    date, entryCount, byUom, byDepartment: Array.from(departments.values()),
+  return Array.from(buckets, ([date, { paired, entryCount, byUom, departments }]) => ({
+    date, paired, entryCount, byUom, byDepartment: Array.from(departments.values()),
   })).sort((a, b) => a.date.localeCompare(b.date));
 };
 
@@ -118,6 +122,7 @@ export const trendPoints = (trend: TrendDay[], unit?: ProductionUnit, department
   return trend.map((d) => {
     if (!departments || departments.length === 0) {
       return {
+        paired: d.paired,
         date: d.date,
         target: Number(d.byUom?.[unit]?.target) || 0,
         actual: Number(d.byUom?.[unit]?.actual) || 0,
@@ -130,6 +135,7 @@ export const trendPoints = (trend: TrendDay[], unit?: ProductionUnit, department
       const rows = (d.byDepartment ?? []).filter((o) => o.unit === unit && o.departmentId === dept.id);
       entries += rows.reduce((sum, o) => sum + (Number(o.entries) || 0), 0);
       return {
+        paired: combineProduction(rows.map(o => o.paired)),
         id: dept.id,
         name: dept.name,
         target: rows.reduce((sum, o) => sum + (Number(o.target) || 0), 0),
@@ -137,6 +143,7 @@ export const trendPoints = (trend: TrendDay[], unit?: ProductionUnit, department
       };
     });
     return {
+      paired: combineProduction(segments.map(s => s.paired)),
       date: d.date,
       target: segments.reduce((sum, x) => sum + x.target, 0),
       actual: segments.reduce((sum, x) => sum + x.actual, 0),
@@ -268,7 +275,7 @@ const quantityFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2
 const compactQuantity = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const weekdayDescription = (p: TrendPoint, unit: ProductionUnit) => !p.dateCount
   ? `${p.date}, no recorded dates`
-  : `${p.date}, ${p.dateCount} recorded date${p.dateCount === 1 ? '' : 's'}, actual ${quantityFormat.format(p.actual)} ${unit}, target ${quantityFormat.format(p.target)} ${unit}, achievement ${p.target > 0 ? fmtPct(percentOf(p.actual, p.target)) : 'unavailable'}`;
+  : `${p.date}, ${p.dateCount} recorded date${p.dateCount === 1 ? '' : 's'}, actual ${dual(p.actual, unit, p.paired?.actual)}, target ${dual(p.target, unit, p.paired?.target)}, achievement ${p.target > 0 ? fmtPct(percentOf(p.actual, p.target)) : 'unavailable'}`;
 
 const chartMotion = `
   @media (prefers-reduced-motion: no-preference) {
@@ -696,6 +703,7 @@ const TargetActualChart: React.FC<{
           {active && hovered !== null && (
             <div ref={tipRef} className="dh-chart__tip" style={{
               maxWidth: boxWidth - 8, minWidth: Math.min(176, boxWidth - 8), pointerEvents: 'none',
+              whiteSpace: 'normal', fontVariantNumeric: 'tabular-nums',
               borderRadius: token.borderRadiusLG, boxShadow: token.boxShadowSecondary,
               borderColor: `color-mix(in srgb, ${token.colorPrimary} 28%, ${token.colorBorderSecondary})`,
             }}>
@@ -707,12 +715,12 @@ const TargetActualChart: React.FC<{
                 {hovered === peak && <em style={{ background: token.colorWarning, color: accentInk(token.colorWarning) }}>Peak</em>}
               </b>
               {active.segments.length > 1 && (
-                <div className="dh-chart__depts">
-                  <span>Department</span><span>{unit}</span><span>% of target</span>
+                <div className="dh-chart__depts" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                  <span>Department</span><span>Actual</span><span>% of target</span>
                   {active.segments.map((s) => (
                     <React.Fragment key={s.id}>
                       <span className="dh-chart__dept"><i className="dh-legend__bar" style={{ background: colorOf(s.name) }} />{s.name}</span>
-                      <strong>{quantityFormat.format(s.actual)}</strong>
+                      <strong>{dual(s.actual, unit, s.paired?.actual)}</strong>
                       <strong className={toneClass(percentOf(s.actual, s.target), s.target > 0)}>
                         {s.target > 0 ? fmtPct(percentOf(s.actual, s.target)) : '—'}
                       </strong>
@@ -721,8 +729,9 @@ const TargetActualChart: React.FC<{
                 </div>
               )}
               {active.dateCount === 0 ? <span>No recorded dates</span> : <>
-                <span>Actual <strong>{quantityFormat.format(active.actual)} {unit}</strong></span>
-                <span>Target <strong>{quantityFormat.format(active.target)} {unit}</strong></span>
+                <span>Actual <strong>{dual(active.actual, unit, active.paired?.actual)}</strong></span>
+                <span>Target <strong>{dual(active.target, unit, active.paired?.target)}</strong></span>
+                <span>Variance <strong>{variance(active.actual, active.target, unit, active.paired)}</strong></span>
                 <span>
                   Achievement
                   <strong className={toneClass(percentOf(active.actual, active.target), active.target > 0)}>
@@ -731,7 +740,7 @@ const TargetActualChart: React.FC<{
                 </span>
                 {active.dailyAverage != null && <>
                   <span>Recorded dates <strong>{active.dateCount}</strong></span>
-                  <span>Average per recorded day <strong>{quantityFormat.format(active.dailyAverage)} {unit}</strong></span>
+                  <span>Average per recorded day <strong>{dual(active.dailyAverage, unit, combine([active.paired?.actual], active.dateCount))}</strong></span>
                 </>}
                 <span>Entries <strong>{fmtInt(active.entries)}</strong></span>
               </>}

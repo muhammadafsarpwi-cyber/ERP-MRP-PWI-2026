@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import { combineProduction } from './productionUnits';
 import type { TrendPoint, TrendSegment } from './TargetActualChart';
 
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -24,12 +25,14 @@ export function productionWeekdays(points: TrendPoint[]) {
       for (const segment of day.segments) {
         const total = segments.get(segment.id);
         if (total) {
+          total.paired = combineProduction([total.paired, segment.paired]);
           total.actual += segment.actual;
           total.target += segment.target;
         } else segments.set(segment.id, { ...segment });
       }
     }
     return {
+      paired: combineProduction(days.map(day => day.paired)),
       date: weekdays[i], days, actual, target, entries, segments: Array.from(segments.values()),
       dateCount: dates.size, dailyAverage: dates.size ? actual / dates.size : null,
     };

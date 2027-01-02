@@ -2,7 +2,8 @@ import React, { useMemo } from 'react';
 import { Button, Input, Select } from 'antd';
 import { RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { EmptyState, SectionCard, SkeletonRows } from './dashboardShared';
-import { fmtFigure, titleCase } from './dashboardHomeUi';
+import { amount, pairs, quantityParts, type Paired } from './productionUnits';
+import { titleCase } from './dashboardHomeUi';
 import { normalizeQty } from '../../utils/quantityUnits';
 import type { ItemOverview as ItemOverviewType } from '../../services/dashboardService';
 
@@ -33,20 +34,20 @@ const isFinishedGood = (item: ItemOverviewType): boolean => {
   return t === 'FINISHED_GOOD' || c.startsWith('SPI-FG-') || c.startsWith('FG-');
 };
 
-/** Finished pieces also show GRS. Metre and kilogram items keep their own unit. */
-const StockQty: React.FC<{ value: number; item: ItemOverviewType; tone?: string }> = ({ value, item, tone }) => {
-  const qty = Number(value) || 0;
-  const unit = item.uom ? normalizeQty(1, item.uom).unit : null;
-  const pieces = isFinishedGood(item) && (unit === null || unit === 'GRS');
-  const label = pieces ? 'PCS' : item.uom ? (unit === 'M' || unit === 'KG' ? unit : item.uom) : '';
-  return (
-    <>
-      <span className={tone}>{fmtFigure(qty, 2)}</span>
-      {label && <small> {label}</small>}
-      {pieces && <small className="dh-sub">{fmtFigure(qty / 144)} GRS</small>}
-    </>
-  );
-};
+type StockField = 'onHand' | 'reserved' | 'available';
+function StockQty({ field, item, tone }: { field: StockField; item: ItemOverviewType; tone?: string }) {
+  const raw = Number(item.stock?.[field]) || 0;
+  const paired = pairs<Record<StockField, Paired>>(item.stock)?.[field];
+  const code = item.uom || (isFinishedGood(item) ? 'PCS' : '');
+  const normalized = normalizeQty(raw, code);
+  const unit = !code ? '' : normalized.unit === 'GRS' && !/^(GRS|GROSS)$/i.test(code) ? 'PCS' : normalized.unit;
+  const fallback = unit === 'PCS' ? normalized.quantity * 144 : code ? normalized.quantity : raw;
+  const parts = quantityParts(amount(paired, unit, fallback), unit, paired);
+  return <>
+    <span className={tone}>{parts.value}</span> <small>{parts.unit}</small>
+    {parts.note && <small className="dh-sub">{parts.note}</small>}
+  </>;
+}
 
 const ItemOverview: React.FC<ItemOverviewProps> = ({
   items,
@@ -148,7 +149,6 @@ const ItemOverview: React.FC<ItemOverviewProps> = ({
             <tbody>
               {items.map((item) => {
                 const health = stockHealth(item);
-                const stock = item.stock ?? { onHand: 0, reserved: 0, available: 0 };
                 const warehouse = item.warehouseName || item.stock?.warehouseName || item.warehouseCode || item.stock?.warehouseCode;
 
                 return (
@@ -174,9 +174,9 @@ const ItemOverview: React.FC<ItemOverviewProps> = ({
                       {titleCase(item.itemType) || '—'}
                       <small className="dh-sub dh-clip" title={warehouse ?? undefined}>{warehouse ?? 'No warehouse'}</small>
                     </td>
-                    <td className="is-num"><StockQty value={stock.onHand} item={item} tone={health === 'low' ? 'erp-num--danger' : undefined} /></td>
-                    <td className="is-num"><StockQty value={stock.reserved} item={item} /></td>
-                    <td className="is-num"><StockQty value={stock.available} item={item} tone={health === 'reserved' ? 'erp-num--warning' : undefined} /></td>
+                    <td className="is-num"><StockQty field="onHand" item={item} tone={health === 'low' ? 'erp-num--danger' : undefined} /></td>
+                    <td className="is-num"><StockQty field="reserved" item={item} /></td>
+                    <td className="is-num"><StockQty field="available" item={item} tone={health === 'reserved' ? 'erp-num--warning' : undefined} /></td>
                     <td className="is-num">{item.production?.entryCount ?? 0}</td>
                     <td>{item.isManufacturable ? 'Yes' : 'No'}</td>
                   </tr>

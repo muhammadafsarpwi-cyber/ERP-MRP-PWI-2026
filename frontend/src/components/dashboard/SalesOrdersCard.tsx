@@ -1,3 +1,4 @@
+import { amount, pairs, quantityParts, type Paired } from './productionUnits';
 import React, { useMemo, useState } from 'react';
 import { RightOutlined, SearchOutlined } from '@ant-design/icons';
 import { Button, Input, Pagination, theme } from 'antd';
@@ -5,7 +6,7 @@ import { FastColor } from '@ant-design/fast-color';
 import { contrastRatio, ensureMinContrast } from '../../theme/colorUtils';
 import { diagonalExpandIcon } from '../../pages/sales/salesAnalyticsUi';
 import type { ExecutiveKpis, SalesOrderSummary, SalesOrderSummaryOrder } from '../../services/dashboardService';
-import { fmtFigure, fmtInt, PillTrack, titleCase } from './dashboardHomeUi';
+import { fmtInt, PillTrack, titleCase } from './dashboardHomeUi';
 import {
   EmptyState,
   SectionCard,
@@ -41,8 +42,10 @@ const statuses = Object.keys(statusLabels) as StatusFilter[];
 
 function matchesStatus(order: SalesOrderSummaryOrder, filter: StatusFilter) {
   if (filter === 'ALL') return true;
-  if (filter === 'COMPLETED') return order.isCompleted;
-  return order.status.trim().toUpperCase() === filter;
+  const status = order.status.trim().toUpperCase();
+  if (status === 'DELIVERED') return filter === 'DELIVERED';
+  if (order.isCompleted) return filter === 'COMPLETED';
+  return status === filter;
 }
 
 function sumOrders(orders: SalesOrderSummaryOrder[], fallbackUnit: string) {
@@ -97,8 +100,16 @@ export function useDashboardRowStyles() {
   }, [token]);
 }
 
-/** At most two decimals; `unit` is the order's or item's own unit. */
-const qty = (value: number, unit?: string) => <>{fmtFigure(value, 2)} <small>{unit ?? 'GRS'}</small></>;
+type OrderPairs = Record<'ordered' | 'dispatched' | 'pendingBalance', Paired>;
+type StatusTotals = Partial<Record<Exclude<StatusFilter, 'COMPLETED'> | 'FULLY_DISPATCHED', OrderPairs & { count: number }>>;
+const statusKey = (tab: StatusFilter) => tab === 'COMPLETED' ? 'FULLY_DISPATCHED' : tab;
+
+function qty(value: number, unit = 'GRS', paired?: Paired) {
+  const parts = quantityParts(amount(paired, unit, value), unit, paired);
+  return <>{parts.value} <small>{parts.unit}</small>
+    {parts.note && <small className="dh-sub" style={{ display: 'block', whiteSpace: 'normal', color: 'inherit' }}>{parts.note}</small>}
+  </>;
+}
 
 type DispatchRow = Pick<SalesOrderSummaryOrder, 'orderedGrs' | 'dispatchedGrs' | 'balanceGrs' | 'status'>;
 
@@ -168,16 +179,19 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
     [data],
   );
   const summary = data?.summary;
+  const totals = (summary as { statusTotals?: StatusTotals } | undefined)?.statusTotals;
+  const active = totals?.[statusKey(statusFilter)];
+  const booked = pairs<OrderPairs & { thisMonth: Paired; lastMonth: Paired }>(summary);
 
   const totalOrdersCount = useMemo(
-    () => breakdown.reduce((acc, b) => acc + b.count, 0) || orders.length,
-    [breakdown, orders.length],
+    () => totals?.ALL?.count ?? (breakdown.reduce((acc, b) => acc + b.count, 0) || orders.length),
+    [totals, breakdown, orders.length],
   );
 
   const tabs = useMemo(() => statuses.map(value => ({
     value, label: statusLabels[value],
-    count: orders.filter(order => matchesStatus(order, value)).length,
-  })), [orders]);
+    count: totals?.[statusKey(value)]?.count ?? orders.filter(order => matchesStatus(order, value)).length,
+  })), [orders, totals]);
 
   const tabOrders = useMemo(
     () => orders.filter(order => matchesStatus(order, statusFilter)),
@@ -215,23 +229,25 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
     lastMonth: summary?.lastMonthGrs ?? 0,
   }];
   const tabTotals = useMemo(
-    () => sumOrders(tabOrders, summary?.unit ?? 'GRS'),
-    [tabOrders, summary?.unit],
+    () => active ? [] : sumOrders(tabOrders, summary?.unit ?? 'GRS'),
+    [active, tabOrders, summary?.unit],
   );
   const all = statusFilter === 'ALL';
-  const activeUnits = all && summary ? units : tabTotals.length ? tabTotals
-    : units.map(({ unit }) => ({ unit, ordered: 0, dispatched: 0, balance: 0 }));
+  const activeUnits = active ? units.filter(({ unit }) =>
+    units.length === 1 || [active.ordered, active.dispatched, active.pendingBalance].some(q => amount(q, unit) !== 0)
+  ) : all && summary ? units : tabTotals;
+  const displayed = activeUnits.length ? activeUnits : units.map(({ unit }) => ({ unit, ordered: 0, dispatched: 0, balance: 0 }));
   const figures = [
     { label: `${all ? 'TOTAL' : statusLabels[statusFilter].toUpperCase()} ORDERED`, accent: token.colorPrimary,
-      values: activeUnits.map(u => [u.unit, u.ordered] as const), count: all ? totalOrdersCount : tabOrders.length },
+      values: displayed.map(u => [u.unit, u.ordered, active?.ordered] as const), count: active?.count ?? (all ? totalOrdersCount : tabOrders.length) },
     { label: 'DISPATCHED', accent: token.colorSuccess,
-      values: activeUnits.map(u => [u.unit, u.dispatched] as const) },
+      values: displayed.map(u => [u.unit, u.dispatched, active?.dispatched] as const) },
     { label: 'PENDING BALANCE', accent: token.colorWarning,
-      values: activeUnits.map(u => [u.unit, u.balance] as const) },
+      values: displayed.map(u => [u.unit, u.balance, active?.pendingBalance] as const) },
     { label: 'BOOKED THIS MONTH', accent: token.colorInfo,
-      values: units.map(u => [u.unit, u.thisMonth] as const), count: summary?.thisMonthCount ?? 0 },
+      values: units.map(u => [u.unit, u.thisMonth, booked?.thisMonth] as const), count: summary?.thisMonthCount ?? 0 },
     { label: 'BOOKED LAST MONTH', accent: token.purple6,
-      values: units.map(u => [u.unit, u.lastMonth] as const), count: summary?.lastMonthCount ?? 0 },
+      values: units.map(u => [u.unit, u.lastMonth, booked?.lastMonth] as const), count: summary?.lastMonthCount ?? 0 },
   ];
 
   const orderCount = orders.length < totalOrdersCount
@@ -245,6 +261,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
   return (
     <SectionCard
       title="Sales Orders"
+      scope={quarter ? 'Selected Period' : 'All Order Dates'}
       className="dh-sales-orders"
       style={{ minWidth: 0, fontVariantNumeric: 'tabular-nums' }}
       subtitle={quarter ? `${quarter.dates} · ${orderCount}` : orderCount}
@@ -273,11 +290,11 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
                 fontSize: token.fontSizeSM, fontWeight: token.fontWeightStrong, lineHeight: token.lineHeightSM,
                 color: token.colorTextSecondary, textWrap: 'balance', minHeight: '2.8em',
               }}>{label}</dt>
-              {values.map(([unit, value]) => (
+              {values.map(([unit, value, paired]) => (
                 <dd key={unit} style={{
                   margin: 0, fontSize: token.fontSizeHeading4, lineHeight: token.lineHeightSM,
                   fontWeight: 700, color: token.colorText, maxWidth: '100%', overflowWrap: 'anywhere',
-                }}>{fmtFigure(value, 2)} <small style={{ fontSize: token.fontSizeSM }}>{unit}</small></dd>
+                  }}>{qty(value, unit, paired)}</dd>
               ))}
               {count !== undefined && (
                 <dd style={{
@@ -295,7 +312,7 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
         <dl className="dh-figures">
           <div>
             <dt className="dh-label">Booked {quarter.label}</dt>
-            {summary && totalOrdersCount > 0 && units.map(u => <dd key={u.unit}>{qty(u.ordered, u.unit)}</dd>)}
+            {summary && totalOrdersCount > 0 && units.map(u => <dd key={u.unit}>{qty(u.ordered, u.unit, booked?.ordered)}</dd>)}
             <dd className="dh-muted">{summary
               ? `${fmtInt(totalOrdersCount)} new ${totalOrdersCount === 1 ? 'order' : 'orders'}`
               : loading ? 'Loading bookings' : 'Bookings unavailable'}</dd>
@@ -303,7 +320,8 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
           <div>
             <dt className="dh-label">Dispatched {quarter.label}</dt>
             {dispatch && Object.entries(dispatch.dispatched).map(([unit, amount]) => (
-              <dd key={unit} style={{ color: token.colorSuccess }}>{unit === 'PCS' ? qty(amount / 144, 'GRS') : qty(amount, unit === 'MTR' ? 'M' : unit)}</dd>
+              <dd key={unit} style={{ color: token.colorSuccess }}>{qty(unit === 'PCS' ? amount / 144 : amount,
+                unit === 'PCS' ? 'GRS' : unit === 'MTR' ? 'M' : unit, pairs<{ dispatched: Paired }>(dispatch)?.dispatched)}</dd>
             ))}
             <dd className="dh-muted">{dispatch
               ? `${fmtInt(dispatch.shipments)} ${dispatch.shipments === 1 ? 'shipment' : 'shipments'} across all order dates`
@@ -373,11 +391,11 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
                           </td>
                           <td style={cell} className="is-num">{order.partsCount}</td>
                           <td style={cell} className="is-num">
-                            {qty(order.orderedGrs, order.unit)}
+                            {qty(order.orderedGrs, order.unit, pairs<OrderPairs>(order)?.ordered)}
                             {order.hasOtherUnits && <small className="dh-sub">+ other units</small>}
                           </td>
-                          <td style={{ ...cell, color: token.colorSuccess }} className="is-num">{qty(order.dispatchedGrs, order.unit)}</td>
-                          <td style={{ ...cell, color: quantityColor('balance', order.balanceGrs) }} className="is-num dh-strong">{qty(order.balanceGrs, order.unit)}</td>
+                          <td style={{ ...cell, color: token.colorSuccess }} className="is-num">{qty(order.dispatchedGrs, order.unit, pairs<OrderPairs>(order)?.dispatched)}</td>
+                          <td style={{ ...cell, color: quantityColor('balance', order.balanceGrs) }} className="is-num dh-strong">{qty(order.balanceGrs, order.unit, pairs<OrderPairs>(order)?.pendingBalance)}</td>
                           <td style={cell}><DispatchProgress row={order} /></td>
                         </tr>
                         {isOpen && (
@@ -405,9 +423,9 @@ const SalesOrdersCard: React.FC<SalesOrdersCardProps> = ({ data, quarter, pageSi
                                           <span className="dh-strong" style={rowStyles.code}>{item.itemCode}</span>
                                           <small className="dh-sub" style={rowStyles.name}>{item.itemName}</small>
                                         </td>
-                                        <td className="is-num">{qty(item.orderedGrs, item.unit)}</td>
-                                        <td className="is-num" style={{ color: token.colorSuccess }}>{qty(item.dispatchedGrs, item.unit)}</td>
-                                        <td className="is-num dh-strong" style={{ color: quantityColor('balance', item.balanceGrs) }}>{qty(item.balanceGrs, item.unit)}</td>
+                                        <td className="is-num">{qty(item.orderedGrs, item.unit, pairs<OrderPairs>(item)?.ordered)}</td>
+                                        <td className="is-num" style={{ color: token.colorSuccess }}>{qty(item.dispatchedGrs, item.unit, pairs<OrderPairs>(item)?.dispatched)}</td>
+                                        <td className="is-num dh-strong" style={{ color: quantityColor('balance', item.balanceGrs) }}>{qty(item.balanceGrs, item.unit, pairs<OrderPairs>(item)?.pendingBalance)}</td>
                                         <td><DispatchProgress row={item} /></td>
                                       </tr>
                                     ))}
