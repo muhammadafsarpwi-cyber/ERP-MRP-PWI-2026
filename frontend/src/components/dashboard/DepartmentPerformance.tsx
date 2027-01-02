@@ -1,9 +1,9 @@
-import { amount, dual, pairs, quantityParts, rejectedAmount, type ProductionPairs } from './productionUnits';
-import React, { useMemo } from 'react';
-import { Button, Dropdown } from 'antd';
+import { amount, dual, variance, pairs, quantityParts, rejectedAmount, type ProductionPairs } from './productionUnits';
+import React, { useMemo, useState } from 'react';
+import { Button, Dropdown, theme } from 'antd';
 import { MoreOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import { SectionCard, SkeletonRows, EmptyState } from './dashboardShared';
+import { achLevel, SectionCard, SkeletonRows, EmptyState } from './dashboardShared';
 import { fmtFigure, fmtPct, ReportActions, ThinBar, toneClass, type ReportScope } from './dashboardHomeUi';
 import { departmentUnit, isSpokeScope, isStoreDepartment, SPOKE_DIVISION_ID } from './productionUnits';
 import { stageRank } from '../dashboard2027/dashboard2027Data';
@@ -86,6 +86,8 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
   divisionId,
   divisionCode,
 }) => {
+  const { token } = theme.useToken();
+  const [expanded, setExpanded] = useState(false);
   const defaultNavigate = useNavigate();
   const doNavigate = nav ?? defaultNavigate;
 
@@ -182,7 +184,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
     const isSpokeDivision = isSpokeScope(divisionId, divisionCode);
 
     if (isSpokeDivision) {
-      // STRICT ALLOCATION: Render ONLY the canonical Spoke Division stages in strict manufacturing order
+      // Keep the canonical stages first, then include any additional reported departments.
       const resultRows: ScorecardDeptRow[] = [];
 
       for (const c of CANONICAL_SPOKE_DEPARTMENTS) {
@@ -220,7 +222,11 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
         }
       }
 
-      // Hide all unmapped department rows instantly!
+      for (const d of rawDepts) {
+        if ((!d.divisionId || d.divisionId === divisionId) && !resultRows.some(row => row.id === d.departmentId)) {
+          resultRows.push(mapRow(d));
+        }
+      }
       return resultRows;
     }
 
@@ -328,7 +334,50 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
       ) : deptMatrix.length === 0 ? (
         <EmptyState title="No departments for this selection" />
       ) : (
-        <div className="dh-table-wrap">
+        <>
+          <div style={{ padding: token.paddingSM }}>
+            <div aria-label="Department achievement and variance" role="list" style={{
+              display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: token.marginXS,
+            }}>
+              {deptMatrix.map(d => {
+                const level = d.target > 0 ? achLevel(d.eff) : null;
+                const color = !level ? token.colorTextSecondary : level === 'low' ? token.colorErrorText
+                  : level === 'medium' ? token.colorWarningText : token.colorSuccessText;
+                const unit = isMetres(d.reportingUom) ? 'M' : isKilograms(d.reportingUom) ? 'KG' : 'PCS';
+                const loss = [
+                  d.scrapPcs > 0 && dual(d.scrapPcs, unit, d.paired?.rejectedQty) + ' rejected',
+                  unit === 'KG' && d.scrapKg > 0 && dual(d.scrapKg, 'KG') + (isStoreDepartment(d.name) ? ' returned' : ' scrap'),
+                  unit !== 'KG' && !!d.processKg && dual(d.processKg, 'KG') + ' process scrap',
+                ].filter(Boolean).join(' · ');
+                return (
+                  <div key={d.id} role="listitem" style={{
+                    padding: token.paddingSM, borderRadius: token.borderRadiusLG, minWidth: 0,
+                    border: `1px solid color-mix(in srgb, ${color} 22%, ${token.colorBorderSecondary})`,
+                    background: `color-mix(in srgb, ${color} ${level === 'low' ? 11 : 5}%, ${token.colorBgContainer})`,
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: token.marginXS }}>
+                      <strong style={{ overflowWrap: 'anywhere' }}>{d.name}</strong>
+                      <strong style={{ color, fontSize: token.fontSizeLG }}>{level ? fmtPct(d.eff) : '—'}</strong>
+                    </div>
+                    <div style={{ height: 5, background: token.colorFillSecondary, borderRadius: 5, marginBlock: token.marginXS }}>
+                      <div style={{ background: color, height: '100%', width: Math.max(0, Math.min(100, d.eff)) + '%', borderRadius: 5 }} />
+                    </div>
+                    <div style={{ fontSize: token.fontSizeSM }}>
+                      {level ? (d.actual > d.target ? '+' : '') + variance(d.actual, d.target, unit, d.paired) + ' vs target' : 'No target set'}
+                    </div>
+                    {loss && <span style={{
+                      display: 'inline-block', marginTop: token.marginXS, paddingInline: token.paddingXXS,
+                      background: token.colorWarningBg, color: token.colorWarningText, fontSize: token.fontSizeSM,
+                      borderRadius: token.borderRadiusSM, border: `1px solid ${token.colorWarningBorder}`,
+                    }}>{loss}</span>}
+                  </div>
+                );
+              })}
+            </div>
+            <Button size="small" style={{ marginTop: token.marginSM }} aria-expanded={expanded}
+              onClick={() => setExpanded(value => !value)}>{expanded ? 'Hide Table' : 'Show Detailed Table'}</Button>
+          </div>
+          {expanded && <div className="dh-table-wrap">
           <table className="dh-table">
             <thead>
               <tr>
@@ -399,7 +448,8 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
               })}
             </tbody>
           </table>
-        </div>
+          </div>}
+        </>
       )}
     </SectionCard>
   );

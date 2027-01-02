@@ -7,7 +7,8 @@ import AlertCenter from '../../components/dashboard/AlertCenter';
 import DashboardFilters from '../../components/dashboard/DashboardFilters';
 import DashboardHeader, { SystemStatus } from '../../components/dashboard/DashboardHeader';
 import DepartmentPerformance from '../../components/dashboard/DepartmentPerformance';
-import { MainStoreCard, OtherWarehousesCard } from './InventoryCards';
+import MaintenanceSnapshot from '../../components/dashboard/MaintenanceSnapshot';
+import { MainStoreCard, OtherWarehousesCard, useStockHealth } from './InventoryCards';
 import ItemOverview from '../../components/dashboard/ItemOverview';
 import MachinePerformance from '../../components/dashboard/MachinePerformance';
 import PurchaseOrdersCard from './DashboardPurchaseOrders';
@@ -804,6 +805,7 @@ const DashboardContent: React.FC = () => {
     division: activeDivision?.name ?? 'All Divisions',
     period: [dateRangePreset === 'custom' ? '' : presetLabel, dateSpan].filter(Boolean).join(', '),
   };
+  const healthData = useStockHealth(inventory, itemOverview, appliedFilters.divisionId);
   const unitByDepartment = new Map((prodSummary?.departments ?? []).map((d) => [d.departmentName, departmentUnit(d)]));
 
   return (
@@ -932,6 +934,9 @@ const DashboardContent: React.FC = () => {
         </div>
       </div>
 
+      <MaintenanceSnapshot divisionId={appliedFilters.divisionId}
+        production={prodSummary} maintenance={execKpis?.maintenance} loading={loading || secondaryLoading} />
+
       {/* ━━━ IMPORTED NIPPLE + PE LINER LEAD-TIME ALERTS (HALF WIDTH EACH) ━━━ */}
       <div className="dh-pair">
         <NippleAlertCard nav={navigate} />
@@ -1005,13 +1010,13 @@ const DashboardContent: React.FC = () => {
               <Link to="/sales/orders">View Full Queue <span aria-hidden="true">→</span></Link>
             </footer>
           </section>
-          <OtherWarehousesCard inventory={inventory} loading={secondaryLoading}
+          <OtherWarehousesCard healthData={healthData} inventory={inventory} loading={secondaryLoading}
             divisionId={appliedFilters.divisionId} divisionCode={activeDivision?.divisionCode} />
           <MachinePerformance items={machinePerf} unitByDepartment={unitByDepartment} loading={secondaryLoading} nav={navigate} />
         </div>
       </div>
 
-      <MainStoreCard inventory={inventory} loading={secondaryLoading} nav={navigate} />
+      <MainStoreCard healthData={healthData} inventory={inventory} loading={secondaryLoading} nav={navigate} />
       <div className="dh-pair">
         <QuickActions nav={navigate} />
       </div>

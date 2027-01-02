@@ -1,130 +1,220 @@
 import React, { useMemo, useState } from 'react';
-import { Button, Pagination, Select, Space, Tag, theme } from 'antd';
+import { Button, Input, Pagination, Select, Space, Tag, theme } from 'antd';
 import { EmptyState, SectionCard, SkeletonRows } from '../../components/dashboard/dashboardShared';
 import { useDashboardRowStyles } from '../../components/dashboard/SalesOrdersCard';
 import { PRIORITY_TIER_OPTIONS, PriorityTierBadge, toPriorityTier, type PriorityTier } from '../../components/shared/PriorityTier';
-import type { InventorySummary } from '../../services/dashboardService';
-import apiService from '../../services/api';
+import type { InventorySummary, ItemOverview } from '../../services/dashboardService';
+import { dual, type Paired } from '../../components/dashboard/productionUnits';
+import { allPages } from '../store/components/storeVoucherData';
+import { isStoreScopedItem } from '../../utils/storeItemScope';
+import usePermission from '../../hooks/usePermission';
 
-type StoreRow = Omit<InventorySummary['lowStockItems'][number], 'minimumStockLevel'> & {
-  minimumStockLevel: number | null;
-  reorderLevel?: number | null;
-  openPoQty?: number | null;
-  belowMinimum?: boolean;
-  nearExhaustion?: boolean;
-  raiseNewPo?: boolean;
+type StockRow = {
+  itemId: string; itemCode: string; name: string; onHand: number; uom?: string | null;
+  warehouseId?: string; itemType?: string; priorityTier?: PriorityTier;
+  minimumStockLevel?: number | null; reorderLevel?: number | null; openPoQty?: number | null;
+  belowMinimum?: boolean; nearExhaustion?: boolean; raiseNewPo?: boolean;
+  paired?: Partial<Record<'onHand' | 'minimumStockLevel' | 'reorderLevel' | 'openPoQty', Paired | null>>;
 };
-type WarehouseRow = Pick<StoreRow, 'itemId' | 'itemCode' | 'name' | 'onHand' | 'uom' | 'priorityTier'> & {
-  warehouseId: string;
-  itemType?: string;
+type CardInventory = Omit<InventorySummary, 'lowStockItems'> & {
+  lowStockItems: StockRow[]; warehouseItems?: StockRow[];
 };
-type CardInventory = Omit<InventorySummary, 'lowStockItems'> & { lowStockItems: StoreRow[]; warehouseItems?: WarehouseRow[] };
-
-const quantity = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
-const rank = (row: StoreRow) => PRIORITY_TIER_OPTIONS.findIndex(option => option.value === toPriorityTier(row.priorityTier));
-const coverage = (row: StoreRow) => row.minimumStockLevel && row.minimumStockLevel > 0 ? row.onHand / row.minimumStockLevel : 0;
+type Balance = {
+  id: string; warehouseId: string; warehouse?: { name: string; isActive?: boolean; divisionId?: string };
+  itemId: string; item?: StockRow & { isActive?: boolean; status?: string; baseUomId?: string };
+  uomId: string; uom?: { code: string }; onHand: number; status: string;
+};
 const pageSize = 10;
+const rank = (row: StockRow) => PRIORITY_TIER_OPTIONS.findIndex(option => option.value === toPriorityTier(row.priorityTier));
+const threshold = (row: StockRow) => Math.max(0, Number(row.minimumStockLevel) || 0, Number(row.reorderLevel) || 0);
+const coverage = (row: StockRow) => threshold(row) ? row.onHand / threshold(row) : Infinity;
+const healthLabels = ['Healthy', 'Low', 'Critical', 'Out of Stock', 'No threshold'] as const;
+function health(row: StockRow) {
+  if (row.onHand <= 0) return 3;
+  if (!threshold(row)) return 4;
+  if (coverage(row) <= 0.5) return 2;
+  return coverage(row) <= 1 ? 1 : 0;
+}
 
-type PackingMetadata = {
-  id: string;
-  itemType?: string;
-  packagingSize?: number | string | null;
-  packagingUnit?: string | null;
-  coilLength?: number | string | null;
-  standardCoilLength?: number | string | null;
-  packSize?: number | string | null;
-};
+function stockText(row: StockRow, field: 'onHand' | 'minimumStockLevel' | 'reorderLevel' | 'openPoQty') {
+  const q = row.paired?.[field] ?? undefined;
+  const unit = row.uom?.trim().toUpperCase() ?? '';
+  if (q?.cartons != null && unit === 'CTN') return dual(q.pcs, 'PCS', q);
+  if (q?.equivalentCoils != null && unit === 'COIL') return dual(q.meters, 'M', q);
+  return dual(Number(row[field]), unit, q);
+}
 
-function warehouseBadge(row: WarehouseRow, metadata?: PackingMetadata) {
+// The dashboard endpoint supplies attention rows and nonzero warehouse balances.
+// Supplement those rows with active balances without replacing the dashboard's
+// item-specific packaging or open purchase order calculations.
+export function useStockHealth(inventory: CardInventory | null, items: ItemOverview[], divisionId?: string) {
+  const { isAdmin, isLoaded, canInDivision } = usePermission();
+  const allowed = isAdmin || canInDivision('inventory.view', divisionId);
+  const [snapshot, setSnapshot] = useState<{ source: CardInventory; divisionId?: string; rows: Balance[] }>();
+  React.useEffect(() => {
+    if (!inventory || !isLoaded || !allowed) return;
+    const controller = new AbortController();
+    void allPages<Balance>('/inventory/balances', { divisionId }, controller.signal)
+      .then(rows => {
+        if (!controller.signal.aborted) setSnapshot({ source: inventory, divisionId, rows });
+      }).catch(() => { /* The scoped dashboard rows remain available. */ });
+    return () => controller.abort();
+  }, [inventory, divisionId, isLoaded, allowed]);
+
+  return useMemo(() => {
+    const catalog = new Map(items.map(i => [i.id, i]));
+    const balances = snapshot && snapshot.source === inventory && snapshot.divisionId === divisionId && allowed
+      ? snapshot.rows : undefined;
+    const warehouseIds = new Set(inventory?.warehouses.map(w => w.warehouseId));
+    const store = new Map<string, StockRow>();
+    const other = new Map<string, StockRow>();
+    const key = (r: StockRow) => [r.warehouseId, r.itemId, r.uom?.toUpperCase()].join('/');
+    for (const b of balances ?? []) {
+      const { item, warehouse } = b;
+      if (!item?.itemCode || !warehouse?.name || warehouse.isActive === false || (b.status && b.status !== 'ACTIVE') ||
+          !Number.isFinite(Number(b.onHand)) ||
+          item.isActive === false || (item.status && item.status !== 'ACTIVE') || !b.uom?.code) continue;
+      if (divisionId && warehouse.divisionId !== divisionId && !warehouseIds.has(b.warehouseId)) continue;
+      const main = /^(SPI|CCD)\s+Main\s+Warehouse$/i.test(warehouse.name.trim());
+      if (main ? !isStoreScopedItem(item) : !warehouseIds.has(b.warehouseId)) continue;
+      const row: StockRow = {
+        itemId: b.itemId, itemCode: item.itemCode, name: item.name, itemType: item.itemType,
+        priorityTier: item.priorityTier, warehouseId: main ? undefined : b.warehouseId, uom: b.uom.code, onHand: 0,
+        minimumStockLevel: item.baseUomId === b.uomId ? item.minimumStockLevel : null,
+        reorderLevel: item.baseUomId === b.uomId ? item.reorderLevel : null,
+      };
+      const map = main ? store : other;
+      const id = key(row);
+      const total = map.get(id) ?? row;
+      total.onHand = Math.round((total.onHand + Number(b.onHand)) * 10000) / 10000;
+      map.set(id, total);
+    }
+    const extendedStore = store.size > 0;
+    const extendedWarehouses = other.size > 0;
+    for (const r of inventory?.warehouseItems ?? []) other.set(key(r), { ...other.get(key(r)), ...r });
+    for (const r of inventory?.lowStockItems ?? []) store.set(key(r), r);
+    const enrich = (row: StockRow) => {
+      const item = catalog.get(row.itemId);
+      if (!item) return row;
+      const sameUnit = item.uom && item.uom.toUpperCase() === row.uom?.toUpperCase();
+      return {
+        ...row, itemType: item.itemType,
+        minimumStockLevel: row.minimumStockLevel ?? (sameUnit ? item.minimumStockLevel : null),
+        reorderLevel: row.reorderLevel ?? (sameUnit ? item.reorderLevel : null),
+      };
+    };
+    return { store: Array.from(store.values(), enrich), other: Array.from(other.values(), enrich), extendedStore, extendedWarehouses };
+  }, [snapshot, inventory, items, divisionId, allowed]);
+}
+
+function HealthOverview({ rows, warehouses }: { rows: StockRow[]; warehouses?: Map<string, string> }) {
+  const { token } = theme.useToken();
+  const colors = [token.colorSuccess, token.colorWarning, token.colorError, token.purple6, token.colorTextQuaternary];
+  const counts = healthLabels.map(() => 0);
+  rows.forEach(row => counts[health(row)]++);
+  let angle = 0;
+  const slices = counts.map((n, i) => {
+    const from = angle;
+    angle += n / rows.length * 360;
+    return colors[i] + ' ' + from + 'deg ' + angle + 'deg';
+  });
+  const lowest = rows.filter(row => threshold(row) > 0).sort((a, b) => coverage(a) - coverage(b)).slice(0, 3);
+  return <>
+    <div style={{ display: 'grid', gap: token.marginLG, alignItems: 'center',
+      gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', marginBlock: token.marginMD }}>
+      <div style={{ display: 'flex', gap: token.marginMD, alignItems: 'center' }}>
+        <div aria-hidden style={{ flexShrink: 0, padding: 12, borderRadius: '50%', background: 'conic-gradient(' + slices.join(',') + ')' }}>
+          <div style={{ width: 80, height: 80, borderRadius: '50%', display: 'grid', placeContent: 'center',
+            textAlign: 'center', background: token.colorBgContainer }}>
+            <strong style={{ fontSize: token.fontSizeHeading4 }}>{rows.length}</strong>
+            <small>Balances</small>
+          </div>
+        </div>
+        <div style={{ flex: 1 }} aria-label="Inventory health">
+          {healthLabels.map((label, i) => i !== 4 || counts[i] ? (
+            <div key={label} style={{ display: 'flex', alignItems: 'center', gap: token.marginXS, marginBlock: token.marginXXS }}>
+              <span style={{ width: 9, height: 9, borderRadius: '50%', background: colors[i] }} />
+              <span style={{ flex: 1 }}>{label}</span><strong>{counts[i]}</strong>
+            </div>
+          ) : null)}
+        </div>
+      </div>
+      <div>
+        <strong>Lowest stock coverage</strong>
+        {!lowest.length && <div className="dh-muted">No matching minimum or reorder levels</div>}
+        {lowest.map(row => {
+          const field = Number(row.reorderLevel) > Number(row.minimumStockLevel ?? 0) ? 'reorderLevel' : 'minimumStockLevel';
+          const ratio = Math.max(0, coverage(row));
+          return <div key={[row.warehouseId, row.itemId, row.uom].join('/')} style={{ marginTop: token.marginXS }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: token.marginXS }}>
+              <strong>{row.itemCode}</strong><span>{(100 * ratio).toLocaleString('en-US', { maximumFractionDigits: 1 })}%</span>
+            </div>
+            {warehouses && warehouses.size > 1 && <small>{warehouses.get(row.warehouseId ?? '')}</small>}
+            <div style={{ position: 'relative', marginBlock: 5, height: 7, borderRadius: 4, background: token.colorFillSecondary }}>
+              <div style={{ width: Math.min(100, ratio * 80) + '%', height: '100%', borderRadius: 4, background: colors[health(row)] }} />
+              <span style={{ position: 'absolute', left: '80%', top: -3, height: 13, width: 2, background: token.colorText }} />
+            </div>
+            <small>{stockText(row, 'onHand')} on hand · {stockText(row, field)} {field === 'minimumStockLevel' ? 'minimum' : 'reorder level'}</small>
+          </div>;
+        })}
+      </div>
+    </div>
+    <div className="dh-muted" style={{ fontSize: token.fontSizeSM }}>
+      Coverage uses the higher of minimum and reorder levels. Critical at 50% or less, low up to 100%.
+    </div>
+  </>;
+}
+
+function warehouseBadge(row: StockRow) {
   const code = row.itemCode.trim().toUpperCase();
   if (/^(CCD-FGR-|SPI-FG-)/.test(code)) return 'Finished Good';
   if (/^(WIP-|FLAT-STRIP-)/.test(code)) return 'WIP';
-  const type = (row.itemType || metadata?.itemType || '').trim().toUpperCase();
+  const type = (row.itemType || '').trim().toUpperCase();
   if (['FINISHED_GOOD', 'FINISHED_GOODS', 'FG'].includes(type)) return 'Finished Good';
   if (['WIP', 'WORK_IN_PROGRESS', 'WORK_IN_PROCESS', 'SEMI_FINISHED', 'SFG'].includes(type)) return 'WIP';
   return null;
 }
 
-function isCableStock(row: WarehouseRow, warehouse?: string) {
-  return /^(M|MTR|METRES?|METERS?)$/i.test(row.uom?.trim() ?? '') &&
-    (/^CCD-FGR-/i.test(row.itemCode) || /^CCD FG Dispatch Warehouse$/i.test(warehouse?.trim() ?? ''));
-}
-
-function CableStock({ metres, packing }: { metres: number; packing?: PackingMetadata }) {
-  const { token } = theme.useToken();
-  // The item master stores metres per coil in packagingSize for metre-based items.
-  const coilLength = [packing?.coilLength, packing?.standardCoilLength, packing?.packSize, packing?.packagingSize]
-    .map(Number).find(size => Number.isFinite(size) && size > 0);
-  return (
-    <span className="dh-row__side" style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-      <strong style={{ color: token.colorPrimary }}>{quantity.format(metres)} M</strong>
-      {coilLength != null && <>
-        <strong style={{ color: token.colorSuccess }}>{quantity.format(metres / coilLength)} COILS</strong>
-        <span style={{ color: token.colorSuccess, fontSize: token.fontSizeSM }}>@ {quantity.format(coilLength)} M</span>
-      </>}
-    </span>
-  );
-}
-
-function spokePiecesPerCarton(row: WarehouseRow, warehouse?: string, packing?: PackingMetadata) {
-  const unit = row.uom?.trim().toUpperCase();
-  const spoke = /^SPI-FG-SPK-/i.test(row.itemCode);
-  const dispatch = /^SPI FG Dispatch Warehouse$/i.test(warehouse?.trim() ?? '');
-  if (!(spoke || (dispatch && unit === 'PCS')) || !unit || !['PCS', 'GRS', 'CTN'].includes(unit)) return null;
-
-  // The item master stores carton sizes in gross (10.556 GRS represents exactly 1,520 pieces).
-  const size = Number(packing?.packagingSize);
-  if (Number.isFinite(size) && size > 0) {
-    const pieces = Math.round(size * (/^(PCS|PIECES)$/i.test(packing?.packagingUnit ?? '') ? 1 : 144));
-    if (pieces > 0) return pieces;
-  }
-  return /(?:^|[^A-Z0-9])(?:CS|CD)(?=[^A-Z]|$)/i.test(row.itemCode + ' ' + row.name) ? 1520 : 1440;
-}
-
-function SpokeStock({ onHand, unit, pack }: { onHand: number; unit: string; pack: number }) {
-  const { token } = theme.useToken();
-  const pcs = onHand * (unit === 'GRS' ? 144 : unit === 'CTN' ? pack : 1);
-  const gross = Math.round((pcs / 144) * 100) / 100;
-  const cartons = Math.round((pcs / pack) * 100) / 100;
-  return (
-    <span className="dh-row__side" style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-      <strong style={{ color: token.colorPrimary }}>{quantity.format(pcs)} PCS</strong>
-      <strong style={{ color: token.colorWarning }}>{quantity.format(gross)} GRS</strong>
-      <strong style={{ color: token.colorSuccess }} title={quantity.format(pack) + ' PCS per carton'}>
-        {quantity.format(cartons)} CTN
-      </strong>
-    </span>
-  );
-}
-
-function StockList({ rows, warehouses, empty, packing }: {
-  rows: (StoreRow | WarehouseRow)[];
-  warehouses?: Map<string, string>;
-  empty: string;
-  packing?: Map<string, PackingMetadata>;
+type HealthData = ReturnType<typeof useStockHealth>;
+function StockList({ rows, warehouses, empty, extended }: {
+  rows: StockRow[]; warehouses?: Map<string, string>; empty: string; extended: boolean;
 }) {
   const { token } = theme.useToken();
   const rowStyles = useDashboardRowStyles();
   const [page, setPage] = useState(1);
-  if (!rows.length) return <EmptyState title={empty} />;
-  const current = Math.min(page, Math.ceil(rows.length / pageSize));
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  if (!rows.length) return <EmptyState title={extended ? empty : warehouses
+    ? 'No nonzero balances for this selection' : 'No store items need attention'} />;
+  const term = query.trim().toLowerCase();
+  const matches = rows.filter(row => [row.itemCode, row.name, warehouses?.get(row.warehouseId ?? '')]
+    .some(value => value?.toLowerCase().includes(term)));
+  const current = Math.min(page, Math.max(1, Math.ceil(matches.length / pageSize)));
   return (
     <>
+      {!extended && <div className="dh-muted">{warehouses ? 'Nonzero balances only' : 'Items requiring attention only'}</div>}
+      <HealthOverview rows={rows} warehouses={warehouses} />
+      <Space wrap style={{ marginBlock: token.marginSM }}>
+        <Button size="small" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Hide Items' : 'Show Items'} ({rows.length})
+        </Button>
+        <Input size="small" allowClear aria-label="Search stock items" placeholder="Search item code or name"
+          value={query} onChange={e => { setQuery(e.target.value); setPage(1); setExpanded(true); }} />
+      </Space>
+      {expanded && <>
+      {!matches.length && <EmptyState title="No matching items" />}
       <style>{`.dh-inventory-rows > .dh-row:hover { background: ${rowStyles.hover}; }`}</style>
       <ul className="dh-rows dh-inventory-rows" style={warehouses ? undefined : {
         display: 'grid',
         gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, max(30rem, 45%)), 1fr))',
         columnGap: token.marginLG,
       }}>
-        {rows.slice((current - 1) * pageSize, current * pageSize).map(row => {
-          const warehouse = 'warehouseId' in row ? warehouses?.get(row.warehouseId) : undefined;
+        {matches.slice((current - 1) * pageSize, current * pageSize).map(row => {
+          const warehouse = row.warehouseId ? warehouses?.get(row.warehouseId) : undefined;
           const unit = row.uom || '';
-          const metadata = packing?.get(row.itemId);
-          const badge = 'warehouseId' in row ? warehouseBadge(row, metadata) : null;
-          const cable = 'warehouseId' in row && isCableStock(row, warehouse);
-          const pack = 'warehouseId' in row && spokePiecesPerCarton(row, warehouse, metadata);
+          const badge = row.warehouseId ? warehouseBadge(row) : null;
           return (
-            <li className="dh-row" key={['warehouseId' in row ? row.warehouseId : 'store', row.itemId, unit].join('/')}
+            <li className="dh-row" key={[row.warehouseId ?? 'store', row.itemId, unit].join('/')}
               style={warehouses ? undefined : { borderTop: `1px solid ${token.colorSplit}`, paddingBlock: token.paddingSM }}>
               <span className="dh-row__main">
                 {row.name && <strong style={rowStyles.name} title={row.name}>{row.name}</strong>}
@@ -142,54 +232,50 @@ function StockList({ rows, warehouses, empty, packing }: {
                 ) : (
                   <PriorityTierBadge tier={row.priorityTier} style={{ alignSelf: 'flex-start', maxWidth: '100%', whiteSpace: 'normal' }} />
                 )}
-                {'minimumStockLevel' in row && (
+                {(row.belowMinimum || row.raiseNewPo) && (
                   <Space wrap size={token.marginXXS} style={{ marginTop: token.marginXXS }}>
                     {row.belowMinimum && <Tag style={{ color: token.colorErrorText, background: token.colorErrorBg,
-                      borderColor: token.colorErrorBorder, whiteSpace: 'normal' }}>Below Min · Push Delivery</Tag>}
+                      borderColor: token.colorErrorBorder, whiteSpace: 'normal' }}>At or below minimum</Tag>}
                     {row.raiseNewPo && <Tag style={{ color: token.colorInfoText, background: token.colorInfoBg,
                       borderColor: token.colorInfoBorder, whiteSpace: 'normal' }}>Raise New PO</Tag>}
                   </Space>
                 )}
               </span>
-              {cable ? <CableStock metres={row.onHand} packing={metadata} /> :
-              pack ? <SpokeStock onHand={row.onHand} unit={unit.trim().toUpperCase()} pack={pack} /> :
-              <span className="dh-row__side" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                <strong style={{ color: row.onHand <= 0 || ('belowMinimum' in row && row.belowMinimum) ? token.colorErrorText : token.colorText }}>
-                  {quantity.format(row.onHand)}{'minimumStockLevel' in row && row.minimumStockLevel != null
-                    ? ' / ' + quantity.format(row.minimumStockLevel) : ''} {unit}
+              <span className="dh-row__side" style={{ whiteSpace: 'normal' }}>
+                <strong style={{ color: row.onHand <= 0 ? token.colorErrorText : token.colorText }}>
+                  {stockText(row, 'onHand')}
                 </strong>
-                <span className="dh-muted">
-                  {'minimumStockLevel' in row && row.minimumStockLevel != null ? 'On hand / Minimum' : 'On hand'}
-                </span>
-                {'minimumStockLevel' in row && <>
-                  <strong>{row.openPoQty == null ? 'Open PO: Check units' : 'Open PO: ' + quantity.format(row.openPoQty) + ' ' + unit}</strong>
-                  {row.nearExhaustion && <span style={{ color: token.colorWarningText }}>10% or less remaining</span>}
-                  {row.reorderLevel != null && <span className="dh-muted">Reorder level: {quantity.format(row.reorderLevel)} {unit}</span>}
-                </>}
-              </span>}
+                <span className="dh-muted">{healthLabels[health(row)]}</span>
+                {row.minimumStockLevel != null && <span>Minimum {stockText(row, 'minimumStockLevel')}</span>}
+                {row.reorderLevel != null && <span>Reorder level {stockText(row, 'reorderLevel')}</span>}
+                {row.openPoQty !== undefined && <strong>{row.openPoQty === null ? 'Open PO · Check units' : 'Open PO · ' + stockText(row, 'openPoQty')}</strong>}
+                {row.nearExhaustion && <span style={{ color: token.colorWarningText }}>10% or less remaining</span>}
+              </span>
             </li>
           );
         })}
       </ul>
-      <Pagination size="small" current={current} onChange={setPage} total={rows.length}
+      <Pagination size="small" current={current} onChange={setPage} total={matches.length}
         pageSize={pageSize} showSizeChanger={false} hideOnSinglePage showLessItems />
+      </>}
     </>
   );
 }
 
 type InventoryCardProps = {
   inventory: CardInventory | null;
+  healthData: HealthData;
   loading: boolean;
 };
 
-export function MainStoreCard({ inventory, loading, nav }: InventoryCardProps & {
+export function MainStoreCard({ inventory, healthData, loading, nav }: InventoryCardProps & {
   nav: (path: string) => void;
 }) {
   const { token } = theme.useToken();
   const [tier, setTier] = useState<PriorityTier | 'all'>('all');
-  const storeRows = useMemo(() => (inventory?.lowStockItems ?? [])
+  const storeRows = useMemo(() => healthData.store
     .filter(row => tier === 'all' || toPriorityTier(row.priorityTier) === tier)
-    .sort((a, b) => rank(a) - rank(b) || coverage(a) - coverage(b) || a.itemCode.localeCompare(b.itemCode)), [inventory, tier]);
+    .sort((a, b) => Number(!!b.raiseNewPo || !!b.belowMinimum) - Number(!!a.raiseNewPo || !!a.belowMinimum) || rank(a) - rank(b) || coverage(a) - coverage(b) || a.itemCode.localeCompare(b.itemCode)), [healthData, tier]);
   const pending = loading && !inventory;
   return (
     <SectionCard title="Main Store"
@@ -203,16 +289,13 @@ export function MainStoreCard({ inventory, loading, nav }: InventoryCardProps & 
         ))}
       </Space>
       {pending ? <SkeletonRows rows={5} /> : <>
-        <div className="dh-muted" style={{ marginTop: token.marginSM }}>
-          {storeRows.length} {storeRows.length === 1 ? 'item needs' : 'items need'} attention
-        </div>
-        <StockList key={tier} rows={storeRows} empty="No store items need attention" />
+        <StockList key={tier} rows={storeRows} extended={healthData.extendedStore} empty="No store items for this selection" />
       </>}
     </SectionCard>
   );
 }
 
-export function OtherWarehousesCard({ inventory, loading, divisionId, divisionCode }: InventoryCardProps & {
+export function OtherWarehousesCard({ inventory, healthData, loading, divisionId, divisionCode }: InventoryCardProps & {
   divisionId?: string;
   divisionCode?: string;
 }) {
@@ -228,22 +311,9 @@ export function OtherWarehousesCard({ inventory, loading, divisionId, divisionCo
       ?? dispatch?.[0]?.warehouseId ?? 'all';
   }, [inventory, divisionCode]);
   const warehouseId = selected && (selected === 'all' || warehouses.has(selected)) ? selected : defaultWarehouseId;
-  const [packing, setPacking] = useState(new Map<string, PackingMetadata>());
-  const needsMetadata = Boolean(inventory?.warehouseItems?.length);
-  React.useEffect(() => {
-    if (!needsMetadata) return;
-    let cancelled = false;
-    apiService.get<{ data: PackingMetadata[] }>('/master-data/items/lookup',
-      { itemTypes: 'FINISHED_GOOD,WIP,SEMI_FINISHED', divisionId }, { silent: true })
-      .then(({ data }) => {
-        if (!cancelled && Array.isArray(data)) setPacking(new Map(data.map(item => [item.id, item])));
-      })
-      .catch(() => { /* Keep metres only for cables and standard packing for spokes. */ });
-    return () => { cancelled = true; };
-  }, [divisionId, needsMetadata]);
-  const stock = useMemo(() => (inventory?.warehouseItems ?? [])
+  const stock = useMemo(() => healthData.other
     .filter(row => warehouseId === 'all' || row.warehouseId === warehouseId)
-    .sort((a, b) => a.itemCode.localeCompare(b.itemCode) || a.warehouseId.localeCompare(b.warehouseId)), [inventory, warehouseId]);
+    .sort((a, b) => a.itemCode.localeCompare(b.itemCode) || String(a.warehouseId).localeCompare(String(b.warehouseId))), [healthData, warehouseId]);
   const pending = loading && !inventory;
   return (
     <SectionCard title="Other Warehouses Stock">
@@ -252,7 +322,7 @@ export function OtherWarehousesCard({ inventory, loading, divisionId, divisionCo
         onChange={setSelected} style={{ width: '100%', marginTop: token.marginXXS }}
         options={[{ value: 'all', label: 'All Other Warehouses' }, ...Array.from(warehouses, ([value, label]) => ({ value, label }))]} />
       {pending ? <SkeletonRows rows={5} /> :
-        <StockList key={warehouseId} rows={stock} warehouses={warehouses} packing={packing} empty="No nonzero balances for this selection" />}
+        <StockList key={warehouseId} rows={stock} warehouses={warehouses} extended={healthData.extendedWarehouses} empty="No balances for this selection" />}
     </SectionCard>
   );
 }
