@@ -815,6 +815,16 @@ const DashboardContent: React.FC = () => {
       serialize={() => ({ summary, execKpis, prodSummary, trend, machinePerf, itemOverview, inventory, alerts, activity, poSummary, soSummary, appliedFilters, dateRangePreset, lastEntryDate, customRange })}
     >
       <style>{`
+        .erp-dash-home .dh-quick {
+          grid-template-columns: minmax(0, 1fr);
+          align-items: stretch;
+        }
+        @media (min-width: 576px) {
+          .erp-dash-home .dh-quick { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (min-width: 992px) {
+          .erp-dash-home .dh-quick { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        }
         .erp-dash-home > :is(.dh-command-row, .erp-row--a, .erp-dashboard-intel-row, .dh-pair) {
           align-items: stretch;
         }
