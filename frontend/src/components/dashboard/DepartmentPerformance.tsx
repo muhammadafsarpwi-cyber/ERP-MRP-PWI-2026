@@ -315,6 +315,8 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
     };
   };
 
+  const activeTiles = deptMatrix.filter(d => d.target > 0 || d.actual !== 0);
+
   const quantity = (f: UnitFigure) => (
     <td className="is-num dh-dept-metric">
       {fmtFigure(f.value, 2)} <small>{f.unit}</small>
@@ -335,11 +337,13 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
         <EmptyState title="No departments for this selection" />
       ) : (
         <>
-          <div style={{ padding: token.paddingSM }}>
-            <div aria-label="Department achievement and variance" role="list" style={{
-              display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: token.marginXS,
+          <div style={{ padding: token.paddingSM, containerType: 'inline-size' }}>
+            {activeTiles.length === 0 && <EmptyState title="No targets or production in this period" />}
+            <div aria-label="Department achievement and variance" role="list" className="dh-achievement-tiles" style={{
+              display: 'grid', gridAutoRows: '1fr', alignItems: 'stretch', gap: token.marginXS,
+              fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere',
             }}>
-              {deptMatrix.map(d => {
+              {activeTiles.map(d => {
                 const level = d.target > 0 ? achLevel(d.eff) : null;
                 const color = !level ? token.colorTextSecondary : level === 'low' ? token.colorErrorText
                   : level === 'medium' ? token.colorWarningText : token.colorSuccessText;
@@ -357,7 +361,7 @@ const DepartmentPerformance: React.FC<DepartmentPerformanceProps> = ({
                   }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: token.marginXS }}>
                       <strong style={{ overflowWrap: 'anywhere' }}>{d.name}</strong>
-                      <strong style={{ color, fontSize: token.fontSizeLG }}>{level ? fmtPct(d.eff) : '—'}</strong>
+                      <strong style={{ color, fontSize: token.fontSizeLG, whiteSpace: 'nowrap' }}>{level ? fmtPct(d.eff) : '—'}</strong>
                     </div>
                     <div style={{ height: 5, background: token.colorFillSecondary, borderRadius: 5, marginBlock: token.marginXS }}>
                       <div style={{ background: color, height: '100%', width: Math.max(0, Math.min(100, d.eff)) + '%', borderRadius: 5 }} />

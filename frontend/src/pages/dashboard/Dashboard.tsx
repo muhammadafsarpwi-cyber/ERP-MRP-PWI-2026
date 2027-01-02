@@ -814,6 +814,24 @@ const DashboardContent: React.FC = () => {
       load={loadInitial}
       serialize={() => ({ summary, execKpis, prodSummary, trend, machinePerf, itemOverview, inventory, alerts, activity, poSummary, soSummary, appliedFilters, dateRangePreset, lastEntryDate, customRange })}
     >
+      <style>{`
+        .erp-dash-home > :is(.dh-command-row, .erp-row--a, .erp-dashboard-intel-row, .dh-pair) {
+          align-items: stretch;
+        }
+        .erp-dash-home :is(.dh-command-row, .dh-pair, .erp-dashboard-intel-row) > .erp-section-card,
+        .erp-dash-home .erp-row--a > .erp-col { height: 100%; }
+        .erp-dash-home :is(.erp-col, .dh-production-side) > .erp-section-card { flex-grow: 1; }
+        .erp-dash-home .dh-achievement-tiles {
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+        }
+        /* Keep six stages balanced when the alert column narrows the grid. */
+        @container (min-width: 550px) and (max-width: 899px) {
+          .dh-achievement-tiles:has(> :nth-child(6):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        }
+        @container (min-width: 900px) {
+          .dh-achievement-tiles:has(> :nth-child(6):last-child) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+        }
+      `}</style>
       <DashboardMotion loading={loading}>
         <DashboardHeader
           status={status}
