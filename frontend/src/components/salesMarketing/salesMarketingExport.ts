@@ -6,7 +6,8 @@
 
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { coverage, fgNote, rankItems, volume, type Ranking } from './fgReadiness';
+import { formatQuantity } from './salesPackaging';
+import { coverage, itemLabel, fgNote, rankItems, volume, type Ranking } from './fgReadiness';
 import { getCompanyName } from '../../utils/companyProfile';
 import { buildZipUint8Array } from '../../utils/openingStockSpreadsheet';
 import { triggerDownloadBlob } from '../../utils/storeIssueExport';
@@ -14,9 +15,7 @@ import {
   DIVISION_OPTIONS,
   divisionsOf,
   formatDivisionQty,
-  formatInt,
   formatPct,
-  unitOfDivision,
   formatTickerQty,
   type DashboardSummary,
 } from './salesMarketingData';
@@ -104,7 +103,7 @@ const buildSections = ({ summary, ranking }: ExportContext): Section[] => [
     head: ['Rank', 'Item Code', 'Item / Size', 'Ordered', 'Dispatched', 'Pending Balance', 'Live Ready FG', 'FG Coverage'],
     rows: rankItems(summary.sellingItems, division, ranking).map((item, index) => {
       const pct = coverage(item);
-      return [index + 1, item.code, item.name, volume(item, item.ordered), volume(item, item.dispatched),
+      return [index + 1, itemLabel(item), item.name, volume(item, item.ordered), volume(item, item.dispatched),
         volume(item, item.pending), volume(item, item.stock), pct === null ? (item.pending ? 'Unavailable' : 'No balance') : `${pct}%`];
     }),
   })),
@@ -112,14 +111,13 @@ const buildSections = ({ summary, ranking }: ExportContext): Section[] => [
     title: 'Customer & Sales Order (SOC) Balance Status',
     head: ['Sales Order (SOC)', 'Order Date', 'Customer', 'Ordered Qty', 'Dispatched Qty', 'Remaining Balance Qty', 'FG Readiness', 'Status'],
     rows: summary.orderBalances.map((o) => {
-      const unit = o.division === 'OTHER' ? '' : ` ${unitOfDivision(o.division)}`;
       return [
         o.number || '—',
         o.date,
         o.customerName,
-        `${formatInt(o.orderedQty)}${unit}`,
-        `${formatInt(o.dispatchedQty)}${unit}`,
-        `${formatInt(o.balanceQty)}${unit}`,
+        formatQuantity(o.orderedQty, o.division, o.orderedPacks),
+        formatQuantity(o.dispatchedQty, o.division, o.dispatchedPacks),
+        formatQuantity(o.balanceQty, o.division, o.balancePacks),
         o.readiness,
         o.completed ? 'Completed' : 'Balance Pending',
       ];
@@ -137,6 +135,12 @@ const buildSections = ({ summary, ranking }: ExportContext): Section[] => [
       .sort((a, b) => b.dispatchedValue - a.dispatchedValue || b.invoicedValue - a.invoicedValue)
       .slice(0, 25)
       .map((c, i) => [`#${i + 1}`, c.name, money(c.dispatchedValue), formatTickerQty(c.dispatchedQty, summary.divisionKey), money(c.invoicedValue), c.paymentStatus]),
+  },
+  {
+    title: 'Daily Order Demand and Verified Dispatches',
+    head: ['Date', 'Ordered', 'Previous Period', 'Dispatched'],
+    rows: summary.days.map(d => [d.date, formatDivisionQty(d.currentQty, summary.divisionKey),
+      formatDivisionQty(d.previousQty, summary.divisionKey), formatDivisionQty(d.dispatchedQty, summary.divisionKey)]),
   },
   {
     title: 'This Period vs. Previous Period (Daily Order Demand, PKR)',

@@ -2,7 +2,9 @@ import React, { useMemo, useState } from 'react';
 import { Segmented, theme } from 'antd';
 import { Area, Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
-  formatInt,
+  emptyQty,
+  formatDivisionQty,
+  mergeQty,
   formatPct,
   formatPkr,
   unitOfDivision,
@@ -22,6 +24,7 @@ interface SeriesDef {
   color: string;
   unit: string;
   axis: AxisSide;
+  quantity: 'currentQty' | 'previousQty' | 'dispatchedQty' | 'runningOrders' | 'runningDispatches';
   dashed?: boolean;
   filled?: boolean;
 }
@@ -34,7 +37,6 @@ const compactAxis = (v: number) => {
   return String(Math.round(v));
 };
 
-const formatSeries = (n: number, unit: string) => (unit === 'PKR' ? formatPkr(n) : `${formatInt(n)} ${unit}`);
 
 const DIVISION_NAME = { SPI: 'Spoke', CCD: 'Control Cable' } as const;
 
@@ -64,7 +66,7 @@ const DarkTooltip: React.FC<{ active?: boolean; payload?: any[]; series: SeriesD
             <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: s.color, marginRight: 6 }} />
             {s.label}
           </span>
-          <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{formatSeries(Number(point[s.key]) || 0, s.unit)}</strong>
+          <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{s.unit === 'PKR' ? formatPkr(point[s.key]) : formatDivisionQty(point[s.quantity], s.unit === 'M' ? 'CCD' : 'SPI')}</strong>
         </div>
       ))}
     </div>
@@ -135,6 +137,17 @@ const PeriodComparisonChart: React.FC<{ summary: DashboardSummary }> = ({ summar
     const defs: SeriesDef[] = [];
     const rows: Array<Record<string, any>> = summary.days.map((d: DayPoint) => ({ ...d }));
 
+    if (view === 'orderDispatch') {
+      const orders = emptyQty();
+      const dispatches = emptyQty();
+      rows.forEach(row => {
+        mergeQty(orders, row.currentQty);
+        mergeQty(dispatches, row.dispatchedQty);
+        row.runningOrders = { ...orders, packs: { ...orders.packs } };
+        row.runningDispatches = { ...dispatches, packs: { ...dispatches.packs } };
+      });
+    }
+
     tracks.forEach((t, ti) => {
       const c = palette[ti];
       const tag = `${t.name}(${t.unit})`;
@@ -145,15 +158,15 @@ const PeriodComparisonChart: React.FC<{ summary: DashboardSummary }> = ({ summar
           r[`prev_${t.id}`] = t.get(d.previous, d.previousQty);
         });
         defs.push(
-          { key: `cur_${t.id}`, label: `Current Period ${tag}`, color: c.main, unit: t.unit, axis: t.axis, filled: true },
-          { key: `prev_${t.id}`, label: `Previous Period ${tag}`, color: c.faint, unit: t.unit, axis: t.axis, dashed: true },
+          { quantity: 'currentQty', key: `cur_${t.id}`, label: `Current Period ${tag}`, color: c.main, unit: t.unit, axis: t.axis, filled: true },
+          { quantity: 'previousQty', key: `prev_${t.id}`, label: `Previous Period ${tag}`, color: c.faint, unit: t.unit, axis: t.axis, dashed: true },
         );
       } else if (view === 'daily') {
         rows.forEach((r, i) => {
           const d = summary.days[i];
           r[`day_${t.id}`] = t.get(d.dispatched, d.dispatchedQty);
         });
-        defs.push({ key: `day_${t.id}`, label: `Dispatched ${tag}`, color: c.second, unit: t.unit, axis: t.axis, filled: true });
+        defs.push({ quantity: 'dispatchedQty', key: `day_${t.id}`, label: `Dispatched ${tag}`, color: c.second, unit: t.unit, axis: t.axis, filled: true });
       } else {
         let ordered = 0;
         let dispatched = 0;
@@ -165,8 +178,8 @@ const PeriodComparisonChart: React.FC<{ summary: DashboardSummary }> = ({ summar
           r[`dis_${t.id}`] = dispatched;
         });
         defs.push(
-          { key: `ord_${t.id}`, label: `Total Ordered ${tag}`, color: c.main, unit: t.unit, axis: t.axis, filled: ti === 0 },
-          { key: `dis_${t.id}`, label: `Verified Dispatched ${tag}`, color: c.second, unit: t.unit, axis: t.axis },
+          { quantity: 'runningOrders', key: `ord_${t.id}`, label: `Total Ordered ${tag}`, color: c.main, unit: t.unit, axis: t.axis, filled: ti === 0 },
+          { quantity: 'runningDispatches', key: `dis_${t.id}`, label: `Verified Dispatched ${tag}`, color: c.second, unit: t.unit, axis: t.axis },
         );
       }
     });
@@ -184,7 +197,7 @@ const PeriodComparisonChart: React.FC<{ summary: DashboardSummary }> = ({ summar
 
   const balanceText =
     unitMode === 'qty'
-      ? qtyCodes.map((c) => `${formatInt(summary.balanceQty[c])} ${unitOfDivision(c)}`).join(' · ')
+      ? qtyCodes.map(c => formatDivisionQty(summary.balanceQty, c)).join(' · ')
       : null;
 
   return (

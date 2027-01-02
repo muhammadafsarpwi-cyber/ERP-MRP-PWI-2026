@@ -4,6 +4,7 @@
  * Search and status filtering happen locally on the already loaded summary.
  * ──────────────────────────────────────────────────────────────────────────── */
 
+import { addPacks } from './salesPackaging';
 import React, { useMemo, useState } from 'react';
 import { Input, Progress, Segmented, Table, theme, type TableColumnsType } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
@@ -23,10 +24,10 @@ type StatusFilter = 'all' | 'pending' | 'completed';
 
 const DIVISION_LABEL: Record<DivisionCode, string> = { SPI: 'Spoke', CCD: 'Control Cable', OTHER: 'Other' };
 
-const QtyCell: React.FC<{ qty: number; division: DivisionCode; strong?: boolean; color?: string }> = ({ qty, division, strong, color }) => {
+const QtyCell: React.FC<{ qty: number; packs: number | null; division: DivisionCode; strong?: boolean; color?: string }> = ({ qty, packs, division, strong, color }) => {
   const { token } = theme.useToken();
   if (division === 'OTHER') return <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatInt(qty)}</span>;
-  const p = qtyParts(qty, division);
+  const p = qtyParts(qty, division, packs);
   return (
     <div style={{ fontVariantNumeric: 'tabular-nums', textAlign: 'right', lineHeight: 1.25 }}>
       <div style={{ fontWeight: strong ? 700 : 600, color }}>
@@ -89,8 +90,11 @@ const OrderBalanceTable: React.FC<{ summary: DashboardSummary }> = ({ summary })
           code,
           count: list.length,
           ordered: list.reduce((s, r) => s + r.orderedQty, 0),
+          orderedPacks: list.reduce<number | null>((sum, row) => addPacks(sum, row.orderedPacks), 0),
           dispatched: list.reduce((s, r) => s + r.dispatchedQty, 0),
+          dispatchedPacks: list.reduce<number | null>((sum, row) => addPacks(sum, row.dispatchedPacks), 0),
           balance: list.reduce((s, r) => s + r.balanceQty, 0),
+          balancePacks: list.reduce<number | null>((sum, row) => addPacks(sum, row.balancePacks), 0),
         };
       })
       .filter((t) => t.count > 0 || codes.length === 1);
@@ -142,7 +146,7 @@ const OrderBalanceTable: React.FC<{ summary: DashboardSummary }> = ({ summary })
       align: 'right',
       width: 140,
       sorter: (a, b) => a.orderedQty - b.orderedQty,
-      render: (_, r) => <QtyCell qty={r.orderedQty} division={r.division} />,
+      render: (_, r) => <QtyCell qty={r.orderedQty} packs={r.orderedPacks} division={r.division} />,
     },
     {
       title: 'Dispatched Qty',
@@ -150,7 +154,7 @@ const OrderBalanceTable: React.FC<{ summary: DashboardSummary }> = ({ summary })
       align: 'right',
       width: 140,
       sorter: (a, b) => a.dispatchedQty - b.dispatchedQty,
-      render: (_, r) => <QtyCell qty={r.dispatchedQty} division={r.division} color={token.colorSuccessText} />,
+      render: (_, r) => <QtyCell qty={r.dispatchedQty} packs={r.dispatchedPacks} division={r.division} color={token.colorSuccessText} />,
     },
     {
       title: 'Remaining Balance Qty',
@@ -160,7 +164,7 @@ const OrderBalanceTable: React.FC<{ summary: DashboardSummary }> = ({ summary })
       sorter: (a, b) => a.balanceQty - b.balanceQty,
       render: (_, r) => (
         <QtyCell
-          qty={r.balanceQty}
+          qty={r.balanceQty} packs={r.balancePacks}
           division={r.division}
           strong
           color={r.balanceQty > 0 ? token.colorWarningText : token.colorTextTertiary}
@@ -269,13 +273,13 @@ const OrderBalanceTable: React.FC<{ summary: DashboardSummary }> = ({ summary })
                     </strong>
                   </Table.Summary.Cell>
                   <Table.Summary.Cell index={qtyCols} align="right">
-                    <QtyCell qty={t.ordered} division={t.code} strong />
+                    <QtyCell qty={t.ordered} packs={t.orderedPacks} division={t.code} strong />
                   </Table.Summary.Cell>
                   <Table.Summary.Cell index={qtyCols + 1} align="right">
-                    <QtyCell qty={t.dispatched} division={t.code} strong color={token.colorSuccessText} />
+                    <QtyCell qty={t.dispatched} packs={t.dispatchedPacks} division={t.code} strong color={token.colorSuccessText} />
                   </Table.Summary.Cell>
                   <Table.Summary.Cell index={qtyCols + 2} align="right">
-                    <QtyCell qty={t.balance} division={t.code} strong color={token.colorWarningText} />
+                    <QtyCell qty={t.balance} packs={t.balancePacks} division={t.code} strong color={token.colorWarningText} />
                   </Table.Summary.Cell>
                   <Table.Summary.Cell index={qtyCols + 3} colSpan={2}>
                     <strong style={{ fontVariantNumeric: 'tabular-nums' }}>

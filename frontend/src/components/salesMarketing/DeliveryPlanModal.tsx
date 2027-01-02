@@ -396,7 +396,7 @@ const DeliveryPlanModal: React.FC<Props> = ({ open, plan, defaultDate, defaultDi
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: token.marginSM, maxHeight: '46vh', overflowY: 'auto', paddingRight: 4 }}>
         {drops.map((drop, dIdx) => {
-          const t = dropTotals({ deliveryDate: drop.deliveryDate || '', items: drop.items.map((it) => ({ ...it, uom: unit })) });
+          const t = dropTotals({ deliveryDate: drop.deliveryDate || '', items: drop.items.map((it) => ({ ...it, uom: unit })) }, true);
           return (
             <div
               key={drop.key}
@@ -430,7 +430,7 @@ const DeliveryPlanModal: React.FC<Props> = ({ open, plan, defaultDate, defaultDi
                   }
                 />
                 <span style={{ marginLeft: 'auto', fontSize: token.fontSizeSM, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
-                  {t.qty.toLocaleString('en-US')} {unit} · {t.packs.toLocaleString('en-US', { maximumFractionDigits: 2 })} {packWord} ·{' '}
+                  {t.qty.toLocaleString('en-US')} {unit} · {t.packs != null && <>{t.packs.toLocaleString('en-US', { maximumFractionDigits: 2 })} {packWord} · </>}{' '}
                   {t.weight.toLocaleString('en-US', { maximumFractionDigits: 2 })} KG
                 </span>
                 <Tooltip title="Remove this delivery">

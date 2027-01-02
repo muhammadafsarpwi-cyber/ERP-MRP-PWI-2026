@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { theme } from 'antd';
 import { TrophyOutlined } from '@ant-design/icons';
-import { DIVISION_OPTIONS, divisionsOf, unitOfDivision, type DashboardSummary } from './salesMarketingData';
+import { DIVISION_OPTIONS, divisionsOf, formatDivisionQty, unitOfDivision, type DashboardSummary } from './salesMarketingData';
 import { usePaymentStatusColor } from './TopCustomersCard';
 
 /** Height the page reserves under its content so the pinned ticker never covers it. */
@@ -32,17 +32,12 @@ const useContentBounds = (anchor: React.RefObject<HTMLElement | null>) => {
   return bounds;
 };
 
-const quantity = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-
 /** Rank each quantity bucket independently, including customers active in several divisions. */
-function selectTickerGroups({ customers, divisionKey, dispatchedQty }: DashboardSummary) {
+function selectTickerGroups({ customers, divisionKey }: DashboardSummary) {
   const labels = new Map<string, string>(DIVISION_OPTIONS.map(({ value, label }) => [
     value, label.replace(/^DIV-\S+\s+/i, '').replace(/\s+Division$/i, ''),
   ]));
-  const codes = divisionKey === 'ALL'
-    ? new Set([...labels.keys(), ...Object.keys(dispatchedQty)])
-    : new Set<string>([divisionKey]);
-  codes.delete('ALL');
+  const codes = divisionsOf(divisionKey);
   const units = new Map<string, string>(divisionsOf('ALL').map(code => [code, unitOfDivision(code)]));
 
   return Array.from(codes, code => {
@@ -51,7 +46,7 @@ function selectTickerGroups({ customers, divisionKey, dispatchedQty }: Dashboard
     const unit = units.get(code) ?? '';
     const heading = [code === 'SPI' ? label + ' Division' : label, unit].filter(Boolean).join(' · ').toUpperCase();
     const ranked = customers
-      .map(customer => ({ customer, qty: customer.dispatchedQty[code as keyof typeof customer.dispatchedQty] }))
+      .map(customer => ({ customer, qty: customer.dispatchedQty[code] }))
       .filter(({ qty }) => Number.isFinite(qty) && qty > 0)
       .sort((a, b) => b.qty - a.qty || a.customer.name.localeCompare(b.customer.name)
         || a.customer.customerId.localeCompare(b.customer.customerId))
@@ -79,12 +74,12 @@ const CustomerRankingTicker: React.FC<{ summary: DashboardSummary }> = ({ summar
     whiteSpace: 'nowrap',
   };
 
-  const stream = visible.map(({ code, heading, unit, ranked }) => (
+  const stream = visible.map(({ code, heading, ranked }) => (
     <div key={code} style={{ display: 'flex', alignItems: 'center', gap: token.marginLG, paddingRight: token.paddingLG }}>
       <span style={{ ...pill, background: token.colorPrimary, color: token.colorTextLightSolid, fontWeight: 700 }}>
         {heading}
       </span>
-      {ranked.map(({ customer, qty }, index) => (
+      {ranked.map(({ customer }, index) => (
         <span key={customer.customerId} style={{ display: 'inline-flex', gap: token.marginXS, alignItems: 'center' }}>
           <span style={{
             ...pill, lineHeight: '20px', fontWeight: 700,
@@ -98,7 +93,7 @@ const CustomerRankingTicker: React.FC<{ summary: DashboardSummary }> = ({ summar
           }} />
           <span style={{ fontWeight: 600 }}>{customer.name}</span>
           <span style={{ fontWeight: 700, color: token.colorSuccessText }}>
-            {quantity.format(qty)} {unit}
+            {formatDivisionQty(customer.dispatchedQty, code)}
           </span>
         </span>
       ))}

@@ -5,12 +5,13 @@
 
 import dayjs from 'dayjs';
 import apiService from '../../services/api';
-import { resolvePackConfig } from '../../pages/sales/orderCommandFilters.util';
+import { addPacks, packCount, sellingPackSize, type MasterPack } from './salesPackaging';
 import { buildWhatsAppShareUrl } from '../../utils/whatsappTemplateRenderer';
 
 export type PlanDivision = 'SPI' | 'CCD';
 
 export interface PlanItem {
+  masterPack?: MasterPack;
   id?: string;
   itemId: string | null;
   itemName: string;
@@ -96,12 +97,8 @@ export const unitOfPlan = (division: PlanDivision): 'GRS' | 'M' => (division ===
 /** "Cartons" for Spoke, "Coils" for Control Cable (never cartons for cable). */
 export const packWordOf = (division: PlanDivision): 'Cartons' | 'Coils' => (division === 'CCD' ? 'Coils' : 'Cartons');
 
-/** GRS per carton / M per coil: the item's packaging size, else the shared default (10 GRS, 250 M). */
-export const packSizeFor = (division: PlanDivision, item?: PlanItemOption | null): number => {
-  const size = Number(item?.packagingSize);
-  if (size > 0) return size;
-  return resolvePackConfig(unitOfPlan(division), division).defaultPackSize || (division === 'CCD' ? 250 : 10);
-};
+export const packSizeFor = (division: PlanDivision, item?: PlanItemOption | null) =>
+  sellingPackSize(division, item);
 
 /** KG per selling unit: 144 pieces × piece weight for a gross, weight per metre for cable. */
 export const kgPerUnitFor = (division: PlanDivision, item?: PlanItemOption | null): number | null => {
@@ -122,9 +119,13 @@ export const autoPackCount = (qty: number, packSize: number | null): number | nu
 export const autoWeight = (qty: number, kgPerUnit: number | null): number | null =>
   kgPerUnit && kgPerUnit > 0 ? round2((Number(qty) || 0) * kgPerUnit) : null;
 
-export const dropTotals = (drop: PlanDrop) => ({
+// Calendar equivalents use current master sizes. Preserve manually entered values in the plan editor.
+export const plannedPacks = (item: PlanItem) => packCount(item.quantity,
+  sellingPackSize(item.uom === 'M' ? 'CCD' : 'SPI', item.masterPack));
+
+export const dropTotals = (drop: PlanDrop, editing = false) => ({
   qty: drop.items.reduce((s, i) => s + (Number(i.quantity) || 0), 0),
-  packs: drop.items.reduce((s, i) => s + (Number(i.packCount) || 0), 0),
+  packs: drop.items.reduce<number | null>((s, i) => addPacks(s, editing ? i.packCount : plannedPacks(i)), 0),
   weight: drop.items.reduce((s, i) => s + (Number(i.weightKg) || 0), 0),
 });
 
@@ -159,25 +160,26 @@ export function buildDeliveryPlanWhatsApp(plan: Pick<DeliveryPlan, 'customerName
   if (plan.salesOrderNumber) lines.push(`Sales Order: ${plan.salesOrderNumber}`);
   const drops = [...plan.drops].sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate));
   let grandQty = 0;
-  let grandPacks = 0;
+  let grandPacks: number | null = 0;
   let grandWeight = 0;
   drops.forEach((drop, idx) => {
     lines.push('');
     lines.push(`${idx + 1}. ${ordinal(idx + 1)} Delivery ${dayjs(drop.deliveryDate).format('DD-MMM-YYYY')}`);
     drop.items.forEach((it) => {
-      const packs = it.packCount !== null && it.packCount !== undefined ? `, ${fmt(it.packCount)} ${packWord}` : '';
+      const count = plannedPacks(it);
+      const packs = count != null ? `, ${fmt(count)} ${packWord}` : '';
       lines.push(`${it.itemName}: ${fmt(it.quantity)} ${unitWord}${packs}`);
     });
     const t = dropTotals(drop);
     grandQty += t.qty;
-    grandPacks += t.packs;
+    grandPacks = addPacks(grandPacks, t.packs);
     grandWeight += t.weight;
-    lines.push(`Total ${packWord}: ${fmt(t.packs)}`);
+    if (t.packs != null) lines.push(`Total ${packWord}: ${fmt(t.packs)}`);
     lines.push(`Total weight: ${fmt(t.weight)} KG`);
   });
   if (drops.length > 1) {
     lines.push('');
-    lines.push(`*Grand Total: ${fmt(grandQty)} ${unitWord}, ${fmt(grandPacks)} ${packWord}, ${fmt(grandWeight)} KG*`);
+    lines.push(`*Grand Total: ${fmt(grandQty)} ${unitWord}${grandPacks == null ? '' : ', ' + fmt(grandPacks) + ' ' + packWord}, ${fmt(grandWeight)} KG*`);
   }
   return lines.join('\n');
 }

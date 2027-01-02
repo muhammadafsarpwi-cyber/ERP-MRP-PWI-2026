@@ -88,7 +88,7 @@ const TopCustomersCard: React.FC<{ summary: DashboardSummary }> = ({ summary }) 
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {ranked.map((c, idx) => {
-            const parts = mode === 'invoiced' ? null : qtyParts(c.value, mode);
+            const parts = mode === 'invoiced' ? null : qtyParts(c.value, mode, c.dispatchedQty.packs[mode]);
             return (
               <div key={c.customerId}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>

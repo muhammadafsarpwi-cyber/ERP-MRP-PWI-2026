@@ -1,4 +1,4 @@
-import { resolvePackConfig } from '../../pages/sales/orderCommandFilters.util';
+import { addPacks, formatQuantity, packCount } from './salesPackaging';
 import type { DeliveryRec, DivisionKey, OrderRec } from './salesMarketingData';
 
 type Division = Exclude<DivisionKey, 'ALL'>;
@@ -14,7 +14,7 @@ export interface SalesLine {
   code: string;
   baseUnit: string;
   unitId: string;
-  packSize: number;
+  packSize: number | null;
   qty: number;
   shipped: number;
   soc: string;
@@ -28,7 +28,7 @@ export interface SellingItem {
   dispatched: number;
   pending: number;
   stock: number | null;
-  packSize: number;
+  packSize: number | null;
 }
 
 function readyStock(line: SalesLine, division: Division, stock?: StockSnapshot) {
@@ -48,7 +48,7 @@ export function buildReadiness(orders: OrderRec[], deliveries: DeliveryRec[], st
   const items = new Map<string, SellingItem>();
   const shipped = new Map<string, number>();
   const byNumber = new Map(orders.map(o => [o.number, o.id]));
-  const results = new Map<string, { dispatched: number; readiness: Readiness }>();
+  const results = new Map<string, { dispatched: number; sentPacks: number | null; pendingPacks: number | null; readiness: Readiness }>();
   const remaining = new Map<string, number>();
 
   function itemFor(line: SalesLine, division: Division) {
@@ -95,6 +95,8 @@ export function buildReadiness(orders: OrderRec[], deliveries: DeliveryRec[], st
       }
     }
     let dispatched = 0;
+    let sentPacks: number | null = 0;
+    let pendingPacks: number | null = 0;
     let covered = 0;
     let unknown = false;
     for (const line of grouped.values()) {
@@ -102,6 +104,8 @@ export function buildReadiness(orders: OrderRec[], deliveries: DeliveryRec[], st
       const sent = Math.min(line.qty, Math.max(line.shipped, shipped.get(order.id + ':' + line.id) ?? 0));
       dispatched += sent;
       const pending = line.qty - sent;
+      if (sent > 0) sentPacks = addPacks(sentPacks, packCount(sent, line.packSize));
+      if (pending > 0) pendingPacks = addPacks(pendingPacks, packCount(pending, line.packSize));
       if (!line.id) {
         if (pending > 0) unknown = true;
         continue;
@@ -122,7 +126,7 @@ export function buildReadiness(orders: OrderRec[], deliveries: DeliveryRec[], st
     const due = order.qty - dispatched;
     const readiness = due < 0.001 ? 'No balance' : unknown ? 'Unavailable'
       : covered + 1e-8 >= due ? 'Ready in FG' : covered > 0 ? 'Partial FG' : 'Short in FG';
-    results.set(order.id, { dispatched, readiness });
+    results.set(order.id, { dispatched, sentPacks, pendingPacks, readiness });
   }
   return { results, items: Array.from(items.values()) };
 }
@@ -131,12 +135,12 @@ export const rankItems = (items: SellingItem[], division: Division, by: Ranking)
   items.filter(item => item.division === division && item[by] > 0)
     .sort((a, b) => b[by] - a[by] || a.code.localeCompare(b.code)).slice(0, 8);
 
-const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 export function volume(item: SellingItem, qty: number | null) {
-  if (qty === null) return 'Unavailable';
-  const unit = item.division === 'CCD' ? 'M' : 'GRS';
-  const pack = resolvePackConfig(unit, item.division, item.packSize);
-  return `${decimal.format(qty)} ${unit} / ${decimal.format(qty / pack.defaultPackSize)} ${pack.packUnitLabel}`;
+  return qty === null ? 'Unavailable' : formatQuantity(qty, item.division, packCount(qty, item.packSize));
+}
+
+export function itemLabel(item: SellingItem) {
+  return item.division === 'CCD' && item.packSize ? item.code + ' · ' + item.packSize + ' M/coil' : item.code;
 }
 
 export function coverage(item: SellingItem) {

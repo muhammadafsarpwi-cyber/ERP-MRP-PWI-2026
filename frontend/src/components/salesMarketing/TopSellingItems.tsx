@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Card, Progress, Segmented, Table, theme, type TableColumnsType } from 'antd';
-import { coverage, rankItems, volume, type Ranking, type SellingItem } from './fgReadiness';
+import { coverage, itemLabel, rankItems, volume, type Ranking, type SellingItem } from './fgReadiness';
 import type { DashboardSummary } from './salesMarketingData';
 
 interface Props {
@@ -32,7 +32,7 @@ export default function TopSellingItems({ summary, ranking, onRank }: Props) {
           <span style={{ color: token.colorTextSecondary }}>{index + 1}</span>
           <div>
             <div style={{ fontWeight: 600 }}>{item.name}</div>
-            <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>{item.code}</div>
+            <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>{itemLabel(item)}</div>
           </div>
         </div>
       ),

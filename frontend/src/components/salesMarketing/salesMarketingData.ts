@@ -6,7 +6,8 @@
 
 import dayjs, { type Dayjs } from 'dayjs';
 import { buildReadiness, type Readiness, type SalesLine, type SellingItem, type StockSnapshot } from './fgReadiness';
-import { resolvePackConfig } from '../../pages/sales/orderCommandFilters.util';
+import { addPacks, formatQuantity, packCount, sellingPackSize } from './salesPackaging';
+export { qtyParts } from './salesPackaging';
 
 // ===================== FILTERS =====================
 
@@ -123,10 +124,6 @@ export const divisionCodeOf = (division: any): DivisionCode => {
 
 export const unitOfDivision = (code: DivisionCode): 'GRS' | 'M' => (code === 'CCD' ? 'M' : 'GRS');
 
-export const packOfDivision = (code: DivisionCode): { label: string; size: number } => {
-  const cfg = resolvePackConfig(unitOfDivision(code), code);
-  return { label: cfg.packUnitLabel || (code === 'CCD' ? 'Coils' : 'CTN'), size: cfg.defaultPackSize || 1 };
-};
 
 const customerNameOf = (row: any): string =>
   String(row?.customer?.companyName || row?.customer?.name || row?.customerName || 'Unknown Customer').trim();
@@ -139,7 +136,7 @@ export const lineQty = (line: any, code: DivisionCode): number => {
   const unit = unitOfDivision(code);
   if (!uom) return num(line?.quantity);
   if (unit === 'M' && ['M', 'MTR', 'MTRS', 'METER', 'METERS', 'METRE', 'METRES'].includes(uom)) return num(line?.quantity);
-  if (code === 'SPI' && ['PCS', 'PC', 'PIECES'].includes(uom)) return num(line?.quantity) / 144;
+  if (code === 'SPI' && ['PCS', 'PC', 'PIECE', 'PIECES'].includes(uom)) return num(line?.quantity) / 144;
   if (unit === 'GRS' && ['GRS', 'GROSS'].includes(uom)) return num(line?.quantity);
   return 0;
 };
@@ -147,13 +144,26 @@ export const lineQty = (line: any, code: DivisionCode): number => {
 export interface QtyByDivision {
   SPI: number; // GRS
   CCD: number; // M
+  packs: { SPI: number | null; CCD: number | null };
 }
 
-export const emptyQty = (): QtyByDivision => ({ SPI: 0, CCD: 0 });
+export const emptyQty = (): QtyByDivision => ({ SPI: 0, CCD: 0, packs: { SPI: 0, CCD: 0 } });
 
-export const addQty = (target: QtyByDivision, code: DivisionCode, qty: number) => {
-  if (code === 'SPI' || code === 'CCD') target[code] += qty;
-};
+export function addQty(target: QtyByDivision, code: DivisionCode, qty: number, packs: number | null) {
+  if (code === 'OTHER' || !qty) return;
+  target[code] += qty;
+  target.packs[code] = addPacks(target.packs[code], packs);
+}
+
+export function mergeQty(target: QtyByDivision, source: QtyByDivision) {
+  addQty(target, 'SPI', source.SPI, source.packs.SPI);
+  addQty(target, 'CCD', source.CCD, source.packs.CCD);
+}
+
+export function recordPacks(row: OrderRec | DeliveryRec) {
+  if (!row.lines?.length) return row.qty ? null : 0;
+  return row.lines.reduce<number | null>((sum, line) => line.qty ? addPacks(sum, packCount(line.qty, line.packSize)) : sum, 0);
+}
 
 // ===================== NORMALISED RECORDS =====================
 
@@ -163,7 +173,7 @@ const salesLine = (line: any, division: DivisionCode): SalesLine => ({
   name: String(line.item?.name || line.itemName || line.description || 'Unnamed item').trim(),
   baseUnit: String(line.item?.baseUom?.code || ''),
   unitId: String(line.item?.baseUomId || line.item?.baseUom?.id || ''),
-  packSize: num(line.packagingSize || line.item?.packagingSize),
+  packSize: sellingPackSize(division, line.item),
   qty: lineQty(line, division),
   shipped: lineQty({ ...line, quantity: line.shippedQuantity }, division),
   soc: String(line.socNumber || '').trim(),
@@ -240,7 +250,7 @@ export const normaliseDeliveries = (rows: any[]): DeliveryRec[] =>
   rows
     .filter((r) => POSTED_DELIVERY.has(String(r?.status || '').toLowerCase()))
     .map((r) => {
-      const division = divisionCodeOf(r?.salesOrder?.division);
+      const division = divisionCodeOf(r?.salesOrder?.division ?? r);
       const lines: any[] = Array.isArray(r?.lines) ? r.lines : [];
       return {
         id: String(r.id),
@@ -325,6 +335,9 @@ export interface OrderBalanceRec {
   customerName: string;
   division: DivisionCode;
   value: number;
+  orderedPacks: number | null;
+  dispatchedPacks: number | null;
+  balancePacks: number | null;
   orderedQty: number;
   dispatchedQty: number;
   balanceQty: number;
@@ -412,9 +425,9 @@ export function buildSummary(
   const invoices = invoicesAll.filter((i) => inRange(i.date, period.start, period.end));
 
   const orderQty = emptyQty();
-  orders.forEach((o) => addQty(orderQty, o.division, o.qty));
+  orders.forEach((o) => addQty(orderQty, o.division, o.qty, recordPacks(o)));
   const dispatchedQty = emptyQty();
-  deliveries.forEach((d) => addQty(dispatchedQty, d.division, d.qty));
+  deliveries.forEach((d) => addQty(dispatchedQty, d.division, d.qty, recordPacks(d)));
 
   const orderValue = orders.reduce((s, o) => s + o.value, 0);
   const previousOrderValue = prevOrders.reduce((s, o) => s + o.value, 0);
@@ -448,11 +461,11 @@ export function buildSummary(
     const dispatched = deliveries.filter((d) => d.date === date).reduce((s, d) => s + d.value, 0);
     const dayInv = invoices.filter((inv) => inv.date === date);
     const currentQty = emptyQty();
-    orders.filter((o) => o.date === date).forEach((o) => addQty(currentQty, o.division, o.qty));
+    orders.filter((o) => o.date === date).forEach((o) => addQty(currentQty, o.division, o.qty, recordPacks(o)));
     const previousQty = emptyQty();
-    prevOrders.filter((o) => o.date === prevDate).forEach((o) => addQty(previousQty, o.division, o.qty));
+    prevOrders.filter((o) => o.date === prevDate).forEach((o) => addQty(previousQty, o.division, o.qty, recordPacks(o)));
     const dayDispatchedQty = emptyQty();
-    deliveries.filter((d) => d.date === date).forEach((d) => addQty(dayDispatchedQty, d.division, d.qty));
+    deliveries.filter((d) => d.date === date).forEach((d) => addQty(dayDispatchedQty, d.division, d.qty, recordPacks(d)));
     cumOrder += current;
     cumDispatch += dispatched;
     cumInvoiced += dayInv.reduce((s, inv) => s + inv.total, 0);
@@ -509,7 +522,7 @@ export function buildSummary(
   deliveries.forEach((d) => {
     const c = touch(d.customerId, d.customerName);
     c.dispatchedValue += d.value;
-    addQty(c.dispatchedQty, d.division, d.qty);
+    addQty(c.dispatchedQty, d.division, d.qty, recordPacks(d));
   });
   invoices.forEach((i) => {
     const c = touch(i.customerId, i.customerName);
@@ -539,8 +552,10 @@ export function buildSummary(
       const allocation = fg.results.get(o.id);
       const dispatched = allocation?.dispatched ?? Math.max(o.shippedQty, deliveredByOrder.get(o.id) || 0);
       const balance = Math.max(0, o.qty - dispatched);
-      addQty(fulfilledQty, o.division, Math.min(o.qty, dispatched));
-      addQty(balanceQty, o.division, balance);
+      const dispatchedPacks = allocation?.sentPacks ?? null;
+      const balancePacks = allocation?.pendingPacks ?? null;
+      addQty(fulfilledQty, o.division, Math.min(o.qty, dispatched), dispatchedPacks);
+      addQty(balanceQty, o.division, balance, balancePacks);
       const completed = o.qty > 0 ? balance < 0.001 : CLOSED_ORDER.has(o.status.toLowerCase());
       return {
         id: o.id,
@@ -551,6 +566,7 @@ export function buildSummary(
         customerName: o.customerName,
         division: o.division,
         value: o.value,
+        orderedPacks: recordPacks(o), dispatchedPacks, balancePacks,
         orderedQty: o.qty,
         readiness: completed ? 'No balance' : allocation?.readiness ?? 'Unavailable',
         dispatchedQty: dispatched,
@@ -615,34 +631,12 @@ export const formatInt = (n: number): string => (Number(n) || 0).toLocaleString(
 export const formatPct = (n: number | null | undefined, digits = 1): string =>
   n === null || n === undefined || !Number.isFinite(n) ? '—' : `${n.toFixed(digits)}%`;
 
-/** "1,250 GRS / 125 CTN" for Spoke, "8,000 M / 32 Coils" for Control Cable; both joined for All Divisions. */
-export const formatDivisionQty = (qty: QtyByDivision, divisionKey: DivisionKey): string => {
-  const parts: string[] = [];
-  const codes: ('SPI' | 'CCD')[] = divisionKey === 'ALL' ? ['SPI', 'CCD'] : [divisionKey];
-  codes.forEach((code) => {
-    const q = qty[code];
-    if (divisionKey === 'ALL' && Math.round(q) === 0) return;
-    const pack = packOfDivision(code);
-    parts.push(`${formatInt(q)} ${unitOfDivision(code)} / ${formatInt(q / pack.size)} ${pack.label}`);
-  });
-  return parts.length ? parts.join(' · ') : '0';
-};
-
-/** Divisions whose quantities a card shows: both for All Divisions, else the active one. */
 export const divisionsOf = (divisionKey: DivisionKey): ('SPI' | 'CCD')[] => (divisionKey === 'ALL' ? ['SPI', 'CCD'] : [divisionKey]);
 
-/** "1,250 GRS" / "8,000 M" with the pack count, e.g. "125 CTN" / "32 Coils". */
-export const qtyParts = (qty: number, code: 'SPI' | 'CCD'): { qty: string; unit: string; pack: string } => {
-  const pack = packOfDivision(code);
-  return { qty: formatInt(qty), unit: unitOfDivision(code), pack: `${formatInt(qty / pack.size)} ${pack.label}` };
-};
+export const formatDivisionQty = (qty: QtyByDivision, divisionKey: DivisionKey): string =>
+  divisionsOf(divisionKey)
+    .filter(code => divisionKey !== 'ALL' || qty[code] !== 0)
+    .map(code => formatQuantity(qty[code], code, qty.packs[code]))
+    .join(' · ') || '0';
 
-/** Ticker quantity: GRS for Spoke, M for Control Cable. */
-export const formatTickerQty = (qty: QtyByDivision, divisionKey: DivisionKey): string => {
-  if (divisionKey === 'SPI') return `${formatInt(qty.SPI)} GRS`;
-  if (divisionKey === 'CCD') return `${formatInt(qty.CCD)} M`;
-  const parts: string[] = [];
-  if (Math.round(qty.SPI) !== 0) parts.push(`${formatInt(qty.SPI)} GRS`);
-  if (Math.round(qty.CCD) !== 0) parts.push(`${formatInt(qty.CCD)} M`);
-  return parts.length ? parts.join(' · ') : '0';
-};
+export const formatTickerQty = formatDivisionQty;

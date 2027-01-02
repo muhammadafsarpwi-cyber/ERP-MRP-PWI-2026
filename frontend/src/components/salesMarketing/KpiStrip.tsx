@@ -70,7 +70,7 @@ const BigNumber: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
 /**
  * Physical quantity headline: one line per division, e.g. "1,720 GRS / 172 CTN"
- * and "692,980 M / 2,772 Coils". GRS and M are never added together.
+ * and "1,000 M / 2 Coils". GRS and M are never added together.
  */
 const QtyHeadline: React.FC<{ qty: QtyByDivision; divisionKey: DashboardSummary['divisionKey']; accent?: string }> = ({
   qty,
@@ -83,12 +83,12 @@ const QtyHeadline: React.FC<{ qty: QtyByDivision; divisionKey: DashboardSummary[
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
       {codes.map((code) => {
-        const p = qtyParts(qty[code], code);
+        const p = qtyParts(qty[code], code, qty.packs[code]);
         return (
           <div key={code} style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums' }}>
             <span style={{ fontSize: big, fontWeight: 700, lineHeight: 1.15, color: accent }}>{p.qty}</span>
             <span style={{ fontSize: token.fontSize, fontWeight: 700, color: accent }}>{p.unit}</span>
-            <span style={{ fontSize: token.fontSizeSM, fontWeight: 600, opacity: 0.8 }}>/ {p.pack}</span>
+            {p.pack && <span style={{ fontSize: token.fontSizeSM, fontWeight: 600, opacity: 0.8 }}>/ {p.pack}</span>}
           </div>
         );
       })}
@@ -166,7 +166,7 @@ const KpiStrip: React.FC<{ summary: DashboardSummary }> = ({ summary }) => {
   const { token } = theme.useToken();
   const growth = summary.orderGrowthPct;
   const codes = divisionsOf(summary.divisionKey);
-  const hasBalance = codes.some((c) => Math.round(summary.balanceQty[c]) > 0);
+  const hasBalance = codes.some((c) => summary.balanceQty[c] > 0);
   return (
     <Row gutter={[16, 16]}>
       <Col xs={24} sm={12} xl={6}>

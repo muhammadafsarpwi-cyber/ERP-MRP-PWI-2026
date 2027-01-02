@@ -7,6 +7,7 @@
  * Reads GET /sales/deliveries, GET /sales/orders and /sales/delivery-plans.
  * ──────────────────────────────────────────────────────────────────────────── */
 
+import { packCount, sellingPackSize } from './salesPackaging';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { App as AntApp, Button, DatePicker, Empty, Modal, Popconfirm, Space, Spin, Table, Tag, Tooltip, theme } from 'antd';
 import type { GlobalToken } from 'antd';
@@ -23,6 +24,8 @@ import {
 import dayjs, { type Dayjs } from 'dayjs';
 import {
   addQty,
+  mergeQty,
+  recordPacks,
   divisionCodeOf,
   emptyQty,
   formatInt,
@@ -43,6 +46,7 @@ import {
   copyText,
   deliveryPlanApi,
   dropTotals,
+  plannedPacks,
   ordinal,
   packWordOf,
   whatsAppUrl,
@@ -91,7 +95,8 @@ const toScheduled = (r: any): ScheduledOrder | null => {
   const openQty = emptyQty();
   items.forEach((it) => {
     const open = Math.max(0, (Number(it?.quantity) || 0) - (Number(it?.shippedQuantity) || 0));
-    addQty(openQty, division, lineQty({ ...it, quantity: open }, division));
+    const qty = lineQty({ ...it, quantity: open }, division);
+    addQty(openQty, division, qty, packCount(qty, sellingPackSize(division, it.item)));
   });
   return {
     id: String(r.id),
@@ -250,14 +255,16 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
       const dayScheduled = scheduled.filter((x) => x.date === date);
       const dayPlanned = plannedDrops.filter((x) => x.drop.deliveryDate === date);
       const dispatchedQty = emptyQty();
-      dayDeliveries.forEach((x) => addQty(dispatchedQty, x.division, x.qty));
+      dayDeliveries.forEach((x) => addQty(dispatchedQty, x.division, x.qty, recordPacks(x)));
       const scheduledQty = emptyQty();
       dayScheduled.forEach((x) => {
-        scheduledQty.SPI += x.openQty.SPI;
-        scheduledQty.CCD += x.openQty.CCD;
+        mergeQty(scheduledQty, x.openQty);
       });
       const plannedQty = emptyQty();
-      dayPlanned.forEach((x) => addQty(plannedQty, x.plan.divisionCode, dropTotals(x.drop).qty));
+      dayPlanned.forEach(({ plan, drop }) => {
+        const totals = dropTotals(drop);
+        addQty(plannedQty, plan.divisionCode, totals.qty, totals.packs);
+      });
       return {
         date,
         inMonth: d.month() === month.month(),
@@ -276,7 +283,7 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
 
   const monthTotals = useMemo(() => {
     const q = emptyQty();
-    deliveries.forEach((d) => addQty(q, d.division, d.qty));
+    deliveries.forEach((d) => addQty(q, d.division, d.qty, recordPacks(d)));
     return { count: deliveries.length, qty: q, scheduled: scheduled.length, planned: plannedDrops.length };
   }, [deliveries, scheduled, plannedDrops]);
 
@@ -540,7 +547,7 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
                           columns={[
                             { title: 'Item', dataIndex: 'itemName' },
                             { title: `Quantity (${unit})`, align: 'right', render: (_: unknown, r: any) => formatInt(r.quantity) },
-                            { title: packWord, align: 'right', render: (_: unknown, r: any) => (r.packCount ?? '—') },
+                            { title: packWord, align: 'right', render: (_: unknown, r: any) => (plannedPacks(r)?.toLocaleString('en-US', { maximumFractionDigits: 4 }) ?? '—') },
                             {
                               title: 'Weight (KG)',
                               align: 'right',
@@ -556,7 +563,7 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
                                 <strong>{formatInt(t.qty)}</strong>
                               </Table.Summary.Cell>
                               <Table.Summary.Cell index={2} align="right">
-                                <strong>{t.packs.toLocaleString('en-US', { maximumFractionDigits: 2 })}</strong>
+                                <strong>{t.packs?.toLocaleString('en-US', { maximumFractionDigits: 4 }) ?? '—'}</strong>
                               </Table.Summary.Cell>
                               <Table.Summary.Cell index={3} align="right">
                                 <strong>{t.weight.toLocaleString('en-US', { maximumFractionDigits: 2 })}</strong>
@@ -588,7 +595,7 @@ const DispatchScheduleCalendar: React.FC<Props> = ({ filters, initialMonth, holi
                       align: 'right',
                       render: (_: unknown, r: DeliveryRec) => {
                         const q = emptyQty();
-                        addQty(q, r.division, r.qty);
+                        addQty(q, r.division, r.qty, recordPacks(r));
                         return formatTickerQty(q, r.division === 'OTHER' ? division : r.division);
                       },
                     },

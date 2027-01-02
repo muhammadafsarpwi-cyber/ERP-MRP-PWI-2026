@@ -910,11 +910,12 @@ export class SalesDeliveryService implements OnModuleInit {
     itemSalesUom?: string | null;
     itemBaseUom?: string | null;
     soItemUom?: string | null;
+    packagingType?: string | null;
     rawPackagingUnit?: string | null;
     rawPackagingSize?: number | string | null;
-    itemName?: string | null;
+    itemCode?: string | null;
     division?: { divisionCode?: string; name?: string } | null;
-  }): { uomCode: string; packagingUnit: string; packagingSize: number } {
+  }): { uomCode: string; packagingUnit: string; packagingSize: number | null } {
     const divDefaultUom = this.resolveDivisionDefaultUom(opts.division);
     const lineUom = this.normalizeSalesUomCode(opts.lineUomCode);
     const itemUom = this.normalizeSalesUomCode(opts.itemSalesUom) || this.normalizeSalesUomCode(opts.itemBaseUom);
@@ -951,28 +952,24 @@ export class SalesDeliveryService implements OnModuleInit {
       packagingUnit = (!rawPkgUnit || /^(ctn|carton|cartons)$/i.test(rawPkgUnit)) ? 'CTN' : rawPkgUnit;
     }
 
-    let packagingSize = Number(opts.rawPackagingSize || 0);
-    if (!Number.isFinite(packagingSize) || packagingSize <= 0) {
-      if (isMeter) {
-        const lowerName = String(opts.itemName || '').toLowerCase();
-        if (lowerName.includes('5 mm') || lowerName.includes('6 mm')) packagingSize = 500;
-        else packagingSize = 250;
-      } else if (uomCode === 'GRS') {
-        packagingSize = 10;
-      } else {
-        packagingSize = 1;
-      }
+    const size = Number(opts.rawPackagingSize);
+    const valid = Number.isFinite(size) && size > 0;
+    // The master stores rounded gross per carton for the three 1,520-piece products.
+    const special = /^SPI-FG-SPK-01[123]$/i.test(opts.itemCode ?? '');
+    let packagingSize: number | null = valid ? size : null;
+    if (isMeter && ((rawPkgUnit && !/^coils?$/i.test(rawPkgUnit)) ||
+        (opts.packagingType && !/^coil$/i.test(opts.packagingType)))) packagingSize = null;
+    if (valid && (uomCode === 'GRS' || uomCode === 'PCS') && (divDefaultUom === 'GRS' || special)) {
+      const pieces = special ? 1520 : size === 10 ? 1440 : null;
+      packagingSize = pieces && /^(ctn|cartons?)$/i.test(rawPkgUnit)
+        ? (uomCode === 'PCS' ? pieces : pieces / 144) : null;
     }
-
     return { uomCode, packagingUnit, packagingSize };
   }
 
-  private calcPackagesCount(qty: number, packagingSize: number, uomCode: string): number {
-    const cleanQty = Number(qty) || 0;
-    if (cleanQty <= 0) return 0;
-    if (packagingSize > 1) return Math.round((cleanQty / packagingSize) * 100) / 100;
-    if (uomCode === 'GRS') return Math.round((cleanQty / 10) * 100) / 100;
-    return Math.round(cleanQty * 100) / 100;
+  private calcPackagesCount(qty: number, packagingSize: number | null): number | null {
+    if (!qty) return 0;
+    return packagingSize == null ? null : qty / packagingSize;
   }
 
   private formatDispatchOrdinal(n: number): string {
@@ -1054,8 +1051,9 @@ export class SalesDeliveryService implements OnModuleInit {
             item_id: oi.itemId || oi.item?.id || null,
             order_qty: Number(oi.quantity || 0),
             uom_code: oi.uom?.code || null,
-            packaging_size: oi.item?.packagingSize ?? oi.packagingSize ?? null,
-            packaging_unit: oi.item?.packagingUnit ?? oi.packagingUnit ?? null,
+            packaging_type: oi.item?.packagingType,
+            packaging_size: oi.item?.packagingSize ?? null,
+            packaging_unit: oi.item?.packagingUnit ?? null,
             item_code: oi.item?.itemCode || oi.itemCode || null,
             item_name: oi.item?.name || oi.description || null,
             base_uom_code: oi.item?.baseUom?.code || null,
@@ -1118,7 +1116,7 @@ export class SalesDeliveryService implements OnModuleInit {
                     d.division_code, d.name AS division_name,
                     soi.item_id, soi.quantity as order_qty,
                     u.code AS uom_code,
-                    i.packaging_size, i.packaging_unit, i.item_code, i.name as item_name,
+                    i.packaging_size, i.packaging_unit, i.packaging_type, i.item_code, i.name as item_name,
                     bu.code AS base_uom_code, su.code AS sales_uom_code
              FROM erp_sales.sales_orders so
              JOIN erp_sales.sales_order_items soi ON soi.sales_order_id = so.id
@@ -1360,14 +1358,15 @@ export class SalesDeliveryService implements OnModuleInit {
           itemSalesUom: l.item?.salesUom?.code,
           itemBaseUom: l.item?.baseUom?.code || matchedSoi?.sales_uom_code || matchedSoi?.base_uom_code,
           soItemUom: matchedSoi?.uom_code,
-          rawPackagingUnit: l.item?.packagingUnit || matchedSoi?.packaging_unit || l.packagingUnit,
-          rawPackagingSize: l.item?.packagingSize || matchedSoi?.packaging_size || l.packagingSize,
-          itemName,
+          rawPackagingUnit: l.item ? l.item.packagingUnit : matchedSoi?.packaging_unit,
+          packagingType: l.item ? l.item.packagingType : matchedSoi?.packaging_type,
+          rawPackagingSize: l.item ? l.item.packagingSize : matchedSoi?.packaging_size,
+          itemCode: l.item?.itemCode || matchedSoi?.item_code,
           division: effectiveDiv,
         });
 
         const qty = Number(l.quantity) || 0;
-        const ctn = this.calcPackagesCount(qty, pSize, uomCode);
+        const ctn = this.calcPackagesCount(qty, pSize);
         const rawWpm = l.item?.weightPerMeter != null ? Number(l.item.weightPerMeter) : null;
         const finWpm = l.item?.finishedWeightPerMeter != null ? Number(l.item.finishedWeightPerMeter) : null;
         const isMeter = uomCode === 'M';
@@ -1378,7 +1377,7 @@ export class SalesDeliveryService implements OnModuleInit {
 
         const socSeq = getSocSequence(lineSoc);
         const lineOrderQty = matchedSoi ? round2(Number(matchedSoi.order_qty || 0)) : null;
-        const lineOrderCtn = lineOrderQty != null ? this.calcPackagesCount(lineOrderQty, pSize, uomCode) : null;
+        const lineOrderCtn = lineOrderQty != null ? this.calcPackagesCount(lineOrderQty, pSize) : null;
 
         let previousQty = 0;
         let cumulativeQty = isCancelledDelivery ? 0 : qty;
@@ -1389,10 +1388,10 @@ export class SalesDeliveryService implements OnModuleInit {
             ? previousQty
             : round2(socSeq.cumulativeByItem.get(timelineItemKey) ?? (previousQty + qty));
         }
-        const previousCtn = this.calcPackagesCount(previousQty, pSize, uomCode);
-        const cumulativeCtn = this.calcPackagesCount(cumulativeQty, pSize, uomCode);
+        const previousCtn = this.calcPackagesCount(previousQty, pSize);
+        const cumulativeCtn = this.calcPackagesCount(cumulativeQty, pSize);
         const lineBalanceAfter = lineOrderQty != null ? Math.max(0, round2(lineOrderQty - cumulativeQty)) : null;
-        const lineBalanceCtnAfter = lineOrderCtn != null ? Math.max(0, round2(lineOrderCtn - cumulativeCtn)) : null;
+        const lineBalanceCtnAfter = lineOrderCtn != null && cumulativeCtn != null ? Math.max(0, round2(lineOrderCtn - cumulativeCtn)) : null;
         const lineIsFinal = lineOrderQty != null && lineOrderQty > 0 && lineBalanceAfter != null && lineBalanceAfter <= 0.001;
         const lineCompletionPct = lineOrderQty != null && lineOrderQty > 0
           ? Math.min(100, Math.round((cumulativeQty / lineOrderQty) * 100))
@@ -1403,8 +1402,9 @@ export class SalesDeliveryService implements OnModuleInit {
           id: l.item.id,
           itemCode: l.item.itemCode,
           name: l.item.name,
-          packagingSize: l.item.packagingSize ?? matchedSoi?.packaging_size ?? pSize,
-          packagingUnit,
+          packagingSize: l.item.packagingSize ?? null,
+          packagingUnit: l.item.packagingUnit,
+          packagingType: l.item.packagingType,
           weightPerMeter: l.item.weightPerMeter ?? null,
           finishedWeightPerMeter: l.item.finishedWeightPerMeter ?? null,
           baseUom: l.item.baseUom ? { id: l.item.baseUom.id, code: l.item.baseUom.code } : undefined,
@@ -1418,6 +1418,7 @@ export class SalesDeliveryService implements OnModuleInit {
           packagingSize: pSize,
           packagingUnit,
           cartons: ctn,
+          equivalentCoils: uomCode === 'M' ? ctn : null,
           itemCode: l.item?.itemCode || l.itemCode || matchedSoi?.item_code,
           itemName,
           uomCode,
@@ -1430,13 +1431,13 @@ export class SalesDeliveryService implements OnModuleInit {
             totalSocDispatches: socSeq.totalSocDispatches,
           } : {}),
           orderQuantity: lineOrderQty ?? 0,
-          orderCartons: lineOrderCtn ?? 0,
+          orderCartons: lineOrderCtn,
           previousDispatchedQuantity: previousQty,
           previousDispatchedCartons: previousCtn,
           cumulativeDispatchedQuantity: cumulativeQty,
           cumulativeDispatchedCartons: cumulativeCtn,
           balanceQuantity: lineBalanceAfter ?? 0,
-          balanceCartons: lineBalanceCtnAfter ?? 0,
+          balanceCartons: lineBalanceCtnAfter,
           completionPercent: lineCompletionPct,
           isFinalDispatch: lineIsFinal,
         };
@@ -1446,10 +1447,12 @@ export class SalesDeliveryService implements OnModuleInit {
         new Set([sd.salesOrder?.orderNumber, ...lines.map((l: any) => l.socNumber)].filter(Boolean) as string[]),
       );
 
+      const addPacks = (a: number | null, b: number | null) => a == null || b == null ? null : a + b;
+      const sumPacks = (values: (number | null)[]) => values.reduce<number | null>(addPacks, 0);
       const salesOrdersSummary = delSocs.map((soc: string) => {
         const thisLines = lines.filter((l: any) => l.socNumber === soc);
         const thisDispQty = thisLines.reduce((sum: number, l: any) => sum + (Number(l.quantity) || 0), 0);
-        const thisDispCtn = thisLines.reduce((sum: number, l: any) => sum + (Number(l.cartons) || 0), 0);
+        const thisDispCtn = sumPacks(thisLines.map((l: any) => l.cartons));
         const primarySocUom = thisLines[0]?.uomCode || this.resolveDivisionDefaultUom(headerDivision) || 'GRS';
         const primarySocPkgUnit = thisLines[0]?.packagingUnit || (primarySocUom === 'M' || primarySocUom === 'KG' ? 'Coils' : 'CTN');
 
@@ -1457,25 +1460,26 @@ export class SalesDeliveryService implements OnModuleInit {
         const socSeq = getSocSequence(soc);
 
         let orderQty = 0;
-        let orderCtn = 0;
+        let orderCtn: number | null = 0;
         let previousQty = 0;
-        let previousCtn = 0;
+        let previousCtn: number | null = 0;
         let cumulativeQty = 0;
-        let cumulativeCtn = 0;
+        let cumulativeCtn: number | null = 0;
 
         for (const soi of soItems) {
           const { uomCode: soiUom, packagingSize: pSize } = this.resolvePackagingMeta({
             soItemUom: soi.uom_code,
             itemBaseUom: soi.base_uom_code,
             itemSalesUom: soi.sales_uom_code,
+            packagingType: soi.packaging_type,
             rawPackagingSize: soi.packaging_size,
             rawPackagingUnit: soi.packaging_unit,
-            itemName: soi.item_name,
+            itemCode: soi.item_code,
             division: headerDivision || { divisionCode: soi.division_code, name: soi.division_name },
           });
           const oQty = Number(soi.order_qty) || 0;
           orderQty += oQty;
-          orderCtn += this.calcPackagesCount(oQty, pSize, soiUom);
+          orderCtn = addPacks(orderCtn, this.calcPackagesCount(oQty, pSize));
 
           const soiKey = soi.item_id || (soi.item_code ? `CODE:${String(soi.item_code).toUpperCase()}` : '');
           const pItemQty = (soiKey ? socSeq?.previousByItem.get(soiKey) : 0) || 0;
@@ -1483,9 +1487,9 @@ export class SalesDeliveryService implements OnModuleInit {
             ? pItemQty
             : ((soiKey ? socSeq?.cumulativeByItem.get(soiKey) : undefined) ?? pItemQty);
           previousQty += pItemQty;
-          previousCtn += this.calcPackagesCount(pItemQty, pSize, soiUom);
+          previousCtn = addPacks(previousCtn, this.calcPackagesCount(pItemQty, pSize));
           cumulativeQty += cItemQty;
-          cumulativeCtn += this.calcPackagesCount(cItemQty, pSize, soiUom);
+          cumulativeCtn = addPacks(cumulativeCtn, this.calcPackagesCount(cItemQty, pSize));
         }
 
         // Handle direct delivery / SOC without matching item IDs gracefully
@@ -1497,7 +1501,7 @@ export class SalesDeliveryService implements OnModuleInit {
         }
 
         const balAfter = orderQty > 0 ? Math.max(0, round2(orderQty - cumulativeQty)) : 0;
-        const balCtnAfter = orderCtn > 0 ? Math.max(0, round2(orderCtn - cumulativeCtn)) : 0;
+        const balCtnAfter = orderCtn == null || cumulativeCtn == null ? null : Math.max(0, orderCtn - cumulativeCtn);
         const pct = orderQty > 0 ? Math.min(100, Math.round((cumulativeQty / orderQty) * 100)) : 100;
         const dispatchOrdinal = socSeq?.dispatchOrdinal || 1;
         const totalSocDispatches = socSeq?.totalSocDispatches || 1;
@@ -1514,15 +1518,15 @@ export class SalesDeliveryService implements OnModuleInit {
           totalSocDispatches,
           isFinalDispatch: completed,
           previousQuantity: round2(previousQty),
-          previousCartons: round2(previousCtn),
+          previousCartons: previousCtn,
           previousDispatchedQuantity: round2(previousQty),
-          previousDispatchedCartons: round2(previousCtn),
+          previousDispatchedCartons: previousCtn,
           thisDeliveryQuantity: round2(thisDispQty),
-          thisDeliveryCartons: round2(thisDispCtn),
+          thisDeliveryCartons: thisDispCtn,
           totalOrderQuantity: round2(orderQty),
-          totalOrderCartons: round2(orderCtn),
+          totalOrderCartons: orderCtn,
           totalShippedQuantity: round2(cumulativeQty),
-          totalShippedCartons: round2(cumulativeCtn),
+          totalShippedCartons: cumulativeCtn,
           balanceQuantity: balAfter,
           balanceAfterThisDelivery: balAfter,
           balanceCartons: balCtnAfter,
@@ -1532,16 +1536,16 @@ export class SalesDeliveryService implements OnModuleInit {
       });
 
       const totalDispatchQuantity = lines.reduce((sum: number, l: any) => sum + (Number(l.quantity) || 0), 0);
-      const totalDispatchCartons = lines.reduce((sum: number, l: any) => sum + (Number(l.cartons) || 0), 0);
+      const totalDispatchCartons = sumPacks(lines.map((l: any) => l.cartons));
 
       const totalOrderQuantity = salesOrdersSummary.reduce((sum: number, s: any) => sum + s.totalOrderQuantity, 0);
-      const totalOrderCartons = salesOrdersSummary.reduce((sum: number, s: any) => sum + s.totalOrderCartons, 0);
+      const totalOrderCartons = sumPacks(salesOrdersSummary.map(s => s.totalOrderCartons));
       const totalPreviousQuantity = salesOrdersSummary.reduce((sum: number, s: any) => sum + s.previousDispatchedQuantity, 0);
-      const totalPreviousCartons = salesOrdersSummary.reduce((sum: number, s: any) => sum + s.previousDispatchedCartons, 0);
+      const totalPreviousCartons = sumPacks(salesOrdersSummary.map(s => s.previousDispatchedCartons));
       const totalDeliveredQuantity = salesOrdersSummary.reduce((sum: number, s: any) => sum + s.totalShippedQuantity, 0);
-      const totalDeliveredCartons = salesOrdersSummary.reduce((sum: number, s: any) => sum + s.totalShippedCartons, 0);
+      const totalDeliveredCartons = sumPacks(salesOrdersSummary.map(s => s.totalShippedCartons));
       const totalBalanceQuantity = salesOrdersSummary.reduce((sum: number, s: any) => sum + s.balanceQuantity, 0);
-      const totalBalanceCartons = salesOrdersSummary.reduce((sum: number, s: any) => sum + s.balanceCartons, 0);
+      const totalBalanceCartons = sumPacks(salesOrdersSummary.map(s => s.balanceCartons));
 
       const isCompleted = totalOrderQuantity > 0 && totalBalanceQuantity <= 0.001;
       const completionPercent = totalOrderQuantity > 0
@@ -1558,19 +1562,19 @@ export class SalesDeliveryService implements OnModuleInit {
         itemName: l.itemName || 'Product',
         socNumber: l.socNumber,
         orderedQuantity: Number(l.orderQuantity || 0),
-        orderedCartons: Number(l.orderCartons || 0),
+        orderedCartons: l.orderCartons,
         previousDispatchedQuantity: Number(l.previousDispatchedQuantity || 0),
-        previousDispatchedCartons: Number(l.previousDispatchedCartons || 0),
+        previousDispatchedCartons: l.previousDispatchedCartons,
         dispatchedQuantity: Number(l.quantity) || 0,
-        dispatchedCartons: Number(l.cartons) || 0,
+        dispatchedCartons: l.cartons,
         totalShippedQuantity: Number(l.cumulativeDispatchedQuantity ?? l.quantity ?? 0),
-        totalShippedCartons: Number(l.cumulativeDispatchedCartons ?? l.cartons ?? 0),
+        totalShippedCartons: l.cumulativeDispatchedCartons,
         balanceQuantity: Number(l.balanceQuantity || 0),
-        balanceCartons: Number(l.balanceCartons || 0),
+        balanceCartons: l.balanceCartons,
         isCompleted: Boolean(l.isFinalDispatch),
         completionPercent: Number(l.completionPercent ?? 0),
         packagingUnit: l.packagingUnit || primaryPackagingUnit,
-        packagingSize: Number(l.packagingSize || 0),
+        packagingSize: l.packagingSize,
         uom: l.uomCode || primaryUom,
       }));
 
@@ -1582,9 +1586,10 @@ export class SalesDeliveryService implements OnModuleInit {
           soItemUom: soi.uom_code,
           itemBaseUom: soi.base_uom_code,
           itemSalesUom: soi.sales_uom_code,
+          packagingType: soi.packaging_type,
           rawPackagingSize: soi.packaging_size,
           rawPackagingUnit: soi.packaging_unit,
-          itemName: soi.item_name,
+          itemCode: soi.item_code,
           division: headerDivision || { divisionCode: soi.division_code, name: soi.division_name },
         });
         const oQty = round2(Number(soi.order_qty || 0));
@@ -1594,7 +1599,7 @@ export class SalesDeliveryService implements OnModuleInit {
           itemCode: soi.item_code || null,
           itemName: soi.item_name || null,
           quantity: oQty,
-          packageQuantity: this.calcPackagesCount(oQty, meta.packagingSize, meta.uomCode),
+          packageQuantity: this.calcPackagesCount(oQty, meta.packagingSize),
           uom: { code: meta.uomCode },
           uomCode: meta.uomCode,
           packagingSize: meta.packagingSize,
@@ -1628,15 +1633,16 @@ export class SalesDeliveryService implements OnModuleInit {
         primaryUom,
         primaryPackagingUnit,
         totalPreviousQuantity: round2(totalPreviousQuantity),
-        totalPreviousCartons: round2(totalPreviousCartons),
+        totalPreviousCartons,
         totalDispatchQuantity: round2(totalDispatchQuantity),
-        totalDispatchCartons: round2(totalDispatchCartons),
+        totalDispatchCartons,
+        equivalentCoils: primaryUom === 'M' && lines.every((line: any) => line.uomCode === 'M') ? totalDispatchCartons : null,
         totalOrderQuantity: round2(totalOrderQuantity),
-        totalOrderCartons: round2(totalOrderCartons),
+        totalOrderCartons,
         totalDeliveredQuantity: round2(totalDeliveredQuantity),
-        totalDeliveredCartons: round2(totalDeliveredCartons),
+        totalDeliveredCartons,
         totalBalanceQuantity: round2(totalBalanceQuantity),
-        totalBalanceCartons: round2(totalBalanceCartons),
+        totalBalanceCartons,
         completionPercent,
         isCompleted,
         itemsSummary,

@@ -284,7 +284,11 @@ export class SalesDeliveryPlanService implements OnModuleInit {
         [ids],
       ),
       m.query(
-        `SELECT * FROM erp_sales.sales_delivery_plan_items WHERE plan_id = ANY($1::uuid[]) ORDER BY line_no ASC`,
+        `SELECT line.*, i.item_code, i.packaging_size, i.packaging_unit, i.packaging_type
+           FROM erp_sales.sales_delivery_plan_items line
+           JOIN erp_sales.sales_delivery_plans p ON p.id = line.plan_id
+           LEFT JOIN public.items i ON i.id = line.item_id AND i.company_id = p.company_id
+          WHERE line.plan_id = ANY($1::uuid[]) ORDER BY line.line_no ASC`,
         [ids],
       ),
     ]);
@@ -319,6 +323,8 @@ export class SalesDeliveryPlanService implements OnModuleInit {
               itemName: it.item_name,
               quantity: Number(it.quantity) || 0,
               uom: it.uom === 'M' ? 'M' : 'GRS',
+              masterPack: { itemCode: it.item_code, packagingSize: num(it.packaging_size),
+                packagingUnit: it.packaging_unit, packagingType: it.packaging_type },
               packSize: num(it.pack_size),
               packCount: num(it.pack_count),
               packCountManual: Boolean(it.pack_count_manual),
